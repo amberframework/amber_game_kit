@@ -1,0 +1,296 @@
+// Saves kept on the phone (design 5.4): IndexedDB database `amber_game_kit`
+// with three object stores, all keyed by `save_id`:
+//   saves          { save_id, room_code, list_of_former_room_codes, save_envelope }
+//   party_copies   the same shape, for other hosts' saves this phone holds
+//   tokens         { save_id, reopen_token?, seat_token? }, never inside an envelope
+// `save_envelope` is the rules' SaveEnvelope (design 4.2) as an object. The
+// record's room_code is authoritative; the envelope's is the code at write time.
+//
+// Copies are compared through the rules export `_compare_copies`
+// (Rules#compareCopies), so phones and the Crystal specs share one rule. A page
+// passes its Rules; only the page specs pass a stand-in comparison.
+
+export const DATABASE_NAME = "amber_game_kit";
+export const DATABASE_VERSION = 1;
+export const SAVES = "saves";
+export const PARTY_COPIES = "party_copies";
+export const TOKENS = "tokens";
+export const WRITE_AT_MOST_EVERY_MS = 1000;
+
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+// A random 128-bit id in lowercase base32 (26 letters).
+export function newSaveId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let bits = 0;
+  let value = 0;
+  let id = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      id += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) id += BASE32[(value << (5 - bits)) & 31];
+  return id;
+}
+
+// Lowercase hex SHA-256 of a string's UTF-8 bytes, through SubtleCrypto.
+export async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function promised(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export function openSavesDatabase(factory = indexedDB, name = DATABASE_NAME) {
+  const request = factory.open(name, DATABASE_VERSION);
+  request.onupgradeneeded = () => {
+    const db = request.result;
+    for (const store of [SAVES, PARTY_COPIES, TOKENS]) {
+      if (!db.objectStoreNames.contains(store)) db.createObjectStore(store, { keyPath: "save_id" });
+    }
+  };
+  return promised(request);
+}
+
+// <game>-<CODE>-<YYYY-MM-DD>.json
+export function exportFileName(game, roomCode, date = new Date()) {
+  const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return `${game}-${roomCode}-${day}.json`;
+}
+
+export class DeviceSaves {
+  // game: the game identifier ("quest"); compareCopies(first, second) answers
+  // a copy relation ("same", "ancestor", "descendant", "branch",
+  // "different_world") — pass `rules` (its compareCopies is the rules export)
+  // or, in specs only, `compareCopies`; storage: navigator.storage.
+  static async open({ game, rules = null, compareCopies = null, factory = indexedDB, databaseName = DATABASE_NAME,
+    storage = (typeof navigator !== "undefined" ? navigator.storage : null) }) {
+    const compare = compareCopies || (rules && ((first, second) => rules.compareCopies(first, second)));
+    if (!compare) throw new Error("DeviceSaves needs the rules (for _compare_copies)");
+    const db = await openSavesDatabase(factory, databaseName);
+    return new DeviceSaves({ game, db, compare, storage });
+  }
+
+  constructor({ game, db, compare, storage }) {
+    this.game = game;
+    this.db = db;
+    this.compare = compare;
+    this.storage = storage;
+    this.persistAnswer = null; // true / false once asked, after the first save
+    this.hasAskedToPersist = false;
+  }
+
+  close() { this.db.close(); }
+
+  run(storeName, mode, work) {
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction(storeName, mode);
+      const store = transaction.objectStore(storeName);
+      let result;
+      Promise.resolve(work(store)).then((value) => { result = value; }, reject);
+      transaction.oncomplete = () => resolve(result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error || new Error("transaction aborted"));
+    });
+  }
+
+  async put(storeName, record) {
+    await this.run(storeName, "readwrite", (store) => promised(store.put(record)));
+    return record;
+  }
+
+  get(storeName, saveId) { return this.run(storeName, "readonly", (store) => promised(store.get(saveId))).then((record) => record || null); }
+
+  all(storeName) { return this.run(storeName, "readonly", (store) => promised(store.getAll())); }
+
+  remove(storeName, saveId) { return this.run(storeName, "readwrite", (store) => promised(store.delete(saveId))); }
+
+  // Writes a save; the first save on this phone asks to keep storage.
+  async putSave(record) {
+    await this.put(SAVES, record);
+    if (!this.hasAskedToPersist) await this.askToPersist();
+    return record;
+  }
+
+  getSave(saveId) { return this.get(SAVES, saveId); }
+  listOfSaves() { return this.all(SAVES); }
+  deleteSave(saveId) { return Promise.all([this.remove(SAVES, saveId), this.remove(TOKENS, saveId)]); }
+  putPartyCopy(record) { return this.put(PARTY_COPIES, record); }
+  getPartyCopy(saveId) { return this.get(PARTY_COPIES, saveId); }
+  listOfPartyCopies() { return this.all(PARTY_COPIES); }
+
+  // Merges into this save's tokens record.
+  async putTokens(saveId, { reopenToken, seatToken } = {}) {
+    const record = (await this.get(TOKENS, saveId)) || { save_id: saveId };
+    if (reopenToken !== undefined) record.reopen_token = reopenToken;
+    if (seatToken !== undefined) record.seat_token = seatToken;
+    return this.put(TOKENS, record);
+  }
+
+  getTokens(saveId) { return this.get(TOKENS, saveId); }
+
+  async askToPersist() {
+    this.hasAskedToPersist = true;
+    if (!this.storage || typeof this.storage.persist !== "function") return null;
+    try { this.persistAnswer = Boolean(await this.storage.persist()); } catch { this.persistAnswer = false; }
+    return this.persistAnswer;
+  }
+
+  // A save whose room code, now or before, is `code` (so a phone never imports an old save twice).
+  async findSaveByRoomCode(code) {
+    const list = await this.listOfSaves();
+    return list.find((record) => record.room_code === code || (record.list_of_former_room_codes || []).includes(code)) || null;
+  }
+
+  newRecord(envelope, { roomCode = envelope.room_code, listOfFormerRoomCodes = [] } = {}) {
+    return { save_id: newSaveId(), room_code: roomCode, list_of_former_room_codes: [...listOfFormerRoomCodes], save_envelope: envelope };
+  }
+
+  // The room code changed (a reopen under a new code): keep the old one.
+  async moveToRoomCode(saveId, newCode) {
+    const record = await this.getSave(saveId);
+    if (!record || record.room_code === newCode) return record;
+    record.list_of_former_room_codes = [...new Set([...(record.list_of_former_room_codes || []), record.room_code])];
+    record.room_code = newCode;
+    return this.putSave(record);
+  }
+
+  // Stores an envelope as a save, following "copies never replace each other
+  // without a tap": it overwrites a stored copy of the same world only when it
+  // is a Descendant of it, and keeps a Branch or a different world as its own
+  // entry. Answers { outcome, record } with outcome "stored", "replaced",
+  // "already_have" (same or older than a stored copy).
+  async storeEnvelope(envelope, options = {}) {
+    for (const record of await this.listOfSaves()) {
+      if (record.save_envelope.world_identifier !== envelope.world_identifier) continue;
+      const relation = await this.compare(envelope, record.save_envelope);
+      if (relation === "same" || relation === "ancestor") return { outcome: "already_have", record };
+      if (relation === "descendant") {
+        record.save_envelope = envelope;
+        if (options.roomCode && options.roomCode !== record.room_code) {
+          record.list_of_former_room_codes = [...new Set([...(record.list_of_former_room_codes || []), record.room_code])];
+          record.room_code = options.roomCode;
+        }
+        await this.putSave(record);
+        return { outcome: "replaced", record };
+      }
+    }
+    const record = this.newRecord(envelope, options);
+    await this.putSave(record);
+    return { outcome: "stored", record };
+  }
+
+  // "Save to file": the envelope alone (no tokens), shared as a file where the
+  // share sheet takes files, else downloaded. Runs inside its own tap handler.
+  // Answers "shared", "dismissed" or "downloaded".
+  async exportToFile(record, { nav = navigator, download = downloadFile, date = new Date() } = {}) {
+    const name = exportFileName(this.game, record.room_code, date);
+    const text = JSON.stringify(record.save_envelope);
+    const file = new File([text], name, { type: "application/json" });
+    if (typeof nav.share === "function" && typeof nav.canShare === "function" && nav.canShare({ files: [file] })) {
+      try {
+        await nav.share({ files: [file], title: name });
+        return "shared";
+      } catch (error) {
+        if (error && error.name === "AbortError") return "dismissed";
+      }
+    }
+    download(file);
+    return "downloaded";
+  }
+
+  // "Open a save": reads a file, refuses it unless world_sha256 matches
+  // world_json, then stores it like any envelope. Answers { outcome, record? }
+  // with outcome "refused_unreadable", "refused_sha_mismatch", or a storeEnvelope outcome.
+  async importFromFile(file) {
+    let envelope;
+    try {
+      envelope = JSON.parse(await file.text());
+    } catch {
+      return { outcome: "refused_unreadable" };
+    }
+    if (!envelope || typeof envelope.world_json !== "string" || typeof envelope.world_sha256 !== "string" || !envelope.world_identifier) {
+      return { outcome: "refused_unreadable" };
+    }
+    if ((await sha256Hex(envelope.world_json)) !== envelope.world_sha256.toLowerCase()) return { outcome: "refused_sha_mismatch" };
+    return this.storeEnvelope(envelope);
+  }
+
+  // The host's writer for one save (below).
+  writerFor(saveId, snapshot, options = {}) {
+    return new CoalescedSaveWriter({ deviceSaves: this, saveId, snapshot, ...options });
+  }
+}
+
+export function downloadFile(file) {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Writes the host's save after each change, at most once per
+// WRITE_AT_MOST_EVERY_MS, and at once when the page is hidden or unloaded.
+// snapshot() answers the record fields to write ({ room_code,
+// list_of_former_room_codes, save_envelope }), read at write time so the
+// newest world goes to disk.
+export class CoalescedSaveWriter {
+  constructor({ deviceSaves, saveId, snapshot, intervalMs = WRITE_AT_MOST_EVERY_MS, doc = document, win = window }) {
+    this.deviceSaves = deviceSaves;
+    this.saveId = saveId;
+    this.snapshot = snapshot;
+    this.intervalMs = intervalMs;
+    this.lastWriteAt = -Infinity;
+    this.timer = null;
+    this.hasUnwrittenChange = false;
+    this.writeCount = 0;
+    this.writing = Promise.resolve();
+    this.onHidden = () => { if (doc.visibilityState === "hidden") this.flush(); };
+    this.onPageHide = () => this.flush();
+    this.doc = doc;
+    this.win = win;
+    doc.addEventListener("visibilitychange", this.onHidden);
+    win.addEventListener("pagehide", this.onPageHide);
+  }
+
+  // Call after each applied action that changed the world.
+  changed() {
+    this.hasUnwrittenChange = true;
+    if (this.timer) return;
+    const wait = Math.max(0, this.lastWriteAt + this.intervalMs - performance.now());
+    if (wait === 0) this.flush();
+    else this.timer = setTimeout(() => this.flush(), wait);
+  }
+
+  // Writes now if anything changed since the last write. Answers when the write is done.
+  flush() {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (!this.hasUnwrittenChange) return this.writing;
+    this.hasUnwrittenChange = false;
+    this.lastWriteAt = performance.now();
+    this.writeCount += 1;
+    const record = { save_id: this.saveId, list_of_former_room_codes: [], ...this.snapshot() };
+    this.writing = this.writing.then(() => this.deviceSaves.putSave(record));
+    return this.writing;
+  }
+
+  stop() {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.doc.removeEventListener("visibilitychange", this.onHidden);
+    this.win.removeEventListener("pagehide", this.onPageHide);
+  }
+}
