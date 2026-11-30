@@ -82,10 +82,13 @@ class ChromePipe
     # key) lets this Chrome trust that one self-signed certificate, for a local
     # run of the relay's TLS listener; no other certificate check changes.
     list_of_trust_flags = ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"].to_s.empty? ? [] : ["--ignore-certificate-errors-spki-list=#{ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"]}"]
+    # AMBER_GAME_KIT_CHROME_FLAGS adds Chrome switches (space-separated), such as
+    # how a runner without a GPU composites; the run file records them.
+    list_of_extra_flags = ENV["AMBER_GAME_KIT_CHROME_FLAGS"].to_s.split
     @pid = Process.spawn(
       ChromePipe.chrome_binary, "--headless=new", "--remote-debugging-pipe", "--user-data-dir=#{@profile_dir}",
       "--no-first-run", "--no-default-browser-check", "--disable-gpu-sandbox", "--mute-audio",
-      "--autoplay-policy=no-user-gesture-required", "--window-size=#{width},#{height}", *list_of_trust_flags,
+      "--autoplay-policy=no-user-gesture-required", "--window-size=#{width},#{height}", *list_of_trust_flags, *list_of_extra_flags,
       3 => to_chrome_read, 4 => from_chrome_write, :err => File::NULL, :out => File::NULL
     )
     to_chrome_read.close
