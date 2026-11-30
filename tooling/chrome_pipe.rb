@@ -7,6 +7,11 @@ require "fileutils"
 
 class ChromePipe
   CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  # The longest a command waits for Chrome's reply. A hung renderer then fails
+  # the caller in a minute instead of holding a CI job to its timeout.
+  REPLY_DEADLINE_SECONDS = 60
+  # How long close waits for Chrome to exit before stopping it outright.
+  EXIT_GRACE_SECONDS = 5
 
   # The reference phone (design section 7): 390 x 844 CSS px at device scale 3,
   # touch on, CPU throttled 4x and the DevTools "Fast 4G" network.
@@ -165,6 +170,7 @@ class ChromePipe
     message[:sessionId] = session if session
     @to_chrome.write(JSON.generate(message) + "\0")
     @to_chrome.flush
+    @reply_deadline = Time.now + REPLY_DEADLINE_SECONDS
     loop do
       reply = read_message
       if reply["id"] == id
@@ -257,8 +263,14 @@ class ChromePipe
     path
   end
 
+  # Closes Chrome, and stops it outright when it does not exit within the grace.
   def close
     command("Browser.close") rescue nil
+    (EXIT_GRACE_SECONDS * 10).times do
+      break if (Process.wait(@pid, Process::WNOHANG) rescue true)
+      sleep 0.1
+    end
+    Process.kill("KILL", @pid) rescue nil
     Process.wait(@pid) rescue nil
     FileUtils.rm_rf(@profile_dir)
   end
@@ -274,6 +286,9 @@ class ChromePipe
         raw = @buffer.slice!(0, index + 1)
         return JSON.parse(raw.chomp("\0"))
       end
+      seconds_left = @reply_deadline ? @reply_deadline - Time.now : nil
+      is_out_of_time = seconds_left && (seconds_left <= 0 || !IO.select([@from_chrome], nil, nil, seconds_left))
+      raise "#{@label}: no reply from Chrome within #{REPLY_DEADLINE_SECONDS} s" if is_out_of_time
       chunk = @from_chrome.readpartial(1 << 16)
       @buffer << chunk
     end

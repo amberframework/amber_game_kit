@@ -27,3 +27,42 @@ class ChromePipeTiltSpec < Minitest::Test
                  pipe.list_of_calls
   end
 end
+
+# A command fails when Chrome does not reply within the deadline.
+class ChromePipeReplyDeadlineSpec < Minitest::Test
+  # A ChromePipe wired to local pipes, with a short deadline, instead of Chrome.
+  class SilentPipe < ChromePipe
+    attr_reader :from_test, :to_test
+
+    def initialize(reply_seconds)
+      @label = "silent"
+      @buffer = +""
+      @next_id = 0
+      @to_chrome = File.open(File::NULL, "w")
+      @from_chrome, @to_test = IO.pipe
+      @reply_seconds = reply_seconds
+    end
+
+    private
+
+    # Shortens the deadline command set, so the spec waits a moment, not a minute.
+    def read_message
+      @reply_deadline = Time.now + @reply_seconds if @reply_deadline && @reply_deadline - Time.now > @reply_seconds
+      super
+    end
+  end
+
+  def test_a_command_without_a_reply_fails_at_the_deadline
+    pipe = SilentPipe.new(0.2)
+    started = Time.now
+    error = assert_raises(RuntimeError) { pipe.command("Runtime.evaluate") }
+    assert_match(/silent: no reply from Chrome within 60 s/, error.message)
+    assert_operator Time.now - started, :<, 5
+  end
+
+  def test_a_command_returns_the_reply_that_arrives_in_time
+    pipe = SilentPipe.new(5)
+    pipe.to_test.write(JSON.generate(id: 1, result: { "value" => 7 }) + "\0")
+    assert_equal({ "value" => 7 }, pipe.command("Runtime.evaluate"))
+  end
+end
