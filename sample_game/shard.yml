@@ -1,0 +1,17 @@
+name: sample_game
+version: 0.1.0
+
+authors:
+  - AgentC Consulting <agent_c@agentc.consulting>
+
+description: |
+  A one-room co-op game laid out the way a game that uses the Amber Game Kit is laid out.
+  The kit's CI builds it, plays it and holds it to the performance budget.
+
+crystal: ">= 1.22.0, < 2.0"
+
+license: MIT
+
+dependencies:
+  amber_game_kit:
+    path: ..

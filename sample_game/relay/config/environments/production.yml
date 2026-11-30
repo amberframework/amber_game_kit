@@ -1,0 +1,23 @@
+name: sample_game_relay
+
+server:
+  host: 127.0.0.1
+  port: 4232
+  # Set AMBER_SERVER_SECRET_KEY_BASE in the host's app.env; reopen and seat
+  # tokens are signed with it.
+  secret_key_base: ""
+
+static:
+  headers:
+    Cache-Control: "no-cache"
+
+logging:
+  severity: "info"
+  colorize: false
+
+webrtc:
+  enabled: true
+  list_of_stun_urls: []
+  list_of_turn_urls: []
+  turn_shared_secret: ""
+  turn_credential_seconds: 21600

@@ -1,0 +1,501 @@
+// The sample game's page: one room, a walker per phone, a lamp switch.
+//
+// The host phone runs the rules (wasm), keeps its device save and sends the
+// world to guests through the relay; a guest walks its own walker with the
+// same rules' step and route exports and sends its feet and its "use" taps to
+// the host. Every input goes through the kit's ActionInput, which stamps the
+// performance probe; the frame loop answers the stamps after it draws.
+import { GAME_CONFIG } from "../game_config.js";
+import { loadRules, SAVE_LOADED } from "../kit/rules_loader.js";
+import { installPerformanceProbe } from "../kit/performance_probe.js";
+import { ActionInput } from "../kit/input/action_input.js";
+import { KeyboardDevice, defaultKeyboardBindings } from "../kit/input/keyboard.js";
+import { PointerDevice } from "../kit/input/pointer.js";
+import { ThumbStick } from "../kit/input/thumb_stick.js";
+import { GamepadDevice, defaultGamepadBindings } from "../kit/input/gamepad.js";
+import { TiltDevice } from "../kit/input/tilt.js";
+import { InvitePanel, joinCodeFromLocation, joinUrl, rememberLastCode, makeQr } from "../kit/invite.js";
+import { DeviceSaves, newSaveId } from "../kit/device_saves.js";
+import { RelayLink, relayRoutes } from "../kit/relay_link.js";
+
+const ROOM_ROWS = [
+  "############",
+  "#..........#",
+  "#..........#",
+  "#...####...#",
+  "#..........#",
+  "#.....S....#",
+  "#..........#",
+  "#..........#",
+  "#..........#",
+  "############",
+];
+const TILE = 16;
+const WORLD_WIDTH = ROOM_ROWS[0].length * TILE;
+const WORLD_HEIGHT = ROOM_ROWS.length * TILE;
+const PIXELS_PER_WORLD_PIXEL = 3;
+const PLACE_INDEX = 0;
+const ROUTE_ARRIVED_WORLD = 1.5;
+const TAP_MARKER_MS = 400;
+
+// The probe goes in first, so the harness finds it while the rules load.
+let rules = null;
+const probe = installPerformanceProbe({ memoryBytes: () => (rules ? rules.memoryBytes() : 0) });
+
+const element = (id) => document.getElementById(id);
+const canvas = element("room-canvas");
+const context = canvas.getContext("2d");
+canvas.width = WORLD_WIDTH * PIXELS_PER_WORLD_PIXEL;
+canvas.height = WORLD_HEIGHT * PIXELS_PER_WORLD_PIXEL;
+
+// Page point -> world point through the canvas's displayed box.
+const view = {
+  pageToWorld(pageX, pageY) {
+    const box = canvas.getBoundingClientRect();
+    return { x: ((pageX - box.left) / box.width) * WORLD_WIDTH, y: ((pageY - box.top) / box.height) * WORLD_HEIGHT };
+  },
+  worldToPage(worldX, worldY) {
+    const box = canvas.getBoundingClientRect();
+    return { x: box.left + (worldX / WORLD_WIDTH) * box.width, y: box.top + (worldY / WORLD_HEIGHT) * box.height };
+  },
+};
+
+function storedValue(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function storeValue(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* private mode keeps it for this page only */ }
+}
+
+function thisPhonesPlayerId() {
+  const stored = storedValue(GAME_CONFIG.saveKeys.playerId);
+  if (stored && /^[a-z0-9-]{1,32}$/.test(stored)) return stored;
+  const fresh = `p-${newSaveId().slice(0, 20)}`;
+  storeValue(GAME_CONFIG.saveKeys.playerId, fresh);
+  return fresh;
+}
+
+const state = {
+  isReady: false,
+  role: null, // "host" | "guest"
+  code: "",
+  playerId: thisPhonesPlayerId(),
+  worldIdentifier: "",
+  world: { list_of_walkers: [], lamp_lit: false, use_count: 0 },
+  feet: null,
+  route: null,
+  tapMarker: null,
+  isWorldChanged: false,
+  isSnapshotOwed: false,
+  isWorldDrawPending: true,
+  hasDrawnFirstPlayable: false,
+  saveId: null,
+  reopenToken: "",
+  seatToken: "",
+  lastSnapshotAt: -Infinity,
+  lastPositionAt: -Infinity,
+  isFeetUnsent: false,
+  tiltAnswer: "off",
+  invite: null,
+  welcomeCount: 0,
+};
+
+let input = null;
+let link = null;
+let deviceSaves = null;
+let saveWriter = null;
+let lastFrameAt = null;
+
+function setStatus(text) {
+  const line = element("status-line");
+  if (line.textContent !== text) line.textContent = text;
+}
+
+function showRoomStatus() {
+  if (!state.code) { setStatus(state.role === "guest" ? "Joining the room" : "Opening a room"); return; }
+  setStatus(`Room ${state.code} · ${state.role === "host" ? "hosting" : "guest"} · lamp ${state.world.lamp_lit ? "on" : "off"}`);
+}
+
+// --- The world ---
+
+function readWorld() {
+  state.world = JSON.parse(rules.worldJson());
+  state.isWorldChanged = false;
+}
+
+function ownWalker() {
+  return state.world.list_of_walkers.find((walker) => walker.player_id === state.playerId) || null;
+}
+
+// The host applies an action to its own rules and marks the world for the save and the guests.
+function applyOnHost(action) {
+  const result = rules.apply(action);
+  if (result.accepted) {
+    state.isWorldChanged = true;
+    if (saveWriter) saveWriter.changed();
+  }
+  return result;
+}
+
+function seatSelfOnHost() {
+  applyOnHost({ player_id: state.playerId, act: "stand", feet_x: 0, feet_y: 0 });
+  readWorld();
+  const walker = ownWalker();
+  state.feet = walker ? { x: walker.feet_x, y: walker.feet_y } : { x: 40, y: 42 };
+}
+
+function useSwitch() {
+  if (state.role === "guest") {
+    if (link) link.send("action", { body: JSON.stringify({ act: "use" }) });
+    state.world = { ...state.world, lamp_lit: !state.world.lamp_lit, use_count: state.world.use_count + 1 };
+  } else {
+    applyOnHost({ player_id: state.playerId, act: "use" });
+  }
+}
+
+// --- The relay ---
+
+function snapshotNow() {
+  if (state.role !== "host" || !link) return;
+  link.send("snapshot", { body: rules.worldJson() });
+  state.lastSnapshotAt = performance.now();
+}
+
+function sendHello() {
+  if (state.role === "guest") {
+    link.send("join", { code: state.code, player_id: state.playerId, seat_token: state.seatToken });
+  } else {
+    link.send("open", {
+      code: state.code, player_id: state.playerId, world_identifier: state.worldIdentifier,
+      reopen_token: state.reopenToken, seat_token: state.seatToken, body: rules.worldJson(),
+    });
+  }
+}
+
+async function keepTokens({ reopenToken, seatToken }) {
+  if (reopenToken) state.reopenToken = reopenToken;
+  if (seatToken) state.seatToken = seatToken;
+  if (state.role === "host" && deviceSaves && state.saveId) {
+    await deviceSaves.putTokens(state.saveId, { reopenToken: state.reopenToken, seatToken: state.seatToken });
+  }
+  if (state.role === "guest") {
+    try { sessionStorage.setItem(`${GAME_CONFIG.game}.seat_token.${state.code}`, state.seatToken); } catch { /* private mode */ }
+  }
+}
+
+async function roomCodeArrived(code) {
+  const isNewCode = code !== state.code;
+  state.code = code;
+  rememberLastCode(GAME_CONFIG.game, code);
+  if (state.role === "host" && deviceSaves && state.saveId && isNewCode) {
+    if (await deviceSaves.getSave(state.saveId)) await deviceSaves.moveToRoomCode(state.saveId, code);
+    if (saveWriter) saveWriter.changed();
+  }
+  renderInvite();
+}
+
+function connectRelay() {
+  link = new RelayLink(GAME_CONFIG.game, relayRoutes(GAME_CONFIG.game));
+  link.onOpen = () => sendHello();
+  link.onStatus = (status) => { if (status !== "online") setStatus(`Relay ${status}`); };
+  link.on("welcome", async (envelope) => {
+    state.welcomeCount += 1;
+    state.role = envelope.role === "host" ? "host" : "guest";
+    if (state.role === "guest" && envelope.body) {
+      rules.loadWorld(envelope.body);
+      readWorld();
+      if (!state.feet) sendFeet(true);
+    }
+    await roomCodeArrived(envelope.code);
+    await keepTokens({ reopenToken: envelope.reopen_token, seatToken: envelope.seat_token });
+    state.isWorldDrawPending = true;
+    showRoomStatus();
+    if (state.role === "host") snapshotNow();
+  });
+  link.on("role", async (envelope) => {
+    state.role = "host";
+    if (envelope.body && rules.loadWorld(envelope.body)) readWorld();
+    await keepTokens({ reopenToken: envelope.reopen_token });
+    state.isWorldDrawPending = true;
+    showRoomStatus();
+  });
+  link.on("reopen_token", (envelope) => keepTokens({ reopenToken: envelope.reopen_token }));
+  link.on("peer_joined", () => snapshotNow());
+  link.on("snapshot", (envelope) => {
+    if (state.role !== "guest" || !rules.loadWorld(envelope.body)) return;
+    readWorld();
+    const walker = ownWalker();
+    if (!state.feet && walker) state.feet = { x: walker.feet_x, y: walker.feet_y };
+    showRoomStatus();
+  });
+  link.on("position", (envelope) => {
+    if (state.role !== "host") return;
+    const feet = JSON.parse(envelope.body || "{}");
+    applyOnHost({ player_id: envelope.player_id, act: "stand", feet_x: Number(feet.feet_x) || 0, feet_y: Number(feet.feet_y) || 0 });
+  });
+  link.on("action", (envelope) => {
+    if (state.role !== "host") return;
+    const action = JSON.parse(envelope.body || "{}");
+    if (action.act === "use") applyOnHost({ player_id: envelope.player_id, act: "use" });
+  });
+  link.on("no_room", () => setStatus(`No room ${state.code}; ask for a new invite`));
+  link.on("full", () => setStatus("That room is full"));
+  link.on("refused", (envelope) => setStatus(`The relay refused: ${envelope.body}`));
+  link.connect();
+}
+
+function sendFeet(isForced = false) {
+  if (!link || state.role !== "guest") return;
+  const now = performance.now();
+  if (!isForced && now - state.lastPositionAt < GAME_CONFIG.positionEveryMs) { state.isFeetUnsent = true; return; }
+  const feet = state.feet || { x: 0, y: 0 };
+  link.send("position", { body: JSON.stringify({ feet_x: feet.x, feet_y: feet.y }) });
+  state.lastPositionAt = now;
+  state.isFeetUnsent = false;
+}
+
+// --- Invite ---
+
+function renderInvite() {
+  if (!state.code) return;
+  state.invite = new InvitePanel({
+    code: state.code, url: joinUrl(state.code), title: GAME_CONFIG.inviteTitle, text: GAME_CONFIG.inviteText,
+    elements: { codeLabel: element("invite-code"), linkLabel: element("invite-link"), sendButton: element("invite-send"), qrCanvas: element("invite-qr") },
+  });
+  if (!element("invite-panel").hidden) state.invite.render();
+}
+
+function wireInvitePanel() {
+  element("invite-button").addEventListener("click", () => {
+    const panel = element("invite-panel");
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden && state.invite) state.invite.render();
+  });
+  element("invite-close").addEventListener("click", () => { element("invite-panel").hidden = true; });
+  element("invite-send").addEventListener("click", async () => {
+    if (!state.invite) return;
+    const answer = await state.invite.send();
+    element("save-note").textContent = answer === "copied" ? "Invite link copied" : answer === "copy_failed" ? "Copy the link above" : "";
+  });
+}
+
+// --- Device saves ---
+
+function saveSnapshot() {
+  return { room_code: state.code, save_envelope: rules.saveEnvelope(state.code) };
+}
+
+async function openOrStartHostedWorld() {
+  const savedId = storedValue(GAME_CONFIG.saveKeys.saveId);
+  const record = savedId ? await deviceSaves.getSave(savedId) : null;
+  if (record && rules.loadSave(record.save_envelope) === SAVE_LOADED) {
+    state.saveId = record.save_id;
+    state.code = record.room_code || "";
+    const tokens = await deviceSaves.getTokens(record.save_id);
+    state.reopenToken = (tokens && tokens.reopen_token) || "";
+    state.seatToken = (tokens && tokens.seat_token) || "";
+  } else {
+    rules.newWorld();
+    state.saveId = newSaveId();
+    storeValue(GAME_CONFIG.saveKeys.saveId, state.saveId);
+  }
+  state.worldIdentifier = rules.saveEnvelope(state.code).world_identifier;
+  saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
+  seatSelfOnHost();
+  saveWriter.changed();
+}
+
+function wireSaveButtons() {
+  element("save-to-file").addEventListener("click", async () => {
+    if (!state.saveId || state.role !== "host") { element("save-note").textContent = "Only the host keeps the save"; return; }
+    await saveWriter.flush();
+    const answer = await deviceSaves.exportToFile(await deviceSaves.getSave(state.saveId));
+    element("save-note").textContent = answer === "dismissed" ? "" : "Save written to a file";
+  });
+  element("open-save").addEventListener("change", async (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const answer = await deviceSaves.importFromFile(file);
+    if (!answer.record) { element("save-note").textContent = "That file is not a save this game can read"; return; }
+    storeValue(GAME_CONFIG.saveKeys.saveId, answer.record.save_id);
+    location.href = new URL(document.baseURI).pathname;
+  });
+}
+
+// A check for the playtest: the device save holds this world, and the file
+// form of it reads back as the same copy.
+async function checkSaveRoundTrip() {
+  await saveWriter.flush();
+  const record = await deviceSaves.getSave(state.saveId);
+  if (!record) return { ok: false, detail: "no device save" };
+  const savedWorld = JSON.parse(record.save_envelope.world_json);
+  if (savedWorld.use_count !== state.world.use_count || savedWorld.lamp_lit !== state.world.lamp_lit) {
+    return { ok: false, detail: `saved use_count ${savedWorld.use_count}, world ${state.world.use_count}` };
+  }
+  const file = new File([JSON.stringify(record.save_envelope)], "round_trip.json", { type: "application/json" });
+  const imported = await deviceSaves.importFromFile(file);
+  return { ok: imported.outcome === "already_have", detail: `import answered ${imported.outcome}, room ${record.room_code}` };
+}
+
+// --- Input ---
+
+function wireInput(manifest) {
+  input = new ActionInput({ manifest, probe });
+  input.addDevice(new KeyboardDevice({ bindings: defaultKeyboardBindings(manifest, GAME_CONFIG.keyboardBindings) }));
+  input.addDevice(new PointerDevice({
+    canvas, renderer: view, playerFeet: () => state.feet || { x: 0, y: 0 }, actionButton: element("use-button"), buttonAction: "use",
+  }));
+  input.addDevice(new ThumbStick({ base: element("stick-base"), knob: element("stick-knob"), axis2Action: "move" }));
+  input.addDevice(new GamepadDevice({ bindings: defaultGamepadBindings(manifest, GAME_CONFIG.gamepadBindings) }));
+  const tilt = input.addDevice(new TiltDevice({
+    action: "steer",
+    onFallback: (message) => { if (message) element("save-note").textContent = message; },
+    onStarted: () => { element("tilt-button").textContent = "Steering by tilting"; },
+  }));
+  element("tilt-button").addEventListener("click", async () => { state.tiltAnswer = await tilt.requestTilt(); });
+}
+
+// --- The frame loop ---
+
+function walkDirection(values) {
+  const move = values.move || { x: 0, y: 0 };
+  const steer = values.steer || 0;
+  let x = move.x + steer;
+  let y = move.y;
+  if (x !== 0 || y !== 0) { state.route = null; }
+  else if (state.route && state.route.length && state.feet) {
+    const next = state.route[0];
+    x = next.x - state.feet.x;
+    y = next.y - state.feet.y;
+    if (Math.hypot(x, y) < ROUTE_ARRIVED_WORLD) { state.route.shift(); return walkDirection(values); }
+  }
+  const length = Math.hypot(x, y);
+  return length > 1 ? { x: x / length, y: y / length } : { x, y };
+}
+
+function takeTaps(values, now) {
+  const listOfTaps = values.walk_to || [];
+  if (!listOfTaps.length || !state.feet) return;
+  const tap = listOfTaps[listOfTaps.length - 1];
+  const column = Math.floor(tap.x / TILE);
+  const row = Math.floor(tap.y / TILE);
+  state.tapMarker = { x: tap.x, y: tap.y, until: now + TAP_MARKER_MS };
+  state.route = rules.route(PLACE_INDEX, state.feet.x, state.feet.y, column, row);
+}
+
+function walk(values, elapsedMs) {
+  if (!state.feet) return;
+  const direction = walkDirection(values);
+  if (direction.x === 0 && direction.y === 0) return;
+  const stride = (GAME_CONFIG.walkSpeed * elapsedMs) / 1000;
+  const step = rules.step(PLACE_INDEX, state.feet.x, state.feet.y, direction.x * stride, direction.y * stride);
+  if (step.x === state.feet.x && step.y === state.feet.y) { state.route = null; return; }
+  state.feet = { x: step.x, y: step.y };
+  if (state.role === "guest") sendFeet();
+  else applyOnHost({ player_id: state.playerId, act: "stand", feet_x: step.x, feet_y: step.y });
+}
+
+function draw(now) {
+  const scale = PIXELS_PER_WORLD_PIXEL;
+  const lit = state.world.lamp_lit;
+  for (let row = 0; row < ROOM_ROWS.length; row += 1) {
+    for (let column = 0; column < ROOM_ROWS[row].length; column += 1) {
+      const tile = ROOM_ROWS[row][column];
+      context.fillStyle = tile === "#" ? "#3b4256" : tile === "S" ? (lit ? "#7ccf6a" : "#c95a5a") : (lit ? "#f2dc9b" : "#56607a");
+      context.fillRect(column * TILE * scale, row * TILE * scale, TILE * scale, TILE * scale);
+    }
+  }
+  for (const walker of state.world.list_of_walkers) {
+    const isOwn = walker.player_id === state.playerId;
+    const feet = isOwn && state.feet ? state.feet : { x: walker.feet_x, y: walker.feet_y };
+    context.fillStyle = isOwn ? "#f3b33d" : "#6fb3e6";
+    context.beginPath();
+    context.arc(feet.x * scale, (feet.y - 4) * scale, 5 * scale, 0, Math.PI * 2);
+    context.fill();
+  }
+  if (state.feet && !ownWalker()) {
+    context.fillStyle = "#f3b33d";
+    context.beginPath();
+    context.arc(state.feet.x * scale, (state.feet.y - 4) * scale, 5 * scale, 0, Math.PI * 2);
+    context.fill();
+  }
+  if (state.tapMarker && state.tapMarker.until > now) {
+    context.strokeStyle = "#ffffff";
+    context.lineWidth = scale;
+    context.strokeRect((state.tapMarker.x - 4) * scale, (state.tapMarker.y - 4) * scale, 8 * scale, 8 * scale);
+  }
+}
+
+function frame(now) {
+  probe.frameStarted();
+  const elapsedMs = lastFrameAt === null ? 0 : Math.min(100, now - lastFrameAt);
+  lastFrameAt = now;
+  const values = input.poll().values;
+  takeTaps(values, now);
+  walk(values, elapsedMs);
+  if (values.use && values.use.wasPressed) useSwitch();
+  if (state.role !== "guest") rules.advance(elapsedMs);
+  if (state.isWorldChanged) {
+    readWorld();
+    showRoomStatus();
+    state.isSnapshotOwed = state.role === "host";
+  }
+  if (state.isSnapshotOwed && now - state.lastSnapshotAt >= GAME_CONFIG.snapshotEveryMs) { snapshotNow(); state.isSnapshotOwed = false; }
+  if (state.isFeetUnsent) sendFeet();
+  draw(now);
+  input.frameDrawn();
+  if (!state.hasDrawnFirstPlayable && state.feet) { probe.firstPlayable(); state.hasDrawnFirstPlayable = true; }
+  if (state.isWorldDrawPending && (state.feet || state.role === "guest")) { probe.worldDrawn(); state.isWorldDrawPending = false; }
+  probe.frameEnded();
+  requestAnimationFrame(frame);
+}
+
+// --- Start ---
+
+async function start() {
+  rules = await loadRules(GAME_CONFIG.wasmPath, GAME_CONFIG.rulesPrefix);
+  wireInput(rules.actionManifest());
+  wireInvitePanel();
+  wireSaveButtons();
+  deviceSaves = await DeviceSaves.open({ game: GAME_CONFIG.game, rules });
+  const joinCode = joinCodeFromLocation();
+  if (joinCode) {
+    state.role = "guest";
+    state.code = joinCode;
+    try { state.seatToken = sessionStorage.getItem(`${GAME_CONFIG.game}.seat_token.${joinCode}`) || ""; } catch { /* private mode */ }
+  } else {
+    state.role = "host";
+    await openOrStartHostedWorld();
+  }
+  state.isReady = true;
+  showRoomStatus();
+  connectRelay();
+  requestAnimationFrame(frame);
+}
+
+// What the playtest and the soak read and call; the game never depends on it.
+window.sampleGame = {
+  get isReady() { return state.isReady; },
+  get role() { return state.role; },
+  get code() { return state.code; },
+  get playerId() { return state.playerId; },
+  get feet() { return state.feet && { ...state.feet }; },
+  get useCount() { return state.world.use_count; },
+  get isLampLit() { return state.world.lamp_lit; },
+  get walkerCount() { return state.world.list_of_walkers.length; },
+  get isLinkOpen() { return Boolean(link && link.isOpen()); },
+  get welcomeCount() { return state.welcomeCount; },
+  get tiltAnswer() { return state.tiltAnswer; },
+  get saveId() { return state.saveId; },
+  get inviteUrl() { return state.invite ? state.invite.url : null; },
+  inviteQrModules() { return state.invite ? makeQr(state.invite.url).length : 0; },
+  worldToPage(x, y) { return view.worldToPage(x, y); },
+  flushSave() { return saveWriter ? saveWriter.flush().then(() => true) : Promise.resolve(false); },
+  checkSaveRoundTrip,
+};
+
+start().catch((error) => {
+  setStatus("The room could not load");
+  console.error(error);
+});

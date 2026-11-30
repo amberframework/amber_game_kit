@@ -14,3 +14,7 @@
 /.claude/skills/
 /.claude/.ai-docs-info.yml
 /.minecart/
+/sample_game/.minecart/
+/sample_game/.claude/
+/sample_game/relay/.minecart/
+/sample_game/relay/.claude/

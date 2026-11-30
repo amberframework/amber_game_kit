@@ -1,0 +1,11 @@
+version: 2.0
+shards:
+  amber:
+    git: https://github.com/amberframework/amber.git
+    version: 2.0.0-beta.16+git.commit.c49aa6549c95b77b591a9f373312ddafd1daf961
+    checksum: sha256-v2:2968119b18f33f46c19ae337abad4078da27706001a0afd60334394a95647c8f
+
+  amber_game_kit:
+    path: ../..
+    version: 0.1.0
+

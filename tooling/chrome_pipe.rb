@@ -120,14 +120,22 @@ class ChromePipe
     page("Network.emulateNetworkConditions", NETWORK_BY_NAME.fetch(name))
   end
 
-  # Tilts the phone: overrides the gravity sensor (m/s^2 on each axis), so the
-  # page's tilt input reads it as it would a real phone's.
+  # Tilts the phone: overrides the accelerometer, which Chrome reports as
+  # DeviceMotionEvent.accelerationIncludingGravity (m/s^2 on each axis), so the
+  # page's tilt input reads it as it would a real phone's. A "gravity"
+  # override reaches no devicemotion listener (Chrome 158 sends one event with
+  # null axes), so the kit overrides the accelerometer. Call it once (at rest)
+  # before the page starts listening: a page that asks for motion while no
+  # sensor is overridden finds none and never hears one (TiltDevice then falls
+  # back to the stick).
+  TILT_SENSOR_TYPE = "accelerometer".freeze
+
   def tilt(gravity_x:, gravity_y:, gravity_z: 9.8)
-    unless @is_gravity_overridden
-      page("Emulation.setSensorOverrideEnabled", { enabled: true, type: "gravity" })
-      @is_gravity_overridden = true
+    unless @is_tilt_sensor_overridden
+      page("Emulation.setSensorOverrideEnabled", { enabled: true, type: TILT_SENSOR_TYPE })
+      @is_tilt_sensor_overridden = true
     end
-    page("Emulation.setSensorOverrideReadings", { type: "gravity", reading: { xyz: { x: gravity_x, y: gravity_y, z: gravity_z } } })
+    page("Emulation.setSensorOverrideReadings", { type: TILT_SENSOR_TYPE, reading: { xyz: { x: gravity_x, y: gravity_y, z: gravity_z } } })
   end
 
   # Bytes Chrome received over the network (encodedDataLength) for loads that
