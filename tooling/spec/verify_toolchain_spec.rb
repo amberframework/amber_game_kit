@@ -4,17 +4,22 @@ require_relative "../verify_toolchain"
 # A machine built in a temporary folder: fake Homebrew kegs whose commands
 # print version lines, a fake brew JSON, and a PATH the spec controls.
 class FakeToolchainMachine < AmberGameKit::Tooling::ToolchainOnThisMachine
-  attr_accessor :env_path, :formula_by_name, :receipt_tap_by_keg, :ruby_description, :ruby_path
+  attr_accessor :env_path, :formula_by_name, :receipt_tap_by_keg, :ruby_description, :ruby_path, :tap_head_by_name
 
   def initialize
     @formula_by_name = {}
     @receipt_tap_by_keg = {}
+    @tap_head_by_name = {}
     @ruby_description = "ruby 2.6.10p210 (2022-04-12 revision 67958) [universal.arm64e-darwin25]"
     @ruby_path = "/usr/bin/ruby"
   end
 
   def brew_formula(name)
     @formula_by_name[name]
+  end
+
+  def tap_head(tap_name)
+    @tap_head_by_name[tap_name]
   end
 
   def install_receipt(cellar_version_dir)
@@ -49,6 +54,7 @@ describe "verify_toolchain" do
       "amberframework/amber_cli/minecart" => formula("2025.11.25.10", @lock["minecart"]["bottle_sha256"]["arm64_tahoe"]),
     }
     @machine.receipt_tap_by_keg = { "agent-crystal" => "crimson-knight/agent-crystal", "minecart" => "amberframework/amber_cli" }
+    @machine.tap_head_by_name = { "crimson-knight/agent-crystal" => @lock["crystal_alpha"]["tap_commit"], "amberframework/amber_cli" => @lock["minecart"]["tap_commit"] }
     @toolchain = File.join(@dir, "toolchain")
     %w[wasi-sdk wasm32-wasi-libs].each { |name| FileUtils.mkdir_p(File.join(@toolchain, name)) }
     write_json(File.join(@toolchain, "toolchain_receipt.json"),
@@ -85,6 +91,11 @@ describe "verify_toolchain" do
   it "fails closed on a crystal-alpha bottle sha256 that differs from the lock" do
     @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-8", "0" * 64)
     assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}", lock says 5d44c8/, refusal)
+  end
+
+  it "fails closed on a tap checked out at another commit" do
+    @machine.tap_head_by_name["crimson-knight/agent-crystal"] = "f" * 40
+    assert_match(%r{the crimson-knight/agent-crystal tap is at "f{40}", lock says d886be7a}, refusal)
   end
 
   it "fails closed on a crystal-alpha version line that differs" do
@@ -147,8 +158,18 @@ describe "verify_toolchain" do
     assert_match(/pins Amber "261cf2d3/, refusal)
   end
 
-  it "refuses another Ruby while the lock has no CI Ruby pin" do
+  it "refuses a Ruby other than /usr/bin/ruby" do
     @machine.ruby_path = "/opt/ruby/bin/ruby"
-    assert_match(/no CI Ruby pin yet/, refusal)
+    assert_match(%r{Ruby is /opt/ruby/bin/ruby .*, not /usr/bin/ruby}, refusal)
+  end
+
+  it "refuses /usr/bin/ruby at a version the lock does not name" do
+    @machine.ruby_description = "ruby 2.6.8p205 (2021-07-07 revision 67951) [universal.arm64e-darwin24]"
+    assert_match(%r{/usr/bin/ruby is ruby 2.6.8p205 .*, lock says ruby 2.6.10}, refusal)
+  end
+
+  it "accepts the CI runner's /usr/bin/ruby at the locked version" do
+    @machine.ruby_description = "ruby 2.6.10p210 (2022-04-12 revision 67958) [universal.arm64e-darwin25]"
+    assert_includes verify.list_of_passes, @machine.ruby_description
   end
 end

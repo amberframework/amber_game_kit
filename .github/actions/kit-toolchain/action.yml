@@ -1,0 +1,38 @@
+name: Kit toolchain
+description: >
+  Installs crystal-alpha and minecart from their Homebrew taps checked out at the
+  commits toolchain.lock.json pins (Homebrew checks each bottle against the sha256
+  in the pinned formula), fetches the pinned WASI SDK, wasm32 libraries, binaryen
+  and Chrome for Testing with their sha256 checked, then runs verify_toolchain.rb.
+runs:
+  using: composite
+  steps:
+    - name: Install crystal-alpha and minecart from the pinned taps
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        HOMEBREW_NO_ENV_HINTS: "1"
+      run: |
+        set -euo pipefail
+        read_lock() { /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read("toolchain.lock.json")).dig(*ARGV)' "$@"; }
+        pin_tap() {
+          local tap="$1" commit="$2"
+          brew tap "$tap"
+          local repository
+          repository="$(brew --repo "$tap")"
+          git -C "$repository" fetch --quiet origin "$commit"
+          git -C "$repository" checkout --quiet --detach "$commit"
+          echo "$tap at $(git -C "$repository" rev-parse HEAD)"
+        }
+        pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
+        pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
+        brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
+        crystal-alpha --version
+        minecart --version
+    - name: Fetch the pinned WASI toolchain and Chrome for Testing
+      shell: bash
+      run: /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome --github-env "$GITHUB_ENV"
+    - name: Verify the toolchain against toolchain.lock.json
+      shell: bash
+      run: /usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game

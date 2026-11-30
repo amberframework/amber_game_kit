@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "gk*/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  crystal-specs:
+    name: Crystal specs (rules, relay, sample game)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Install the kit's shards
+        run: minecart install --frozen
+      - name: Rules and relay specs
+        run: crystal-alpha spec spec/rules spec/relay
+      - name: relay_load specs
+        run: crystal-alpha spec tooling/relay_load/spec
+      - name: Sample game rules specs
+        working-directory: sample_game
+        run: |
+          minecart install --frozen
+          crystal-alpha spec
+      - name: Sample game relay specs
+        working-directory: sample_game/relay
+        run: |
+          minecart install --frozen
+          crystal-alpha spec
+
+  tooling-specs:
+    name: Tooling specs (Ruby)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Tooling specs on /usr/bin/ruby
+        run: /usr/bin/ruby -Itooling tooling/spec/run_all.rb
+
+  page-specs:
+    name: Page specs (headless Chrome)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Page specs
+        run: /usr/bin/ruby tooling/web_spec.rb
+
+  format:
+    name: Crystal format check
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: crystal-alpha tool format --check
+        run: >
+          crystal-alpha tool format --check src spec tooling/relay_load sample_game/src sample_game/spec
+          sample_game/relay/src sample_game/relay/config sample_game/relay/spec
+
+  sample-game:
+    name: Sample game build, 3-minute playtest, budget (hosted)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Build the sample game (wasm, page modules, relay)
+        working-directory: sample_game
+        run: |
+          minecart install --frozen
+          /usr/bin/ruby ../tooling/build_wasm.rb --game-root .
+          /usr/bin/ruby ../tooling/build_web.rb --game-root .
+          cd relay
+          minecart install --frozen
+          mkdir -p bin
+          crystal-alpha build src/relay.cr -o bin/relay
+      - name: 3-minute playtest and budget check (one rerun on a miss)
+        working-directory: sample_game
+        run: |
+          for attempt in 1 2; do
+            if /usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner hosted --run "hosted-3m-$attempt" --serve \
+              && /usr/bin/ruby ../tooling/budget_check.rb "build/playtest/hosted-3m-$attempt.json" --runner hosted; then
+              exit 0
+            fi
+            echo "attempt $attempt missed; the design allows one automatic rerun"
+          done
+          exit 1
+
+  soak-60:
+    name: Sample game 60-minute tap soak
+    runs-on: macos-26
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Build the sample game (wasm, page modules, relay)
+        working-directory: sample_game
+        run: |
+          minecart install --frozen
+          /usr/bin/ruby ../tooling/build_wasm.rb --game-root .
+          /usr/bin/ruby ../tooling/build_web.rb --game-root .
+          cd relay
+          minecart install --frozen
+          mkdir -p bin
+          crystal-alpha build src/relay.cr -o bin/relay
+      - name: 60-minute tap soak
+        working-directory: sample_game
+        run: /usr/bin/ruby ../tooling/tap_soak.rb --game-root . --minutes 60 --serve --evidence build/soak/host-60m

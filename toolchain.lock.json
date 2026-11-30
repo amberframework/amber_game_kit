@@ -4,6 +4,7 @@
   "toolchain_home": "~/.amber_game_kit/toolchain",
   "crystal_alpha": {
     "formula": "crimson-knight/agent-crystal/agent-crystal",
+    "tap_commit": "d886be7a864a2df3532d31a0beb167257881e605",
     "version": "1.22.3-incremental-8",
     "version_line": "Crystal 1.22.3 (2026-11-13)",
     "bottle_sha256": {
@@ -12,6 +13,7 @@
   },
   "minecart": {
     "formula": "amberframework/amber_cli/minecart",
+    "tap_commit": "6beaf1c891f36d7da83cf6f59536df9af36b6a05",
     "version": "2025.11.25.10",
     "version_line": "Minecart 2025.11.25.10 (2026-11-25)",
     "bottle_sha256": {
@@ -68,9 +70,9 @@
     "local_install_prefix": "/System/Library/Frameworks/Ruby.framework/",
     "local_version_prefix": "ruby 2.6.10",
     "language_level": "2.6",
-    "ci_version": "FILL_IN_CI_RUBY_VERSION",
-    "ci_url": "FILL_IN_CI_RUBY_TARBALL_URL",
-    "ci_sha256": "FILL_IN_CI_RUBY_TARBALL_SHA256"
+    "ci_runner": "macos-26",
+    "ci_path": "/usr/bin/ruby",
+    "ci_version_prefix": "ruby 2.6.10p210"
   },
   "list_of_supported_amber_commits": [
     "c49aa6549c95b77b591a9f373312ddafd1daf961"

@@ -6,7 +6,8 @@
 #
 # Checks:
 # - crystal-alpha comes from the pinned agent-crystal formula at the pinned
-#   version, the tap's bottle sha256 for this platform matches the lock, and
+#   version, the tap is checked out at the locked tap_commit, the tap's
+#   bottle sha256 for this platform matches the lock, and
 #   `crystal-alpha --version` prints the pinned line.
 # - minecart (shards-alpha) comes from amberframework/homebrew-amber_cli at
 #   the pinned version and bottle sha256; a shards-alpha from the conflicting
@@ -16,7 +17,8 @@
 #   and prints the pinned version.
 # - the WASI SDK and wasm32 library trees exist in the toolchain directory,
 #   and a fetched toolchain's receipt names the locked sha256s.
-# - Ruby is the pinned interpreter.
+# - Ruby is the pinned interpreter: macOS /usr/bin/ruby here and on the CI
+#   runner (ruby.ci_path), at a version the lock names.
 # - the game's relay/shard.lock pins a supported Amber commit.
 #
 # --toolchain-dir points at another tree (this laptop's ~/.agentc-wasm), which
@@ -52,6 +54,14 @@ module AmberGameKit
         (JSON.parse(output)["formulae"] || []).first
       rescue JSON::ParserError
         nil
+      end
+
+      # The commit a tapped Homebrew repository is checked out at, or nil.
+      def tap_head(tap_name)
+        repository, is_ok = run(["brew", "--repo", tap_name])
+        return nil unless is_ok
+        head, is_head_ok = run(["git", "-C", repository.strip, "rev-parse", "HEAD"])
+        is_head_ok ? head.strip : nil
       end
 
       def install_receipt(cellar_version_dir)
@@ -140,6 +150,10 @@ module AmberGameKit
         if receipt && receipt.dig("source", "tap") != expected_tap
           problem("#{command_name} was installed from #{receipt.dig("source", "tap").inspect}, not #{expected_tap}")
         end
+        if (tap_commit = pin["tap_commit"])
+          head = @machine.tap_head(expected_tap)
+          problem("the #{expected_tap} tap is at #{head.inspect}, lock says #{tap_commit}") unless head == tap_commit
+        end
         formula = @machine.brew_formula(pin["formula"])
         platform = @machine.bottle_platform
         locked_sha = pin.fetch("bottle_sha256", {})[platform]
@@ -214,14 +228,15 @@ module AmberGameKit
       def check_ruby
         pin = @lock.fetch("ruby")
         description = @machine.ruby_description
-        if @machine.ruby_path == pin["local_path"] || (!pin["local_install_prefix"].to_s.empty? && @machine.ruby_path.start_with?(pin["local_install_prefix"]))
-          description.start_with?(pin["local_version_prefix"]) ? pass(description) : problem("#{pin["local_path"]} is #{description}, lock says #{pin["local_version_prefix"]}")
-        elsif pin["ci_version"].to_s.start_with?("FILL")
-          problem("Ruby is #{@machine.ruby_path} (#{description}), not #{pin["local_path"]}, and the lock has no CI Ruby pin yet")
-        elsif !description.start_with?("ruby #{pin["ci_version"]}")
-          problem("Ruby is #{description}, lock says #{pin["ci_version"]}")
-        else
+        path = @machine.ruby_path
+        list_of_paths = [pin["local_path"], pin["ci_path"]].compact.uniq
+        is_pinned_path = list_of_paths.include?(path) || (!pin["local_install_prefix"].to_s.empty? && path.start_with?(pin["local_install_prefix"]))
+        return problem("Ruby is #{path} (#{description}), not #{list_of_paths.join(" or ")}") unless is_pinned_path
+        list_of_version_prefixes = [pin["local_version_prefix"], pin["ci_version_prefix"]].compact.uniq
+        if list_of_version_prefixes.any? { |prefix| description.start_with?(prefix) }
           pass(description)
+        else
+          problem("#{path} is #{description}, lock says #{list_of_version_prefixes.join(" or ")}")
         end
       end
 
