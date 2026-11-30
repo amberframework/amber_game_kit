@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kit page specs</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; background: #fff; color: #111; }
+  .passed { color: #126b2b; }
+  .failed { color: #a11; }
+  pre { white-space: pre; overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>Kit page specs</h1>
+<p id="summary">Running...</p>
+<ol id="results"></ol>
+<div id="fixture"></div>
+<script type="module">
+  // index.html?specs=action_input,keyboard runs web/spec/action_input_spec.js and keyboard_spec.js.
+  import { runAll } from "./support/runner.js";
+  const listOfNames = (new URLSearchParams(location.search).get("specs") || "").split(",").filter(Boolean);
+  window.specResults = { isDone: false, listOfResults: [], listOfLoadErrors: [] };
+  const list = document.getElementById("results");
+  for (const name of listOfNames) {
+    try {
+      await import(`./${name}_spec.js`);
+    } catch (error) {
+      window.specResults.listOfLoadErrors.push(`${name}_spec.js: ${error && error.stack ? error.stack : error}`);
+    }
+  }
+  window.specResults.listOfResults = await runAll((result) => {
+    const item = document.createElement("li");
+    item.className = result.isPassed ? "passed" : "failed";
+    item.textContent = `${result.isPassed ? "pass" : "FAIL"} ${result.name}${result.error ? " :: " + result.error : ""}`;
+    list.appendChild(item);
+  });
+  const failed = window.specResults.listOfResults.filter((result) => !result.isPassed).length;
+  document.getElementById("summary").textContent = `${window.specResults.listOfResults.length} tests, ${failed} failed, ${window.specResults.listOfLoadErrors.length} load errors`;
+  window.specResults.isDone = true;
+</script>
+</body>
+</html>
