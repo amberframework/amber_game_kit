@@ -121,10 +121,12 @@ module AmberGameKit
       sorted[[(fraction * sorted.size).ceil - 1, 0].max]
     end
 
-    # The PATH every wasm build runs with: the toolchain's binaryen first.
+    # The PATH every wasm build runs with: the toolchain's binaryen (wasm-opt)
+    # first, then the WASI SDK's bin (wasm-ld), so crystal-alpha's bare
+    # `wasm-opt` and `wasm-ld` are the pinned ones and never a Homebrew copy.
     def self.build_path(toolchain_dir, env_path)
-      binaryen_bin = File.join(toolchain_dir, "binaryen", "bin")
-      File.directory?(binaryen_bin) ? [binaryen_bin, env_path].join(File::PATH_SEPARATOR) : env_path
+      list_of_pinned_bins = [File.join(toolchain_dir, "binaryen", "bin"), File.join(toolchain_dir, "wasi-sdk", "bin")].select { |bin| File.directory?(bin) }
+      (list_of_pinned_bins + [env_path]).join(File::PATH_SEPARATOR)
     end
 
     # The environment a wasm build gets from a toolchain directory.

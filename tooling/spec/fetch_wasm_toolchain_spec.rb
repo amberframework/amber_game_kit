@@ -77,12 +77,13 @@ describe "fetch_wasm_toolchain" do
     assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::HttpsDownloader.new.download("http://example.test/x", File.join(@dir, "x")) }
   end
 
-  it "builds the wasm environment from the toolchain directory, binaryen first on PATH" do
+  it "builds the wasm environment from the toolchain directory, binaryen then the WASI SDK first on PATH" do
     FileUtils.mkdir_p(File.join(@toolchain, "binaryen", "bin"))
+    FileUtils.mkdir_p(File.join(@toolchain, "wasi-sdk", "bin"))
     env = AmberGameKit::Tooling.wasm_build_env(@toolchain, "/usr/bin")
     assert_equal File.join(@toolchain, "wasi-sdk"), env["WASI_SDK_PATH"]
     assert_equal File.join(@toolchain, "wasm32-wasi-libs"), env["CRYSTAL_LIBRARY_PATH"]
-    assert_equal "#{@toolchain}/binaryen/bin:/usr/bin", env["PATH"]
+    assert_equal "#{@toolchain}/binaryen/bin:#{@toolchain}/wasi-sdk/bin:/usr/bin", env["PATH"]
   end
 
   it "pins every real lock entry with an https URL and a sha256" do

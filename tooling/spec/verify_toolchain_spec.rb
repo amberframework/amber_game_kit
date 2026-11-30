@@ -57,6 +57,7 @@ describe "verify_toolchain" do
     @machine.tap_head_by_name = { "crimson-knight/agent-crystal" => @lock["crystal_alpha"]["tap_commit"], "amberframework/amber_cli" => @lock["minecart"]["tap_commit"] }
     @toolchain = File.join(@dir, "toolchain")
     %w[wasi-sdk wasm32-wasi-libs].each { |name| FileUtils.mkdir_p(File.join(@toolchain, name)) }
+    write_script(File.join(@toolchain, "wasi-sdk", "bin"), "wasm-ld", "LLD 22.1.0")
     write_json(File.join(@toolchain, "toolchain_receipt.json"),
                "sha256_by_name" => @lock["list_of_archives"].map { |archive| [archive["name"], archive["sha256"]] }.to_h)
     @game = File.join(@dir, "game")
@@ -85,7 +86,14 @@ describe "verify_toolchain" do
 
   it "passes a machine that matches the lock" do
     result = verify
-    assert_equal 5, result.list_of_passes.count { |line| line =~ /crystal-alpha|minecart|wasm-opt|ruby|Amber/ }
+    assert_equal 6, result.list_of_passes.count { |line| line =~ /crystal-alpha|minecart|wasm-opt|wasm-ld|ruby|Amber/ }
+  end
+
+  it "refuses a build PATH whose wasm-ld is not the WASI SDK's" do
+    File.delete(File.join(@toolchain, "wasi-sdk", "bin", "wasm-ld"))
+    write_script(File.join(@dir, "homebrew_bin"), "wasm-ld", "LLD 21.1.0")
+    @machine.env_path = [@link_bin, File.join(@dir, "homebrew_bin")].join(File::PATH_SEPARATOR)
+    assert_match(%r{the first wasm-ld on the build PATH is ".*homebrew_bin/wasm-ld", not the WASI SDK's}, refusal)
   end
 
   it "fails closed on a crystal-alpha bottle sha256 that differs from the lock" do

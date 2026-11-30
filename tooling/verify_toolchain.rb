@@ -15,6 +15,7 @@
 # - wasm-opt: the first wasm-opt on the PATH build_wasm.rb uses (the
 #   toolchain's binaryen/bin first) is the toolchain's own when it has one,
 #   and prints the pinned version.
+# - wasm-ld: the first wasm-ld on the build PATH is the WASI SDK's own.
 # - the WASI SDK and wasm32 library trees exist in the toolchain directory,
 #   and a fetched toolchain's receipt names the locked sha256s.
 # - Ruby is the pinned interpreter: macOS /usr/bin/ruby here and on the CI
@@ -116,6 +117,7 @@ module AmberGameKit
         check_crystal_alpha
         check_minecart
         check_wasm_opt
+        check_wasm_ld
         check_toolchain_trees
         check_ruby
         check_amber_commit
@@ -204,6 +206,19 @@ module AmberGameKit
           pass("#{first_line} (#{resolved})")
         else
           problem("#{resolved} --version printed #{first_line.inspect}, lock says #{expected.inspect}")
+        end
+      end
+
+      # crystal-alpha links wasm32 with bare `wasm-ld`: it must be the WASI
+      # SDK's own LLD (pinned by the SDK tarball's sha256), never another copy.
+      def check_wasm_ld
+        own = File.join(@toolchain_dir, "wasi-sdk", "bin", "wasm-ld")
+        resolved = @machine.resolve("wasm-ld", Tooling.build_path(@toolchain_dir, @machine.env_path))
+        own_real = File.exist?(own) ? File.realpath(own) : own
+        if resolved && resolved == own_real
+          pass("wasm-ld (#{resolved})")
+        else
+          problem("the first wasm-ld on the build PATH is #{resolved.inspect}, not the WASI SDK's #{own}")
         end
       end
 

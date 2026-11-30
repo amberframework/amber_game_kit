@@ -1,0 +1,43 @@
+name: Calibrate hosted runner
+
+# Runs the sample game 3-minute playtest 10 times on the hosted runner and
+# prints each run's frame-work numbers on a CALIBRATION line, the input for
+# tooling/budgets/hosted_runner.json and hosted_runner_calibration.json.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["gk*/**"]
+    paths: [".github/workflows/calibrate_hosted_runner.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  playtest:
+    name: Calibration playtest ${{ matrix.run }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Build the sample game (wasm, page modules, relay)
+        working-directory: sample_game
+        run: |
+          minecart install --frozen
+          /usr/bin/ruby ../tooling/build_wasm.rb --game-root .
+          /usr/bin/ruby ../tooling/build_web.rb --game-root .
+          cd relay
+          minecart install --frozen
+          mkdir -p bin
+          crystal-alpha build src/relay.cr -o bin/relay
+      - name: 3-minute playtest
+        working-directory: sample_game
+        run: /usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner hosted --run calibration --serve
+      - name: Report the frame-work numbers
+        if: always()
+        working-directory: sample_game
+        run: /usr/bin/ruby ../tooling/hosted_runner_calibration.rb report build/playtest/calibration.json --label "run ${{ matrix.run }}"
