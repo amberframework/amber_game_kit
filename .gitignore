@@ -1,0 +1,12 @@
+/lib/
+/.shards/
+/bin/
+/build/
+/tmp/
+*.dwarf
+/sample_game/lib/
+/sample_game/build/
+/sample_game/web/wasm/
+/sample_game/web/kit/
+/sample_game/relay/lib/
+/sample_game/relay/bin/

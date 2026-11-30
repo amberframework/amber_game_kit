@@ -1,0 +1,20 @@
+name: amber_game_kit
+version: 0.1.0
+
+authors:
+  - AgentC Consulting <agent_c@agentc.consulting>
+
+description: |
+  Shared engine for co-op browser games built with Crystal and Amber V2: rules compiled to WebAssembly,
+  page-side input, invite and device saves, a relay base, and playtest and performance-budget tooling.
+
+crystal: ">= 1.22.0, < 2.0"
+
+license: MIT
+
+repository: https://github.com/amberframework/amber_game_kit
+
+development_dependencies:
+  amber:
+    github: amberframework/amber
+    commit: c49aa6549c95b77b591a9f373312ddafd1daf961 # v2-dev, amber#1488
