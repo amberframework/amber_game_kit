@@ -1,0 +1,620 @@
+module AmberGameKit::Relay
+  # Keeps every open room in memory and routes messages between phones.
+  #
+  # The first phone in a room hosts it: it runs the game rules and sends the
+  # world out. When the host's phone leaves, the next seated phone takes the
+  # host role (`HandHostRoleToNextScreen`) with the latest world the relay
+  # kept, and gets the reopen token; guests never hold one. A room whose
+  # phones have all gone stays in memory for the room grace period, then is
+  # let go; nothing is written to disk.
+  #
+  # The relay forwards only the kinds in the game's frozen `MessageKindSet`:
+  # a kind from the wrong role, over its size, or past its allowance is
+  # dropped. Direct links: the host and one other phone trade
+  # `direct_link_signal` messages through the relay; a phone that reports a
+  # working data channel in `rtc_status` stops getting `snapshot` and
+  # `position` from the relay, since the host feeds it.
+  class Registry
+    Log = ::Log.for(self)
+
+    CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ"
+    CODE_LENGTH  = 4
+    # Ids a phone may give itself; short and plain.
+    SCREEN_ID_PATTERN = /\A[a-z0-9-]{1,32}\z/
+    # World ids come from the phone too.
+    WORLD_IDENTIFIER_PATTERN = /\A[A-Za-z0-9_-]{1,64}\z/
+    # Kinds a phone on a working data channel gets from the host, not the relay.
+    LIST_OF_KINDS_CARRIED_BY_DIRECT_LINKS = %w[snapshot position]
+    # Replies that turn a phone away (in `body`).
+    EVERY_TABLE_FULL            = "every_table_full"
+    TOO_MANY_ROOMS_FROM_HERE    = "too_many_rooms_from_this_network"
+    TOO_MANY_WRONG_CODES        = "too_many_wrong_codes"
+    SEAT_TAKEN                  = "seat_taken"
+    BAD_PLAYER_ID               = "bad_player_id"
+    BAD_WORLD_IDENTIFIER        = "bad_world_identifier"
+    WORLD_TOO_LARGE             = "world_too_large"
+    HOUSEKEEPING_EVERY          = 30.seconds
+    BUDGET_TOLERANCE            = 1e-9
+    MIN_TURN_CREDENTIAL_RENEWAL = 1.second
+
+    getter message_kind_set : MessageKindSet
+    getter game_limits : GameLimits
+    getter webrtc_settings : WebrtcSettings
+    getter game_cost : GameCost
+    getter client_address_rules : ClientAddressRules
+    getter list_of_cloudflare_address_ranges : Array(AddressRange)
+    getter reopen_token : ReopenToken
+    getter seat_token : SeatToken
+    # The port of the TLS listener once it is bound; 0 while it is off.
+    property tls_listener_port : Int32 = 0
+    @visitor_limits : VisitorLimits
+    @room_by_code = {} of String => Room
+    @seat_by_socket = {} of UInt64 => {Room, Seat}
+    @network_key_by_socket = {} of UInt64 => String
+    @message_allowance_by_socket = {} of UInt64 => MessageAllowance
+    @listener_route_by_socket = {} of UInt64 => ListenerRoute
+    @open_time_histogram = OpenTimeHistogram.new
+    @lock = Mutex.new
+    @is_housekeeping_running = false
+
+    def initialize(@message_kind_set : MessageKindSet, @game_limits : GameLimits = GameLimits.new,
+                   @webrtc_settings : WebrtcSettings = WebrtcSettings.new, @game_cost : GameCost = GameCost.new,
+                   secret_key_base : String = "", @client_address_rules : ClientAddressRules = ClientAddressRules.new)
+      @game_cost.check_figures!
+      @reopen_token = ReopenToken.new(secret_key_base)
+      @seat_token = SeatToken.new(secret_key_base)
+      @visitor_limits = VisitorLimits.new(@game_limits, @client_address_rules.ipv6_prefix_length)
+      @list_of_cloudflare_address_ranges = @client_address_rules.list_of_cloudflare_address_ranges
+    end
+
+    # The registry a game's relay runs, from the settings the game registered
+    # (`AmberGameKit::Relay.register_settings`) and its message kinds. Raises
+    # `SettingsRefused` when Amber's WebSocket message limit cannot carry a
+    # `party_copy`.
+    def self.from_amber_settings(list_of_game_kinds : Array(MessageKind) = [] of MessageKind) : self
+      settings = Amber.settings
+      game_limits = settings.custom(:game_limits, GameLimits)
+      message_kind_set = MessageKindSet.for_game(game_limits, list_of_game_kinds)
+      message_kind_set.check_websocket_limit!(settings.params.max_websocket_message_bytes)
+      new(message_kind_set, game_limits, settings.custom(:webrtc, WebrtcSettings), settings.custom(:game_cost, GameCost),
+        settings.secret_key_base, settings.custom(:client_address, ClientAddressRules))
+    end
+
+    # The listener a connection that arrived at *local_address* came in on.
+    def listener_route_for(local_address : Socket::Address?) : ListenerRoute
+      ListenerRoute.for_local_address(local_address, tls_listener_port)
+    end
+
+    # Records which listener *socket* came in on, before its first message.
+    def note_listener_route(socket : HTTP::WebSocket, route : ListenerRoute) : Nil
+      @lock.synchronize { @listener_route_by_socket[socket.object_id] = route }
+    end
+
+    # Notes a new connection's visitor address. False (and the socket is
+    # closed) when its network already holds its share of connections.
+    def admit_connection(socket : HTTP::WebSocket, client_address : String) : Bool
+      @lock.synchronize do
+        network_key = @visitor_limits.network_key_for(client_address)
+        unless @visitor_limits.admit_connection?(network_key)
+          Log.warn { "turned a connection away: #{network_key} holds #{@game_limits.max_connections_per_network}" }
+          return false
+        end
+        @network_key_by_socket[socket.object_id] = network_key
+        true
+      end
+    end
+
+    # Spends one message from the socket's allowance over every kind.
+    def judge_message_rate(socket : HTTP::WebSocket, now : Time::Instant = Time.instant) : MessageVerdict
+      @lock.synchronize do
+        allowance = @message_allowance_by_socket[socket.object_id] ||= MessageAllowance.new(@game_limits, now)
+        allowance.judge_message(now)
+      end
+    end
+
+    def handle(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant = Time.instant, now_utc : Time = Time.utc) : Nil
+      @lock.synchronize do
+        case envelope.kind
+        when "open"          then open_room(envelope, socket, now, now_utc)
+        when "join"          then join_room(envelope, socket, now, now_utc)
+        when "rtc_status"    then record_connection_path(envelope, socket)
+        when "rtc_open_time" then record_open_time(envelope, socket)
+        else                      forward_message(envelope, socket, now, now_utc)
+        end
+      end
+    end
+
+    # Frees this socket's seat, if it has one; a host's room gets a new host.
+    def release(socket : HTTP::WebSocket, now : Time::Instant = Time.instant, now_utc : Time = Time.utc) : Nil
+      @lock.synchronize do
+        key = socket.object_id
+        @message_allowance_by_socket.delete(key)
+        @listener_route_by_socket.delete(key)
+        if network_key = @network_key_by_socket.delete(key)
+          @visitor_limits.release_connection(network_key)
+        end
+        unseat(socket, now, now_utc)
+      end
+    end
+
+    # Lets go of every room whose phones have all been gone for the room
+    # grace period.
+    def drop_rooms_past_grace_period(now : Time::Instant = Time.instant) : Nil
+      @lock.synchronize { drop_idle_rooms(now) }
+    end
+
+    # Hands each connected host a fresh reopen token once its last one is
+    # `GameLimits#reopen_token_reissue_minutes` old.
+    def reissue_reopen_tokens(now : Time::Instant = Time.instant, now_utc : Time = Time.utc) : Nil
+      @lock.synchronize do
+        @room_by_code.each_value do |room|
+          host_seat = room.host_seat
+          next unless host_seat && now - room.reopen_token_issued_at >= @game_limits.reopen_token_reissue_interval
+          send_to(host_seat.socket, Envelope.new("reopen_token", room.code, host_seat.player_id,
+            world_identifier: room.world_identifier, reopen_token: issue_reopen_token(room, now, now_utc)))
+        end
+      end
+    end
+
+    # Runs the grace-period drop, the reopen token reissue and the visitor
+    # limits' sweep every `HOUSEKEEPING_EVERY`, for the life of the process.
+    def start_housekeeping : Nil
+      return if @is_housekeeping_running
+      @is_housekeeping_running = true
+      spawn(name: "relay housekeeping") do
+        loop do
+          sleep HOUSEKEEPING_EVERY
+          begin
+            now = Time.instant
+            drop_rooms_past_grace_period(now)
+            reissue_reopen_tokens(now)
+            @lock.synchronize { @visitor_limits.forget_quiet_networks(now) }
+          rescue ex
+            Log.error(exception: ex) { "relay housekeeping failed" }
+          end
+        end
+      end
+    end
+
+    def room_count : Int32
+      @lock.synchronize { @room_by_code.size }
+    end
+
+    def has_room?(code : String) : Bool
+      @lock.synchronize { @room_by_code.has_key?(code.upcase) }
+    end
+
+    # Rooms with at least one phone connected.
+    def active_game_count : Int32
+      @lock.synchronize { count_active_games }
+    end
+
+    # Guests by how they reach their host. Hosts are not counted: each one is
+    # the far end of its room's links.
+    def screen_count_by_connection_path : Hash(ConnectionPath, Int32)
+      @lock.synchronize do
+        count_by_path = ConnectionPath.values.to_h { |path| {path, 0} }
+        each_guest_seat { |seat| count_by_path[seat.connection_path] += 1 }
+        count_by_path
+      end
+    end
+
+    # Every seated phone with an open socket, hosts included, by the listener
+    # it came in on.
+    def screen_count_by_listener_route : Hash(ListenerRoute, Int32)
+      @lock.synchronize do
+        count_by_route = ListenerRoute.values.to_h { |route| {route, 0} }
+        @room_by_code.each_value do |room|
+          list_of_routes_in(room).each { |route| count_by_route[route] += 1 }
+        end
+        count_by_route
+      end
+    end
+
+    # The share of the CPU budget the running games use, 1.0 being all of it.
+    def game_cost_budget_used : Float64
+      @lock.synchronize { sum_game_costs }
+    end
+
+    # The share of guests on the relay WebSocket only, over every room (1.0
+    # while there are none).
+    def relay_only_screen_share : Float64
+      @lock.synchronize do
+        screen_count = 0
+        relay_only_count = 0
+        each_guest_seat do |seat|
+          screen_count += 1
+          relay_only_count += 1 if seat.relay_feeds?
+        end
+        screen_count.zero? ? 1.0 : relay_only_count / screen_count
+      end
+    end
+
+    # The health line's time-to-open figures per path.
+    def open_time_text : String
+      @lock.synchronize { @open_time_histogram.text }
+    end
+
+    # Opens a room as host. With a code and a reopen token that verifies for
+    # that code and the phone's world: the room reopens under the same code
+    # when it is not in memory, and the phone joins it when it is open with
+    # the same world. Anything else opens a new room under a fresh code.
+    private def open_room(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
+      drop_idle_rooms(now)
+      player_id = envelope.player_id
+      world_identifier = envelope.world_identifier
+      return refuse(socket, "", BAD_PLAYER_ID) unless player_id_acceptable?(player_id)
+      return refuse(socket, "", BAD_WORLD_IDENTIFIER) unless WORLD_IDENTIFIER_PATTERN.matches?(world_identifier)
+      return refuse(socket, "", WORLD_TOO_LARGE) if envelope.body.bytesize > @game_limits.max_world_bytes
+      requested = envelope.code.upcase
+      is_reopening = valid_code?(requested) && @reopen_token.valid?(envelope.reopen_token, requested, world_identifier, now_utc)
+      if is_reopening
+        if open_room = @room_by_code[requested]?
+          if open_room.world_identifier == world_identifier
+            take_a_seat(open_room, envelope, socket, now, now_utc)
+            return
+          end
+          # The code is open with a different world: this world gets a fresh code.
+          is_reopening = false
+        end
+      end
+      network_key = network_key_of(socket)
+      unless @visitor_limits.may_open_a_room?(network_key, now)
+        send_to(socket, Envelope.new("full", body: TOO_MANY_ROOMS_FROM_HERE))
+        Log.warn { "turned a room away: #{network_key} opened #{@game_limits.max_new_rooms_per_network_per_hour} this hour" }
+        return
+      end
+      unless admits_another_game?(socket) && @room_by_code.size < @game_limits.max_rooms_in_memory
+        send_to(socket, Envelope.new("full", body: EVERY_TABLE_FULL))
+        return
+      end
+      code = is_reopening ? requested : fresh_code
+      room = Room.new(code, world_identifier, now, network_key)
+      room.latest_world = envelope.body
+      @room_by_code[code] = room
+      @visitor_limits.note_room_opened(network_key, now)
+      seat(room, player_id, socket, envelope, now, now_utc)
+      Log.info { "room #{code} #{is_reopening ? "reopened" : "opened"} (#{@room_by_code.size} in memory)" }
+    end
+
+    private def join_room(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
+      code = envelope.code.upcase
+      if room = @room_by_code[code]?
+        take_a_seat(room, envelope, socket, now, now_utc)
+        return
+      end
+      network_key = network_key_of(socket)
+      unless @visitor_limits.may_try_a_join_code?(network_key, code, now)
+        send_to(socket, Envelope.new("full", body: TOO_MANY_WRONG_CODES))
+        Log.warn { "turned a join away: #{network_key} named #{@game_limits.max_wrong_join_codes_per_network_per_hour} wrong codes this hour" }
+        return
+      end
+      @visitor_limits.note_wrong_join_code(network_key, code, now)
+      send_to(socket, Envelope.new("no_room", code))
+    end
+
+    # Seats the player *envelope* names in *room*, or tells the phone why not.
+    # A player once seated in this room goes back only to a phone that shows
+    # its seat token.
+    private def take_a_seat(room : Room, envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
+      player_id = envelope.player_id
+      return refuse(socket, room.code, BAD_PLAYER_ID) unless player_id_acceptable?(player_id)
+      is_seat_proven = @seat_token.valid?(envelope.seat_token, room.world_identifier, player_id, now_utc)
+      if @seat_token.enabled? && !is_seat_proven && room.list_of_player_ids_ever_seated.includes?(player_id)
+        Log.info { "refused a join that named a seat in #{room.code} without its token" }
+        return refuse(socket, room.code, SEAT_TAKEN)
+      end
+      if room.list_of_seats.size >= @game_limits.max_players_per_room && room.seat_for(player_id).nil?
+        send_to(socket, Envelope.new("full", room.code))
+        return
+      end
+      # A room with no live socket costs nothing, so coming back to it starts
+      # a game again at the new-game price.
+      unless room.has_a_live_socket? || admits_another_game?(socket)
+        send_to(socket, Envelope.new("full", room.code, body: EVERY_TABLE_FULL))
+        return
+      end
+      seat(room, player_id, socket, envelope, now, now_utc, is_seat_proven)
+    end
+
+    private def seat(room : Room, player_id : String, socket : HTTP::WebSocket, envelope : Envelope, now : Time::Instant,
+                     now_utc : Time, is_seat_proven : Bool = false) : Nil
+      # A socket holds one seat: taking another first frees this one.
+      if seated = @seat_by_socket[socket.object_id]?
+        unseat(socket, now, now_utc) unless seated[0] == room && seated[1].player_id == player_id
+      end
+      # The same player on a new socket replaces its old one.
+      if previous = room.seat_for(player_id)
+        @seat_by_socket.delete(previous.socket.object_id)
+        room.list_of_seats.delete(previous)
+      end
+      is_hosting = !room.host_connected? || room.host_player_id == player_id
+      new_seat = Seat.new(player_id, socket, now, is_seat_proven)
+      room.add_seat(new_seat)
+      @seat_by_socket[socket.object_id] = {room, new_seat}
+      reopen_token_text = ""
+      if is_hosting
+        is_new_host = room.host_player_id != player_id
+        room.host_player_id = player_id
+        room.host_tenure += 1
+        reopen_token_text = issue_reopen_token(room, now, now_utc)
+        if is_new_host
+          room.list_of_seats.each { |seat| seat.connection_path = ConnectionPath::RelayOnly }
+          send_to_others(room, player_id, Envelope.new("host_changed", room.code, player_id, host_player_id: player_id))
+        end
+      end
+      send_to(socket, Envelope.new("welcome", room.code, player_id, role: is_hosting ? "host" : "guest", body: room.latest_world,
+        list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: room.host_player_id,
+        host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: reopen_token_text,
+        seat_token: @seat_token.issue(room.world_identifier, player_id, now_utc + @game_limits.seat_token_lifetime),
+        seat_proven: is_seat_proven))
+      if is_hosting
+        introduce_everyone_to_host(room)
+      else
+        announce_arrival(room, new_seat)
+        renew_credentials_past_half_life(room.host_seat, room, now)
+      end
+    end
+
+    # Frees *socket*'s seat; the host's room gets a new host when anyone is left.
+    private def unseat(socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
+      seated = @seat_by_socket.delete(socket.object_id)
+      return unless seated
+      room, leaving_seat = seated
+      return unless room.list_of_seats.includes?(leaving_seat)
+      room.remove_seat(leaving_seat, now)
+      send_to_room(room, Envelope.new("peer_left", room.code, leaving_seat.player_id, list_of_player_ids: room.list_of_player_ids))
+      new_host_seat = HandHostRoleToNextScreen.new(room, leaving_seat).perform
+      tell_room_about_new_host(room, new_host_seat, now, now_utc) if new_host_seat
+    end
+
+    # The new host gets the role, the latest world and a fresh reopen token;
+    # everyone else hears who hosts now.
+    private def tell_room_about_new_host(room : Room, new_host_seat : Seat, now : Time::Instant, now_utc : Time) : Nil
+      new_host_seat.credentials_minted_at = now
+      send_to(new_host_seat.socket, Envelope.new("role", room.code, new_host_seat.player_id, role: "host", body: room.latest_world,
+        list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: new_host_seat.player_id,
+        host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: issue_reopen_token(room, now, now_utc)))
+      send_to_others(room, new_host_seat.player_id, Envelope.new("host_changed", room.code, new_host_seat.player_id,
+        host_player_id: new_host_seat.player_id))
+      introduce_everyone_to_host(room)
+    end
+
+    private def issue_reopen_token(room : Room, now : Time::Instant, now_utc : Time) : String
+      room.reopen_token_issued_at = now
+      @reopen_token.issue(room.code, room.world_identifier, now_utc + @game_limits.reopen_token_lifetime)
+    end
+
+    # Forwards one game message under the kind's rules; drops it (silently,
+    # logged at debug) when the kind is not registered, the sender holds the
+    # wrong role, the body is over the kind's size, or the allowance is spent.
+    private def forward_message(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
+      kind = @message_kind_set[envelope.kind]?
+      seated = @seat_by_socket[socket.object_id]?
+      return unless kind && seated
+      room, sender = seated
+      is_hosting = room.host_player_id == sender.player_id
+      unless kind.sender_role.allows?(is_hosting)
+        Log.debug { "dropped #{kind.name} from the wrong role in #{room.code}" }
+        return
+      end
+      if envelope.body.bytesize > kind.max_bytes
+        Log.debug { "dropped #{kind.name} over #{kind.max_bytes} bytes in #{room.code}" }
+        return
+      end
+      allowance = kind.allowance_scope.per_room? ? room.kind_allowance(kind, now) : sender.kind_allowance(kind, now)
+      unless allowance.spend?(now)
+        Log.debug { "dropped #{kind.name} past its allowance in #{room.code}" }
+        return
+      end
+      if kind.name == "direct_link_signal"
+        direct_link_signal = DirectLinkSignal.from_body?(envelope.body)
+        return unless direct_link_signal
+        renew_link_credentials(room, sender, envelope.to_player_id, now) if is_hosting && direct_link_signal.offer?
+      end
+      room.latest_world = envelope.body if kind.name == "snapshot"
+      outgoing = Envelope.new(kind.name, room.code, sender.player_id, to_player_id: envelope.to_player_id, body: envelope.body).to_json
+      deliver(room, sender, kind, envelope.to_player_id, outgoing, is_hosting)
+    end
+
+    private def deliver(room : Room, sender : Seat, kind : MessageKind, to_player_id : String, message : String, is_hosting : Bool) : Nil
+      case kind.delivery
+      in .to_host?
+        host_seat = room.host_seat
+        send_text(host_seat.socket, message) if host_seat && host_seat != sender
+      in .to_everyone_else?
+        is_carried_by_links = LIST_OF_KINDS_CARRIED_BY_DIRECT_LINKS.includes?(kind.name)
+        room.list_of_seats.each do |seat|
+          next if seat == sender || (is_carried_by_links && !seat.relay_feeds?)
+          send_text(seat.socket, message)
+        end
+      in .to_addressee?
+        # The host may address anyone; any other phone only the host.
+        return unless is_hosting || to_player_id == room.host_player_id
+        target = room.seat_for(to_player_id)
+        send_text(target.socket, message) if target && target != sender
+      end
+    end
+
+    # A phone says how it reaches the host now. One that falls back to the
+    # relay gets the latest world at once; the host hears every change.
+    private def record_connection_path(envelope : Envelope, socket : HTTP::WebSocket) : Nil
+      seated = @seat_by_socket[socket.object_id]?
+      return unless seated
+      room, seat = seated
+      return if room.host_player_id == seat.player_id
+      path = ConnectionPath.from_status(envelope.body)
+      return unless path
+      previous_path = seat.connection_path
+      seat.connection_path = path
+      if previous_path.data_channel? && !path.data_channel?
+        send_to(socket, Envelope.new("snapshot", room.code, room.host_player_id, body: room.latest_world))
+      end
+      return if path == previous_path
+      if host_seat = room.host_seat
+        send_to(host_seat.socket, Envelope.new("screen_path", room.code, seat.player_id, body: envelope.body))
+      end
+    end
+
+    # A guest reports how long its link took to open. It counts only for the
+    # path the phone last reported, so a phone cannot add figures for a path
+    # it is not on.
+    private def record_open_time(envelope : Envelope, socket : HTTP::WebSocket) : Nil
+      seated = @seat_by_socket[socket.object_id]?
+      return unless seated
+      room, seat = seated
+      return if room.host_player_id == seat.player_id
+      report = OpenTimeReport.from_json(envelope.body)
+      path = ConnectionPath.from_status(report.path)
+      return unless path && path.data_channel? && seat.connection_path == path
+      @open_time_histogram.record(path, report.ms)
+    rescue JSON::ParseException | JSON::SerializableError
+      Log.debug { "ignored an rtc_open_time body that was not a report" }
+    end
+
+    # Tells the host about every other phone, so a new or promoted host can
+    # open a direct link to each and knows which proved their seats.
+    private def introduce_everyone_to_host(room : Room) : Nil
+      host_seat = room.host_seat
+      return unless host_seat
+      list_of_present = room.list_of_player_ids
+      room.list_of_seats.each do |seat|
+        next if seat == host_seat
+        send_to(host_seat.socket, Envelope.new("peer_joined", room.code, seat.player_id, list_of_player_ids: list_of_present,
+          seat_proven: seat.seat_proven?))
+      end
+    end
+
+    # Tells everyone a guest arrived; only the host's copy says whether it
+    # proved its seat.
+    private def announce_arrival(room : Room, new_seat : Seat) : Nil
+      list_of_present = room.list_of_player_ids
+      room.list_of_seats.each do |seat|
+        next if seat == new_seat
+        is_host = seat.player_id == room.host_player_id
+        send_to(seat.socket, Envelope.new("peer_joined", room.code, new_seat.player_id, list_of_player_ids: list_of_present,
+          seat_proven: is_host && new_seat.seat_proven?))
+      end
+    end
+
+    private def introduction_for(room : Room) : WebrtcIntroduction
+      WebrtcIntroduction.for_game(@webrtc_settings, room.code)
+    end
+
+    # Before the host offers a link, both ends get fresh ICE servers once
+    # theirs are past half their life.
+    private def renew_link_credentials(room : Room, host_seat : Seat, to_player_id : String, now : Time::Instant) : Nil
+      renew_credentials_past_half_life(host_seat, room, now)
+      renew_credentials_past_half_life(room.seat_for(to_player_id), room, now)
+    end
+
+    private def renew_credentials_past_half_life(seat : Seat?, room : Room, now : Time::Instant) : Nil
+      return unless seat
+      half_life = {(@webrtc_settings.turn_credential_seconds // 2).seconds, MIN_TURN_CREDENTIAL_RENEWAL}.max
+      return if now - seat.credentials_minted_at < half_life
+      seat.credentials_minted_at = now
+      # The TURN login carries a wall-clock expiry, so it is minted from Time.utc.
+      send_to(seat.socket, Envelope.new("webrtc", room.code, webrtc: WebrtcIntroduction.for_game(@webrtc_settings, room.code, Time.utc)))
+    end
+
+    private def drop_idle_rooms(now : Time::Instant) : Nil
+      grace_period = @game_limits.room_grace_period
+      @room_by_code.reject! do |code, room|
+        is_past = room.past_grace_period?(grace_period, now)
+        Log.info { "room #{code} let go after its grace period" } if is_past
+        is_past
+      end
+    end
+
+    private def each_guest_seat(& : Seat ->) : Nil
+      @room_by_code.each_value do |room|
+        room.list_of_seats.each { |seat| yield seat unless seat.player_id == room.host_player_id }
+      end
+    end
+
+    private def sum_game_costs : Float64
+      @room_by_code.each_value.sum { |room| @game_cost.cost_of_room(list_of_routes_in(room), relay_only_share_of(room)) }
+    end
+
+    # The share of *room*'s own guests the relay feeds (1.0 while it has
+    # none). A socket that has closed but is not released yet is left out.
+    private def relay_only_share_of(room : Room) : Float64
+      list_of_guests = room.list_of_seats.reject { |seat| seat.player_id == room.host_player_id || seat.socket.closed? }
+      return 1.0 if list_of_guests.empty?
+      list_of_guests.count(&.relay_feeds?) / list_of_guests.size
+    end
+
+    private def list_of_routes_in(room : Room) : Array(ListenerRoute)
+      room.list_of_seats.reject(&.socket.closed?).map { |seat| listener_route_of(seat.socket) }
+    end
+
+    private def listener_route_of(socket : HTTP::WebSocket) : ListenerRoute
+      @listener_route_by_socket[socket.object_id]? || ListenerRoute::ProxiedRoute
+    end
+
+    # Under the active-game cap, and the running games plus one more at the
+    # new-game price on *socket*'s route still fit the budget.
+    private def admits_another_game?(socket : HTTP::WebSocket) : Bool
+      if count_active_games >= @game_limits.max_active_games
+        Log.info { "turned a game away: #{@game_limits.max_active_games} games are running" }
+        return false
+      end
+      if sum_game_costs + @game_cost.cost_of_new_game(listener_route_of(socket)) > 1.0 + BUDGET_TOLERANCE
+        Log.info { "turned a game away: the running games use the CPU budget" }
+        return false
+      end
+      true
+    end
+
+    private def count_active_games : Int32
+      @room_by_code.count { |_, room| !room.empty? }
+    end
+
+    # A socket with no noted address (specs, or a socket admitted without
+    # one) counts under one shared key.
+    private def network_key_of(socket : HTTP::WebSocket) : String
+      @network_key_by_socket[socket.object_id]? || "unknown"
+    end
+
+    private def player_id_acceptable?(player_id : String) : Bool
+      SCREEN_ID_PATTERN.matches?(player_id)
+    end
+
+    private def valid_code?(code : String) : Bool
+      code.size == CODE_LENGTH && code.each_char.all? { |letter| CODE_LETTERS.includes?(letter) }
+    end
+
+    private def fresh_code : String
+      loop do
+        code = String.build do |text|
+          CODE_LENGTH.times { text << CODE_LETTERS[Random::Secure.rand(CODE_LETTERS.size)] }
+        end
+        return code unless @room_by_code.has_key?(code)
+      end
+    end
+
+    private def refuse(socket : HTTP::WebSocket, code : String, reason : String) : Nil
+      send_to(socket, Envelope.new("refused", code, body: reason))
+    end
+
+    private def send_to_room(room : Room, envelope : Envelope) : Nil
+      message = envelope.to_json
+      room.list_of_seats.each { |seat| send_text(seat.socket, message) }
+    end
+
+    private def send_to_others(room : Room, sender_id : String, envelope : Envelope) : Nil
+      message = envelope.to_json
+      room.list_of_seats.each { |seat| send_text(seat.socket, message) unless seat.player_id == sender_id }
+    end
+
+    private def send_to(socket : HTTP::WebSocket, envelope : Envelope) : Nil
+      send_text(socket, envelope.to_json)
+    end
+
+    private def send_text(socket : HTTP::WebSocket, message : String) : Nil
+      socket.send(message) unless socket.closed?
+    rescue ex : IO::Error
+      Log.debug { "dropped a message to a closing socket: #{ex.message}" }
+    end
+  end
+end
