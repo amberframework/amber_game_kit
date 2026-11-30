@@ -1,0 +1,129 @@
+require_relative "spec_helper"
+require_relative "../playtest"
+require_relative "../budget_check"
+
+# A phone that answers the runner's evaluations the way a page with the
+# performance probe would, without Chrome.
+class FakeProbePhone
+  PROBE = {
+    "kit_probe_version" => 1, "frame_work_ms" => [4.0, 5.0], "frame_interval_ms" => [16.7, 16.7],
+    "long_animation_frame_count" => 0, "long_animation_frame_over_budget_count" => 0,
+    "list_of_response_samples" => [{ "action_kind" => "button", "device" => "touch", "response_ms" => 30.0 }],
+    "first_playable_at_ms" => 500.0, "world_drawn_at_ms" => 500.0, "wasm_memory_bytes" => 1, "wasm_memory_peak_bytes" => 2,
+  }.freeze
+
+  attr_reader :console_lines, :list_of_seconds_played
+
+  def initialize(sockets_to_drop: 1)
+    @console_lines = []
+    @time_origin = 1_000_000.0
+    @world_drawn_at_ms = 500.0
+    @sockets_to_drop = sockets_to_drop
+    @list_of_seconds_played = []
+  end
+
+  def navigate(_url); end
+
+  def eval(expression)
+    case expression
+    when "Boolean(window.amberGameKitProbe)" then true
+    when /report\.first_playable_at_ms/ then 500.0
+    when /report\.world_drawn_at_ms/ then @world_drawn_at_ms
+    when "performance.timeOrigin" then @time_origin
+    when "performance.now()" then 10_000.0
+    when "Date.now()" then 1_020_000.0
+    when AmberGameKit::Tooling::PROBE_REPORT_SCRIPT then PROBE.dup
+    else raise "unexpected eval #{expression}"
+    end
+  end
+
+  def transferred_bytes_before(wall_seconds)
+    wall_seconds == (1_000_000.0 + 500.0) / 1000.0 ? 1_234_567 : -1
+  end
+
+  def drop_sockets
+    @world_drawn_at_ms = 10_420.0 if @sockets_to_drop > 0
+    @sockets_to_drop
+  end
+
+  def reload
+    @time_origin = 1_020_100.0
+    @world_drawn_at_ms = 800.0
+  end
+
+  def close; end
+end
+
+class SampleSpecSteps < AmberGameKit::Tooling::PlaytestSteps
+  def list_of_declared_action_kinds
+    %w[button]
+  end
+
+  def play(phone, seconds)
+    phone.list_of_seconds_played << seconds
+    playtest.check("the sample steps ran") { true }
+  end
+end
+
+describe "playtest" do
+  include ToolingSpecHelper
+
+  before { @dir = Dir.mktmpdir }
+  after { FileUtils.rm_rf(@dir) }
+
+  def play_sample(phone)
+    path = File.join(@dir, "build", "playtest", "sample.json")
+    AmberGameKit::Tooling::PlayGameOnReferencePhone.new(
+      steps_class: SampleSpecSteps, url: "http://127.0.0.1:1/game/", minutes: 0.5, runner: "local",
+      game: "sample_game", kit_commit: "c" * 40, run_path: path, phone_factory: ->(_label, _options) { phone }, output: StringIO.new
+    ).perform
+    JSON.parse(File.read(path))
+  end
+
+  it "writes the run file in the contract shape" do
+    phone = FakeProbePhone.new
+    run_file = play_sample(phone)
+    assert_equal %w[declared_action_kinds game kit_commit list_of_checks minutes probe resume_ms resume_ms_by_cause runner
+                    transferred_bytes_before_first_playable utc], run_file.keys.sort
+    assert_equal "sample_game", run_file["game"]
+    assert_equal "c" * 40, run_file["kit_commit"]
+    assert_equal "local", run_file["runner"]
+    assert_equal AmberGameKit::Tooling::LIST_OF_PROBE_KEYS.sort, run_file["probe"].keys.sort
+    assert_equal 1_234_567, run_file["transferred_bytes_before_first_playable"]
+    assert_equal({ "after_socket_drop" => 420.0, "after_reload" => 900.0 }, run_file["resume_ms_by_cause"])
+    assert_equal 900.0, run_file["resume_ms"]
+    assert_equal %w[button], run_file["declared_action_kinds"]
+    assert_equal [30], phone.list_of_seconds_played
+    assert run_file["list_of_checks"].all? { |check| check["passed"] }, run_file["list_of_checks"].inspect
+  end
+
+  it "leaves resume unmeasured and fails a check when no socket could be dropped" do
+    run_file = play_sample(FakeProbePhone.new(sockets_to_drop: 0))
+    assert_nil run_file["resume_ms"]
+    failed = run_file["list_of_checks"].reject { |check| check["passed"] }.map { |check| check["name"] }
+    assert_includes failed, "the harness dropped the relay link"
+  end
+
+  it "produces a run file budget_check.rb reads" do
+    run_file = play_sample(FakeProbePhone.new)
+    budget = AmberGameKit::Tooling::BudgetForRun.new(default_budget: JSON.parse(File.read(File.join(kit_root, "tooling", "budgets", "default.json")))).perform
+    check = AmberGameKit::Tooling::CheckRunAgainstBudget.new(run: run_file, budget: budget).perform
+    assert_equal ["input_response_samples[button]"], check.list_of_missed_lines.map(&:measure)
+  end
+
+  it "refuses a probe report missing contract keys" do
+    error = assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling::PlaytestRunFile.new(game: "g", kit_commit: "c", runner: "local", probe: { "frame_work_ms" => [] },
+                                                 transferred_bytes_before_first_playable: 1, resume_ms_by_cause: {},
+                                                 declared_action_kinds: [], list_of_checks: [], minutes: 1).perform
+    end
+    assert_match(/lacks kit_probe_version/, error.message)
+  end
+
+  it "loads a steps file and finds its class" do
+    path = write_file(File.join(@dir, "steps.rb"), "class LoadedSpecSteps < AmberGameKit::Tooling::PlaytestSteps\n  def play(_phone, _seconds); end\nend\n")
+    assert_equal "LoadedSpecSteps", AmberGameKit::Tooling.load_steps_class(path).name
+    empty = write_file(File.join(@dir, "empty.rb"), "# nothing\n")
+    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling.load_steps_class(empty) }
+  end
+end

@@ -1,0 +1,154 @@
+require_relative "spec_helper"
+require_relative "../verify_toolchain"
+
+# A machine built in a temporary folder: fake Homebrew kegs whose commands
+# print version lines, a fake brew JSON, and a PATH the spec controls.
+class FakeToolchainMachine < AmberGameKit::Tooling::ToolchainOnThisMachine
+  attr_accessor :env_path, :formula_by_name, :receipt_tap_by_keg, :ruby_description, :ruby_path
+
+  def initialize
+    @formula_by_name = {}
+    @receipt_tap_by_keg = {}
+    @ruby_description = "ruby 2.6.10p210 (2022-04-12 revision 67958) [universal.arm64e-darwin25]"
+    @ruby_path = "/usr/bin/ruby"
+  end
+
+  def brew_formula(name)
+    @formula_by_name[name]
+  end
+
+  def install_receipt(cellar_version_dir)
+    tap = @receipt_tap_by_keg[File.basename(File.dirname(cellar_version_dir))]
+    tap ? { "source" => { "tap" => tap } } : nil
+  end
+
+  def bottle_platform
+    "arm64_tahoe"
+  end
+end
+
+describe "verify_toolchain" do
+  include ToolingSpecHelper
+
+  before do
+    @dir = Dir.mktmpdir
+    @lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
+    @machine = FakeToolchainMachine.new
+    crystal_bin = keg("agent-crystal", "1.22.3-incremental-8_1", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
+    minecart_bin = keg("minecart", "2025.11.25.10_4", "minecart", @lock["minecart"]["version_line"])
+    write_script(minecart_bin, "shards-alpha", "Shards 0.0")
+    binaryen_bin = keg("binaryen", "126", "wasm-opt", "wasm-opt version 126")
+    @link_bin = File.join(@dir, "bin")
+    FileUtils.mkdir_p(@link_bin)
+    { "crystal-alpha" => crystal_bin, "minecart" => minecart_bin, "shards-alpha" => minecart_bin, "wasm-opt" => binaryen_bin }.each do |name, directory|
+      File.symlink(File.join(directory, name), File.join(@link_bin, name))
+    end
+    @machine.env_path = @link_bin
+    @machine.formula_by_name = {
+      "crimson-knight/agent-crystal/agent-crystal" => formula("1.22.3-incremental-8", @lock["crystal_alpha"]["bottle_sha256"]["arm64_tahoe"]),
+      "amberframework/amber_cli/minecart" => formula("2025.11.25.10", @lock["minecart"]["bottle_sha256"]["arm64_tahoe"]),
+    }
+    @machine.receipt_tap_by_keg = { "agent-crystal" => "crimson-knight/agent-crystal", "minecart" => "amberframework/amber_cli" }
+    @toolchain = File.join(@dir, "toolchain")
+    %w[wasi-sdk wasm32-wasi-libs].each { |name| FileUtils.mkdir_p(File.join(@toolchain, name)) }
+    write_json(File.join(@toolchain, "toolchain_receipt.json"),
+               "sha256_by_name" => @lock["list_of_archives"].map { |archive| [archive["name"], archive["sha256"]] }.to_h)
+    @game = File.join(@dir, "game")
+    write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: https://github.com/amberframework/amber.git\n    version: 2.0.0-beta.16+git.commit.c49aa6549c95b77b591a9f373312ddafd1daf961\n")
+  end
+
+  after { FileUtils.rm_rf(@dir) }
+
+  def keg(formula_name, version, command_name, version_line)
+    bin = File.join(@dir, "Cellar", formula_name, version, "bin")
+    write_script(bin, command_name, version_line)
+    bin
+  end
+
+  def formula(version, sha)
+    { "versions" => { "stable" => version }, "bottle" => { "stable" => { "files" => { "arm64_tahoe" => { "sha256" => sha } } } } }
+  end
+
+  def verify
+    AmberGameKit::Tooling::VerifyPinnedToolchain.new(lock: @lock, machine: @machine, toolchain_dir: @toolchain, game_root: @game).perform
+  end
+
+  def refusal
+    assert_raises(AmberGameKit::Tooling::Refusal) { verify }.message
+  end
+
+  it "passes a machine that matches the lock" do
+    result = verify
+    assert_equal 5, result.list_of_passes.count { |line| line =~ /crystal-alpha|minecart|wasm-opt|ruby|Amber/ }
+  end
+
+  it "fails closed on a crystal-alpha bottle sha256 that differs from the lock" do
+    @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-8", "0" * 64)
+    assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}", lock says 5d44c8/, refusal)
+  end
+
+  it "fails closed on a crystal-alpha version line that differs" do
+    write_script(File.join(@dir, "Cellar", "agent-crystal", "1.22.3-incremental-8_1", "bin"), "crystal-alpha", "Crystal 1.22.2 (2026-10-01)")
+    assert_match(/crystal-alpha --version printed "Crystal 1.22.2/, refusal)
+  end
+
+  it "fails closed on a crystal-alpha keg at another version" do
+    other = keg("agent-crystal", "1.22.3-incremental-6", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
+    File.delete(File.join(@link_bin, "crystal-alpha"))
+    File.symlink(File.join(other, "crystal-alpha"), File.join(@link_bin, "crystal-alpha"))
+    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-8 keg/, refusal)
+  end
+
+  it "refuses the crimson-knight/homebrew-tap shards-alpha" do
+    refused_bin = keg("shards-alpha", "0.20.0", "shards-alpha", "Shards 0.20.0")
+    File.delete(File.join(@link_bin, "shards-alpha"))
+    File.symlink(File.join(refused_bin, "shards-alpha"), File.join(@link_bin, "shards-alpha"))
+    assert_match(/refused crimson-knight\/tap\/shards-alpha formula/, refusal)
+  end
+
+  it "refuses minecart installed from another tap" do
+    @machine.receipt_tap_by_keg["minecart"] = "crimson-knight/tap"
+    assert_match(/minecart was installed from "crimson-knight\/tap"/, refusal)
+  end
+
+  it "refuses a wrong wasm-opt first on PATH" do
+    wrong = File.join(@dir, "wrong_bin")
+    write_script(wrong, "wasm-opt", "wasm-opt version 125")
+    @machine.env_path = [wrong, @link_bin].join(File::PATH_SEPARATOR)
+    assert_match(/printed "wasm-opt version 125", lock says \["wasm-opt version 126 \(version_126\)", "wasm-opt version 126"\]/, refusal)
+  end
+
+  it "refuses a PATH whose first wasm-opt is not the toolchain's binaryen" do
+    write_script(File.join(@toolchain, "binaryen", "bin"), "wasm-opt", "wasm-opt version 126")
+    assert_equal File.join(@toolchain, "binaryen", "bin"), AmberGameKit::Tooling.build_path(@toolchain, @link_bin).split(":").first
+    verify
+    machine_path = @machine.env_path
+    @machine.define_singleton_method(:resolve) { |name, _path| super(name, machine_path) }
+    assert_match(/first wasm-opt on the build PATH is .*Cellar\/binaryen\/126\/bin\/wasm-opt, not the toolchain's/, refusal)
+  end
+
+  it "refuses a fetched tree whose receipt sha256 differs from the lock" do
+    write_json(File.join(@toolchain, "toolchain_receipt.json"), "sha256_by_name" => { "wasi_sdk" => "f" * 64 })
+    message = refusal
+    assert_match(/wasi-sdk was fetched with sha256 "f{64}"/, message)
+    assert_match(/wasm32-wasi-libs was fetched with sha256 nil/, message)
+  end
+
+  it "refuses a missing toolchain tree and a missing receipt" do
+    FileUtils.rm_rf(File.join(@toolchain, "wasi-sdk"))
+    File.delete(File.join(@toolchain, "toolchain_receipt.json"))
+    message = refusal
+    assert_match(/wasi_sdk is missing/, message)
+    assert_match(/has no toolchain_receipt.json/, message)
+  end
+
+  it "refuses an unsupported Amber commit" do
+    write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.16+git.commit.261cf2d3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
+    assert_match(/pins Amber "261cf2d3/, refusal)
+  end
+
+  it "refuses another Ruby while the lock has no CI Ruby pin" do
+    @machine.ruby_path = "/opt/ruby/bin/ruby"
+    assert_match(/no CI Ruby pin yet/, refusal)
+  end
+end
