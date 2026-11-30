@@ -90,9 +90,12 @@ jobs:
       - name: 3-minute playtest and budget check (one rerun on a miss)
         working-directory: sample_game
         run: |
+          set +e
           for attempt in 1 2; do
-            if /usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner hosted --run "hosted-3m-$attempt" --serve \
-              && /usr/bin/ruby ../tooling/budget_check.rb "build/playtest/hosted-3m-$attempt.json" --runner hosted; then
+            /usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner hosted --run "hosted-3m-$attempt" --serve
+            played=$?
+            /usr/bin/ruby ../tooling/hosted_runner_calibration.rb report "build/playtest/hosted-3m-$attempt.json" --label "attempt $attempt" || true
+            if [ "$played" -eq 0 ] && /usr/bin/ruby ../tooling/budget_check.rb "build/playtest/hosted-3m-$attempt.json" --runner hosted; then
               exit 0
             fi
             echo "attempt $attempt missed; the design allows one automatic rerun"

@@ -33,7 +33,8 @@ const ROOM_ROWS = [
 const TILE = 16;
 const WORLD_WIDTH = ROOM_ROWS[0].length * TILE;
 const WORLD_HEIGHT = ROOM_ROWS.length * TILE;
-const PIXELS_PER_WORLD_PIXEL = 3;
+// The canvas holds the room at 2 device pixels per world pixel; CSS scales it.
+const PIXELS_PER_WORLD_PIXEL = 2;
 const PLACE_INDEX = 0;
 const ROUTE_ARRIVED_WORLD = 1.5;
 const TAP_MARKER_MS = 400;
@@ -89,6 +90,9 @@ const state = {
   isWorldChanged: false,
   isSnapshotOwed: false,
   isWorldDrawPending: true,
+  // The canvas is drawn only on a frame where something it shows changed, so a
+  // still room costs no raster work and an input finds the next frame free.
+  isDrawNeeded: true,
   hasDrawnFirstPlayable: false,
   saveId: null,
   reopenToken: "",
@@ -120,6 +124,7 @@ function showRoomStatus() {
 // --- The world ---
 
 function readWorld() {
+  state.isDrawNeeded = true;
   state.world = JSON.parse(rules.worldJson());
   state.isWorldChanged = false;
 }
@@ -149,6 +154,7 @@ function useSwitch() {
   if (state.role === "guest") {
     if (link) link.send("action", { body: JSON.stringify({ act: "use" }) });
     state.world = { ...state.world, lamp_lit: !state.world.lamp_lit, use_count: state.world.use_count + 1 };
+    state.isDrawNeeded = true;
   } else {
     applyOnHost({ player_id: state.playerId, act: "use" });
   }
@@ -210,6 +216,7 @@ function connectRelay() {
     await roomCodeArrived(envelope.code);
     await keepTokens({ reopenToken: envelope.reopen_token, seatToken: envelope.seat_token });
     state.isWorldDrawPending = true;
+    state.isDrawNeeded = true;
     showRoomStatus();
     if (state.role === "host") snapshotNow();
   });
@@ -381,6 +388,7 @@ function takeTaps(values, now) {
   const column = Math.floor(tap.x / TILE);
   const row = Math.floor(tap.y / TILE);
   state.tapMarker = { x: tap.x, y: tap.y, until: now + TAP_MARKER_MS };
+  state.isDrawNeeded = true;
   state.route = rules.route(PLACE_INDEX, state.feet.x, state.feet.y, column, row);
 }
 
@@ -392,6 +400,7 @@ function walk(values, elapsedMs) {
   const step = rules.step(PLACE_INDEX, state.feet.x, state.feet.y, direction.x * stride, direction.y * stride);
   if (step.x === state.feet.x && step.y === state.feet.y) { state.route = null; return; }
   state.feet = { x: step.x, y: step.y };
+  state.isDrawNeeded = true;
   if (state.role === "guest") sendFeet();
   else applyOnHost({ player_id: state.playerId, act: "stand", feet_x: step.x, feet_y: step.y });
 }
@@ -443,7 +452,8 @@ function frame(now) {
   }
   if (state.isSnapshotOwed && now - state.lastSnapshotAt >= GAME_CONFIG.snapshotEveryMs) { snapshotNow(); state.isSnapshotOwed = false; }
   if (state.isFeetUnsent) sendFeet();
-  draw(now);
+  if (state.tapMarker && state.tapMarker.until <= now) { state.tapMarker = null; state.isDrawNeeded = true; }
+  if (state.isDrawNeeded) { draw(now); state.isDrawNeeded = false; }
   input.frameDrawn();
   if (!state.hasDrawnFirstPlayable && state.feet) { probe.firstPlayable(); state.hasDrawnFirstPlayable = true; }
   if (state.isWorldDrawPending && (state.feet || state.role === "guest")) { probe.worldDrawn(); state.isWorldDrawPending = false; }

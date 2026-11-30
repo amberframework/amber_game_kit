@@ -37,6 +37,8 @@ module AmberGameKit
           "label" => @label, "runner" => @run["runner"], "utc" => @run["utc"], "frame_count" => frame_work.size,
           "frame_work_p50_ms" => Tooling.percentile(frame_work, 0.50), "frame_work_p95_ms" => Tooling.percentile(frame_work, 0.95),
           "frame_work_p99_ms" => Tooling.percentile(frame_work, 0.99), "frame_work_max_ms" => frame_work.max,
+          "frame_interval_p50_ms" => Tooling.percentile(Array(probe["frame_interval_ms"]), 0.50),
+          "frame_interval_p95_ms" => Tooling.percentile(Array(probe["frame_interval_ms"]), 0.95),
           "input_response_p95_ms_by_kind" => response_p95_by_kind,
           "resume_ms" => @run["resume_ms"], "first_load_bytes" => @run["transferred_bytes_before_first_playable"],
           "checks_passed" => Array(@run["list_of_checks"]).all? { |check| check["passed"] },
