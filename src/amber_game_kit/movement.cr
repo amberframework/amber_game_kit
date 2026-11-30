@@ -1,0 +1,7 @@
+require "./movement/point"
+require "./movement/doorway"
+require "./movement/feet_box"
+require "./movement/tile_grid"
+require "./movement/slide_along_walls"
+require "./movement/find_route_to_tile"
+require "./movement/camera"

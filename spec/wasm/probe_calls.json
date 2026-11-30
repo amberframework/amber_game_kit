@@ -1,0 +1,22 @@
+[
+  {"export_suffix": "new_world"},
+  {"export_suffix": "apply", "text": "{\"push_x\":320.5,\"push_y\":-75.25}"},
+  {"export_suffix": "advance", "numbers": [16.7]},
+  {"export_suffix": "advance", "numbers": [33.3]},
+  {"export_suffix": "advance", "numbers": [7.5]},
+  {"export_suffix": "advance", "numbers": [250.0]},
+  {"export_suffix": "world_json"},
+  {"export_suffix": "apply", "text": "not json"},
+  {"export_suffix": "apply", "text": "{\"push_x\":-90.0,\"push_y\":410.0}"},
+  {"export_suffix": "advance", "numbers": [1000.0]},
+  {"export_suffix": "advance", "numbers": [45.0]},
+  {"export_suffix": "world_json"},
+  {"export_suffix": "step", "numbers": [0, 40.0, 26.0, 13.5, -9.25]},
+  {"export_suffix": "step", "numbers": [0, 120.0, 58.0, 15.0, 0.0]},
+  {"export_suffix": "route", "numbers": [0, 24.0, 26.0, 8, 3]},
+  {"export_suffix": "action_manifest"},
+  {"export_suffix": "compare_copies", "text": "{\"first_envelope\":{\"game_identifier\":\"probe\",\"game_format_version\":1,\"room_code\":\"ABCD\",\"world_identifier\":\"w\",\"change_count\":3,\"list_of_hosting_stints\":[{\"stint_identifier\":\"a\",\"first_change_count\":0}],\"written_at_unix_ms\":0,\"world_sha256\":\"x\",\"world_json\":\"{}\"},\"second_envelope\":{\"game_identifier\":\"probe\",\"game_format_version\":1,\"room_code\":\"ABCD\",\"world_identifier\":\"w\",\"change_count\":9,\"list_of_hosting_stints\":[{\"stint_identifier\":\"a\",\"first_change_count\":0},{\"stint_identifier\":\"b\",\"first_change_count\":4}],\"written_at_unix_ms\":0,\"world_sha256\":\"x\",\"world_json\":\"{}\"}}"},
+  {"export_suffix": "load_world", "text": "{\"list_of_bodies\":[],\"clock\":{\"accumulated_ticks\":0,\"dropped_step_count\":0}}"},
+  {"export_suffix": "world_json"},
+  {"export_suffix": "export_names"}
+]
