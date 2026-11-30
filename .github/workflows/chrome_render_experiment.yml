@@ -1,7 +1,7 @@
 name: Chrome render experiment
 
 # Temporary: compares frame pacing of the sample game's playtest on the hosted
-# runner under different Chrome compositing switches.
+# runner under different Chrome compositing switches (run 2: desynchronized canvas).
 on:
   push:
     branches: ["gk*/**"]
@@ -32,7 +32,7 @@ jobs:
         run: |
           set +e
           sysctl -n hw.ncpu machdep.cpu.brand_string
-          for flags in "" "--disable-gpu" "--use-angle=metal" "--disable-gpu-compositing"; do
+          for flags in "" "--disable-gpu" ""; do
             export AMBER_GAME_KIT_CHROME_FLAGS="$flags"
             /usr/bin/ruby -I../tooling -e 'require "chrome_pipe"; phone = ChromePipe.new(profile: :reference_phone, label: "gpu"); phone.navigate("about:blank"); puts "RENDERER [#{ENV["AMBER_GAME_KIT_CHROME_FLAGS"]}] " + phone.eval(%q{(() => { const gl = document.createElement("canvas").getContext("webgl"); if (!gl) return "no webgl"; const info = gl.getExtension("WEBGL_debug_renderer_info"); return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); })()}).to_s; phone.close'
             /usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 1.5 --runner hosted --run "flags" --serve > /dev/null 2>&1

@@ -45,7 +45,10 @@ const probe = installPerformanceProbe({ memoryBytes: () => (rules ? rules.memory
 
 const element = (id) => document.getElementById(id);
 const canvas = element("room-canvas");
-const context = canvas.getContext("2d");
+// An opaque, desynchronized canvas: each draw reaches the screen without
+// waiting on the page compositor, which keeps input-to-picture time short on
+// slow GPUs.
+const context = canvas.getContext("2d", { alpha: false, desynchronized: true });
 canvas.width = WORLD_WIDTH * PIXELS_PER_WORLD_PIXEL;
 canvas.height = WORLD_HEIGHT * PIXELS_PER_WORLD_PIXEL;
 
