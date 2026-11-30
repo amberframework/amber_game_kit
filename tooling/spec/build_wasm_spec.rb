@@ -18,11 +18,13 @@ describe "build_wasm" do
   after { FileUtils.rm_rf(@dir) }
 
   # A fake crystal-alpha: the build writes the wasm and prints verbose_output.
-  def runner(verbose_output, is_build_ok: true, host_output: "sample_advance\nsample_input_buffer\n", is_host_ok: true)
+  # The --no-codegen pass writes build/export_names.txt as the bridge macros do.
+  def runner(verbose_output, is_build_ok: true, export_names: "sample_advance\nsample_input_buffer\n", is_pass_ok: true)
     lambda do |env, words|
       @list_of_commands << [env, words]
-      if words.include?("run") && words.last.end_with?("print_export_names.cr")
-        [host_output, is_host_ok]
+      if words.include?("--no-codegen")
+        write_file(File.join(@dir, "build", "export_names.txt"), export_names) if export_names
+        ["", is_pass_ok]
       elsif words.include?("build")
         write_file(@out, "\0asm")
         ["crystal-alpha build ... --verbose\n#{verbose_output}", is_build_ok]
@@ -41,7 +43,7 @@ describe "build_wasm" do
     result = build(WASM_OPT_WITH_SPILL)
     assert File.exist?(@out)
     assert_equal %w[sample_advance sample_input_buffer], result.list_of_export_names
-    build_words = @list_of_commands.map(&:last).find { |words| words.include?("build") }
+    build_words = @list_of_commands.map(&:last).find { |words| words.include?("--release") }
     assert_includes build_words, "--link-flags=--export=sample_advance --export=sample_input_buffer"
     assert_includes build_words, "-Dwithout_mt"
   end
@@ -70,14 +72,22 @@ describe "build_wasm" do
     assert_equal File.join(@toolchain, "wasm32-wasi-libs"), env["CRYSTAL_LIBRARY_PATH"]
   end
 
-  it "reads build/export_names.txt when the host program cannot build" do
-    write_file(File.join(@dir, "build", "export_names.txt"), "sample_route\nsample_step\n")
-    result = build(WASM_OPT_WITH_SPILL, is_host_ok: false)
-    assert_equal %w[sample_route sample_step], result.list_of_export_names
+  it "takes the export list from the --no-codegen pass for wasm32" do
+    build(WASM_OPT_WITH_SPILL, export_names: "sample_route\n\nsample_step\n")
+    pass_words = @list_of_commands.first.last
+    assert_equal ["crystal-alpha", "build", "--no-codegen", @entry, "--target", "wasm32-wasi"], pass_words.first(6)
+    assert_includes pass_words, "-Dwithout_mt"
   end
 
-  it "refuses a build with no export names at all" do
-    assert_raises(AmberGameKit::Tooling::Refusal) { build(WASM_OPT_WITH_SPILL, is_host_ok: false) }
+  it "refuses when the pass writes no list, and never reuses a stale one" do
+    write_file(File.join(@dir, "build", "export_names.txt"), "stale_export\n")
+    error = assert_raises(AmberGameKit::Tooling::Refusal) { build(WASM_OPT_WITH_SPILL, export_names: nil) }
+    assert_match(/wrote no/, error.message)
+    refute File.exist?(@out)
+  end
+
+  it "refuses when the export-list pass fails" do
+    assert_match(/export-list pass/, assert_raises(AmberGameKit::Tooling::Refusal) { build(WASM_OPT_WITH_SPILL, is_pass_ok: false) }.message)
   end
 
   it "answers the spill guard from a verbose line" do

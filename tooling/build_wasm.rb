@@ -9,10 +9,9 @@
 #
 # Steps:
 # 1. verify_toolchain.rb's checks; any mismatch stops the build.
-# 2. The export list: a tiny host program that requires the game's wasm entry
-#    and prints AmberGameKit::Bridge::LIST_OF_EXPORT_NAMES; when the entry
-#    cannot build natively, build/export_names.txt (written by the bridge
-#    macros at compile time) instead.
+# 2. The export list: a `crystal-alpha build --no-codegen` pass for wasm32,
+#    whose bridge macros write build/export_names.txt; then one --export=
+#    link flag per line.
 # 3. The wasm build, with WASI_SDK_PATH and CRYSTAL_LIBRARY_PATH taken only from
 #    the toolchain directory (~/.amber_game_kit/toolchain/<version>/ that
 #    fetch_wasm_toolchain.rb fills, or --toolchain-dir), and the toolchain's
@@ -27,11 +26,16 @@
 require_relative "kit_tooling"
 require_relative "verify_toolchain"
 require "fileutils"
-require "tmpdir"
+
 
 module AmberGameKit
   module Tooling
-    # Answers the export names of a game's wasm entry.
+    # Answers the export names of a game's wasm entry. A first
+    # `crystal-alpha build --no-codegen` pass for wasm32 runs the bridge
+    # macros, which write build/export_names.txt (one name per line) through
+    # {% system %}. A stale list is deleted first, so a pass that writes
+    # nothing stops the build. (A native host program printing the constant
+    # segfaults, so the kit never builds one.)
     class ReadExportNames
       def initialize(game_root:, entry:, env:, runner:)
         @game_root = game_root
@@ -41,9 +45,13 @@ module AmberGameKit
       end
 
       def perform
-        list = from_host_program
-        list = from_export_file if list.nil? || list.empty?
-        raise Refusal, "no export names: the host program printed none and #{export_file} is missing or empty" if list.nil? || list.empty?
+        File.delete(export_file) if File.exist?(export_file)
+        FileUtils.mkdir_p(File.dirname(export_file))
+        pass_output, is_ok = @runner.call(@env, ["crystal-alpha", "build", "--no-codegen", @entry, "--target", "wasm32-wasi",
+                                                 "-Dwithout_iconv", "-Dwithout_openssl", "-Dwithout_mt"])
+        raise Refusal, "the export-list pass (crystal-alpha build --no-codegen) failed:\n#{pass_output.to_s[-2000..-1] || pass_output}" unless is_ok
+        list = File.exist?(export_file) ? File.readlines(export_file).map(&:strip).reject(&:empty?) : []
+        raise Refusal, "no export names: the --no-codegen pass wrote no #{export_file}" if list.empty?
         list
       end
 
@@ -51,21 +59,6 @@ module AmberGameKit
 
       def export_file
         File.join(@game_root, "build", "export_names.txt")
-      end
-
-      def from_host_program
-        Dir.mktmpdir("amber_game_kit-exports-") do |dir|
-          program = File.join(dir, "print_export_names.cr")
-          File.write(program, "require #{@entry.inspect}\nputs AmberGameKit::Bridge::LIST_OF_EXPORT_NAMES.join(\"\\n\")\n")
-          output, is_ok = @runner.call(@env, ["crystal-alpha", "run", "--no-color", program])
-          return nil unless is_ok
-          output.lines.map(&:strip).select { |line| line =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ }
-        end
-      end
-
-      def from_export_file
-        return nil unless File.exist?(export_file)
-        File.readlines(export_file).map(&:strip).reject(&:empty?)
       end
     end
 
