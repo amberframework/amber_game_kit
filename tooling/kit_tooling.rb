@@ -121,6 +121,12 @@ module AmberGameKit
       sorted[[(fraction * sorted.size).ceil - 1, 0].max]
     end
 
+    # The PATH every wasm build runs with: the toolchain's binaryen first.
+    def self.build_path(toolchain_dir, env_path)
+      binaryen_bin = File.join(toolchain_dir, "binaryen", "bin")
+      File.directory?(binaryen_bin) ? [binaryen_bin, env_path].join(File::PATH_SEPARATOR) : env_path
+    end
+
     # config/playtest.json: how a game is served and played by the tools.
     #   { "url": "http://127.0.0.1:4232/game/", "serve_command": ["..."],
     #     "steps": "tooling/playtest_steps.rb", "soak_bot": "tooling/soak_bot.rb",

@@ -64,6 +64,7 @@
   },
   "ruby": {
     "local_path": "/usr/bin/ruby",
+    "local_install_prefix": "/System/Library/Frameworks/Ruby.framework/",
     "local_version_prefix": "ruby 2.6.10",
     "language_level": "2.6",
     "ci_version": "FILL_IN_CI_RUBY_VERSION",
