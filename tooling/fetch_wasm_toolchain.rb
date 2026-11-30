@@ -8,8 +8,11 @@
 #   /usr/bin/ruby lib/amber_game_kit/tooling/fetch_wasm_toolchain.rb [--chrome] [--toolchain-dir DIR] [--github-env FILE]
 #
 # --chrome also fetches the pinned Chrome for Testing (the harness and CI).
-# --github-env FILE appends WASI_SDK_PATH, CRYSTAL_LIBRARY_PATH and the
-# binaryen bin directory for GitHub Actions ($GITHUB_ENV / $GITHUB_PATH style).
+# --github-env FILE appends AMBER_GAME_KIT_TOOLCHAIN_DIR for GitHub Actions
+# ($GITHUB_ENV). It never exports WASI_SDK_PATH or CRYSTAL_LIBRARY_PATH for the
+# whole job: crystal-alpha adds CRYSTAL_LIBRARY_PATH to every link, so a native
+# build (the relay, the specs) would link the wasm32 libgc.a and fail.
+# build_wasm.rb sets both, and the build PATH, for its own wasm build only.
 # Works the same on our Macs and GitHub's macos-26 arm64 runner: curl, tar
 # (xz and gzip) and ditto ship with macOS.
 require_relative "kit_tooling"
@@ -36,6 +39,11 @@ module AmberGameKit
                 end
         raise Refusal, "could not unpack #{File.basename(archive_path)}" unless is_ok
       end
+    end
+
+    # The lines --github-env appends to $GITHUB_ENV.
+    def self.github_env_lines(toolchain_dir)
+      ["AMBER_GAME_KIT_TOOLCHAIN_DIR=#{toolchain_dir}"]
     end
 
     # Fetches every archive the lock names (plus Chrome when asked) into the
@@ -142,12 +150,7 @@ if $PROGRAM_NAME == __FILE__
     AmberGameKit::Tooling::FetchPinnedToolchain.new(lock: lock, toolchain_dir: toolchain_dir,
                                                     is_with_chrome: AmberGameKit::Tooling.take_flag?(arguments, "--chrome")).perform
     if github_env
-      env = AmberGameKit::Tooling.wasm_build_env(toolchain_dir)
-      File.open(github_env, "a") do |file|
-        file.puts("WASI_SDK_PATH=#{env["WASI_SDK_PATH"]}", "CRYSTAL_LIBRARY_PATH=#{env["CRYSTAL_LIBRARY_PATH"]}",
-                  "AMBER_GAME_KIT_TOOLCHAIN_DIR=#{toolchain_dir}")
-      end
-      File.open(ENV.fetch("GITHUB_PATH"), "a") { |file| file.puts(File.join(toolchain_dir, "binaryen", "bin")) } if ENV["GITHUB_PATH"]
+      File.open(github_env, "a") { |file| file.puts(*AmberGameKit::Tooling.github_env_lines(toolchain_dir)) }
     end
     puts "toolchain ready: #{toolchain_dir}"
   end

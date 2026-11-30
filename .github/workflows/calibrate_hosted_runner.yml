@@ -2,7 +2,7 @@ name: Calibrate hosted runner
 
 # Runs the sample game 3-minute playtest 10 times on the hosted runner and
 # prints each run's frame-work numbers on a CALIBRATION line, the input for
-# tooling/budgets/hosted_runner.json and hosted_runner_calibration.json.
+# tooling/budgets/hosted_runner.json and tooling/budgets/hosted_runner_calibration.json.
 on:
   workflow_dispatch:
   push:

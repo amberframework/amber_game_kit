@@ -86,6 +86,10 @@ describe "fetch_wasm_toolchain" do
     assert_equal "#{@toolchain}/binaryen/bin:#{@toolchain}/wasi-sdk/bin:/usr/bin", env["PATH"]
   end
 
+  it "exports only the toolchain directory to a GitHub job, never CRYSTAL_LIBRARY_PATH" do
+    assert_equal ["AMBER_GAME_KIT_TOOLCHAIN_DIR=#{@toolchain}"], AmberGameKit::Tooling.github_env_lines(@toolchain)
+  end
+
   it "pins every real lock entry with an https URL and a sha256" do
     lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     (lock["list_of_archives"] + [lock["chrome_for_testing"]]).each do |entry|
