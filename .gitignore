@@ -10,3 +10,7 @@
 /sample_game/web/kit/
 /sample_game/relay/lib/
 /sample_game/relay/bin/
+# minecart install output (AI docs, audit log)
+/.claude/skills/
+/.claude/.ai-docs-info.yml
+/.minecart/

@@ -1,0 +1,79 @@
+module AmberGameKit::Relay
+  # One shared game in relay memory: its code, the world it was opened with,
+  # who is seated (in join order), who hosts, and the latest world the host
+  # sent. Nothing about a room is written to disk; once every phone has been
+  # gone for the room grace period the registry lets it go.
+  class Room
+    getter code : String
+    # The world the room was opened with; reopen and seat tokens are bound to it.
+    getter world_identifier : String
+    # The network that opened the room, for `VisitorLimits`.
+    getter opened_by_network_key : String
+    property host_player_id : String = ""
+    # Counts host terms; each new host gets a higher number.
+    property host_tenure : Int64 = 0
+    property latest_world : String = ""
+    # When the last phone left; nil while anyone is seated.
+    property emptied_at : Time::Instant? = nil
+    # When the current host was last handed a reopen token.
+    property reopen_token_issued_at : Time::Instant
+    getter list_of_seats = [] of Seat
+    # Every player ever seated while the room has been in memory; one of
+    # these goes back only to a phone that proves its seat token.
+    getter list_of_player_ids_ever_seated = Set(String).new
+    @kind_allowance_by_name = {} of String => KindAllowance
+
+    def initialize(@code : String, @world_identifier : String, opened_at : Time::Instant, @opened_by_network_key : String = "")
+      @reopen_token_issued_at = opened_at
+    end
+
+    def seat_for(player_id : String) : Seat?
+      list_of_seats.find { |seat| seat.player_id == player_id }
+    end
+
+    def host_seat : Seat?
+      seat_for(host_player_id)
+    end
+
+    def host_connected? : Bool
+      !host_seat.nil?
+    end
+
+    def empty? : Bool
+      list_of_seats.empty?
+    end
+
+    # True while a seated phone still has an open socket. A room with none
+    # costs the budget nothing, so whoever comes back to it is admitted like
+    # a new game.
+    def has_a_live_socket? : Bool
+      list_of_seats.any? { |seat| !seat.socket.closed? }
+    end
+
+    def list_of_player_ids : Array(String)
+      list_of_seats.map(&.player_id)
+    end
+
+    def add_seat(seat : Seat) : Nil
+      list_of_seats << seat
+      list_of_player_ids_ever_seated << seat.player_id
+      @emptied_at = nil
+    end
+
+    def remove_seat(seat : Seat, now : Time::Instant) : Nil
+      list_of_seats.delete(seat)
+      @emptied_at = now if list_of_seats.empty?
+    end
+
+    # True when every phone has been gone for at least *grace_period*.
+    def past_grace_period?(grace_period : Time::Span, now : Time::Instant) : Bool
+      emptied_at = @emptied_at
+      !emptied_at.nil? && empty? && now - emptied_at >= grace_period
+    end
+
+    # The room's shared allowance for a `AllowanceScope::PerRoom` kind.
+    def kind_allowance(kind : MessageKind, now : Time::Instant) : KindAllowance
+      @kind_allowance_by_name[kind.name] ||= KindAllowance.new(kind, now)
+    end
+  end
+end
