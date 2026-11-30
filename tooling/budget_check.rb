@@ -8,7 +8,9 @@
 # (config/performance_budget.json when present, or --budget) may only tighten
 # a number: lower for a ceiling, higher for input_response_min_samples_per_kind;
 # a loosened number is refused. On --runner hosted, tooling/budgets/hosted_runner.json
-# replaces the frame-work ceilings and dropped frames are not judged.
+# replaces the frame-work and input-response p95 ceilings (the hosted runner
+# draws at about 30 fps) and dropped frames are not judged. The strict kit
+# default stays the reference runner's budget.
 #
 # Prints a table (measure, value, budget, pass) and exits 1 naming every
 # missed measure; a measure the run file lacks is a miss.
@@ -23,7 +25,7 @@ module AmberGameKit
                         input_response_min_samples_per_kind wasm_memory_peak_max_bytes first_load_max_bytes resume_max_ms].freeze
       # Keys where a bigger number is the stricter one.
       LIST_OF_FLOOR_KEYS = %w[input_response_min_samples_per_kind].freeze
-      LIST_OF_HOSTED_KEYS = %w[frame_work_p95_ms frame_work_p99_ms].freeze
+      LIST_OF_HOSTED_KEYS = %w[frame_work_p95_ms frame_work_p99_ms input_response_p95_ms].freeze
 
       attr_reader :limit_by_key
 

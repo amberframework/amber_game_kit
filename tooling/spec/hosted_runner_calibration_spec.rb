@@ -28,12 +28,28 @@ describe "hosted_runner_calibration" do
   end
 
   it "sets each ceiling to the largest measurement times the headroom, never below the default" do
-    default_budget = { "frame_work_p95_ms" => 16.7, "frame_work_p99_ms" => 33.4 }
-    list_of_runs = (1..10).map { |index| { "frame_work_p95_ms" => 10.0 + index, "frame_work_p99_ms" => 12.0 + index * 0.01 } }
+    default_budget = { "frame_work_p95_ms" => 16.7, "frame_work_p99_ms" => 33.4, "input_response_p95_ms" => 100.0 }
+    list_of_runs = (1..10).map do |index|
+      { "frame_work_p95_ms" => 10.0 + index, "frame_work_p99_ms" => 12.0 + index * 0.01,
+        "input_response_p95_ms_by_kind" => { "axis2" => 100.0 + index, "button" => (index == 4 ? 114.3 : 90.0) } }
+    end
     budget = AmberGameKit::Tooling::CeilingsFromCalibration.new(list_of_runs: list_of_runs, default_budget: default_budget).perform.hosted_budget
     assert_equal true, budget["calibrated"]
     assert_equal 30.0, budget["frame_work_p95_ms"]
     assert_equal 33.4, budget["frame_work_p99_ms"]
+    assert_equal 171.5, budget["input_response_p95_ms"]
+    fast_runs = list_of_runs.map { |run| run.merge("input_response_p95_ms_by_kind" => { "button" => 20.0 }) }
+    fast = AmberGameKit::Tooling::CeilingsFromCalibration.new(list_of_runs: fast_runs, default_budget: default_budget).perform.hosted_budget
+    assert_equal 100.0, fast["input_response_p95_ms"]
+  end
+
+  it "refuses a calibration run without response numbers" do
+    default_budget = { "frame_work_p95_ms" => 16.7, "frame_work_p99_ms" => 33.4, "input_response_p95_ms" => 100.0 }
+    list_of_runs = Array.new(10) { { "frame_work_p95_ms" => 1.0, "frame_work_p99_ms" => 1.0, "input_response_p95_ms_by_kind" => {} } }
+    error = assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling::CeilingsFromCalibration.new(list_of_runs: list_of_runs, default_budget: default_budget).perform
+    end
+    assert_match(/no input_response_p95_ms_by_kind/, error.message)
   end
 
   it "refuses fewer than 10 runs" do

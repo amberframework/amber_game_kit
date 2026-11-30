@@ -1,14 +1,16 @@
 #!/usr/bin/ruby
-# Calibrates the frame-work ceilings GitHub-hosted runners are held to
+# Calibrates the frame-work and input-response ceilings GitHub-hosted
+# runners are held to
 # (tooling/budgets/hosted_runner.json, design section 7).
 #
 #   /usr/bin/ruby tooling/hosted_runner_calibration.rb report build/playtest/<run>.json [--label NAME]
-#     prints one line, CALIBRATION {...}, with the run's frame-work numbers
+#     prints one line, CALIBRATION {...}, with the run's frame-work and response numbers
 #     (the calibration workflow runs this after each of its 10 playtests);
 #   /usr/bin/ruby tooling/hosted_runner_calibration.rb ceilings tooling/budgets/hosted_runner_calibration.json
 #     reads the 10 measurements and prints the hosted_runner.json they give.
 #
-# A ceiling is the largest measured percentile across the runs times
+# A ceiling is the largest measured percentile across the runs (for input
+# response, across every action kind of every run) times
 # HEADROOM, rounded up to 0.1 ms, and never below the kit's strict default
 # (the reference runner's number). Percentiles are nearest rank, as
 # budget_check.rb computes them.
@@ -62,12 +64,14 @@ module AmberGameKit
       def perform
         raise Refusal, "calibration needs #{MIN_RUNS} runs, got #{@list_of_runs.size}" if @list_of_runs.size < MIN_RUNS
         @hosted_budget = {
-          "note" => "GitHub-hosted runner (macos-26 arm64) frame-work ceilings: the largest p95 and p99 of #{@list_of_runs.size} " \
-                    "3-minute sample game playtests (hosted_runner_calibration.json) times #{HEADROOM}, rounded up to 0.1 ms. " \
+          "note" => "GitHub-hosted runner (macos-26 arm64) ceilings: the largest frame-work p95 and p99, and the largest " \
+                    "input-response p95 of any action kind, across #{@list_of_runs.size} 3-minute sample game playtests " \
+                    "(hosted_runner_calibration.json) times #{HEADROOM}, rounded up to 0.1 ms, never below the strict default. " \
                     "Dropped frames are not judged on hosted runners.",
           "calibrated" => true,
           "frame_work_p95_ms" => ceiling("frame_work_p95_ms"),
           "frame_work_p99_ms" => ceiling("frame_work_p99_ms"),
+          "input_response_p95_ms" => response_ceiling,
         }
         self
       end
@@ -77,7 +81,22 @@ module AmberGameKit
       def ceiling(key)
         list = @list_of_runs.map { |run| run[key] }
         raise Refusal, "a calibration run has no #{key}" unless list.all? { |value| value.is_a?(Numeric) }
-        [(list.max * HEADROOM * 10).ceil / 10.0, @default_budget.fetch(key)].max
+        headroom_ceiling(list.max, key)
+      end
+
+      # The largest response p95 of any action kind in any run.
+      def response_ceiling
+        list = @list_of_runs.map do |run|
+          by_kind = run["input_response_p95_ms_by_kind"]
+          list_of_p95 = by_kind.is_a?(Hash) ? by_kind.values.select { |value| value.is_a?(Numeric) } : []
+          raise Refusal, "a calibration run has no input_response_p95_ms_by_kind" if list_of_p95.empty?
+          list_of_p95.max
+        end
+        headroom_ceiling(list.max, "input_response_p95_ms")
+      end
+
+      def headroom_ceiling(largest, key)
+        [(largest * HEADROOM * 10).ceil / 10.0, @default_budget.fetch(key)].max
       end
     end
   end

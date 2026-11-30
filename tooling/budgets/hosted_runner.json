@@ -2,5 +2,6 @@
   "note": "GitHub-hosted runner ceilings. Placeholders until the coordinator calibrates them from 10 hosted runs; dropped frames are not judged on hosted runners.",
   "calibrated": false,
   "frame_work_p95_ms": 33.4,
-  "frame_work_p99_ms": 66.8
+  "frame_work_p99_ms": 66.8,
+  "input_response_p95_ms": 171.5
 }

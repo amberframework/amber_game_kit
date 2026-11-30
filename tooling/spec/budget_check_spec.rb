@@ -8,7 +8,12 @@ describe "budget_check" do
     JSON.parse(File.read(File.join(kit_root, "tooling", "budgets", "default.json")))
   end
 
+  # Fixed hosted ceilings, so the specs hold whatever calibration writes.
   def hosted_budget
+    { "calibrated" => true, "frame_work_p95_ms" => 33.4, "frame_work_p99_ms" => 66.8, "input_response_p95_ms" => 171.5 }
+  end
+
+  def kit_hosted_budget
     JSON.parse(File.read(File.join(kit_root, "tooling", "budgets", "hosted_runner.json")))
   end
 
@@ -102,6 +107,32 @@ describe "budget_check" do
     assert_match(/dropped_frames_percent.*skip/, result.table)
     run["probe"]["frame_work_ms"] = Array.new(100) { 40.0 }
     assert_equal ["frame_work_p95_ms"], missed_measures(check(run, is_hosted: true))
+  end
+
+  it "uses the hosted input-response ceiling on hosted runners and the strict one elsewhere" do
+    run = passing_run
+    run["probe"]["list_of_response_samples"] = samples("axis2", 30, 114.0) + samples("button", 31, 105.0)
+    assert_equal ["input_response_p95_ms[axis2]", "input_response_p95_ms[button]"], missed_measures(check(run))
+    result = check(run, is_hosted: true)
+    assert result.passed?, result.table
+    assert_match(/input_response_p95_ms\[axis2\]\s+114.0\s+<= 171.5\s+pass/, result.table)
+    run["probe"]["list_of_response_samples"] = samples("axis2", 30, 180.0) + samples("button", 31, 105.0)
+    assert_equal ["input_response_p95_ms[axis2]"], missed_measures(check(run, is_hosted: true))
+  end
+
+  it "refuses a hosted budget without a replaced ceiling" do
+    error = assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling::BudgetForRun.new(default_budget: default_budget, hosted_budget: hosted_budget.reject { |key, _| key == "input_response_p95_ms" },
+                                              is_hosted: true).perform
+    end
+    assert_match(/hosted_runner.json has no input_response_p95_ms/, error.message)
+  end
+
+  it "ships a hosted budget with every replaced ceiling, none stricter than the reference budget" do
+    AmberGameKit::Tooling::BudgetForRun::LIST_OF_HOSTED_KEYS.each do |key|
+      assert kit_hosted_budget[key].is_a?(Numeric), "hosted_runner.json has no #{key}"
+      assert_operator kit_hosted_budget[key], :>=, default_budget[key]
+    end
   end
 
   it "fails an unresponsive soak minute" do
