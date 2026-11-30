@@ -1,0 +1,214 @@
+{
+  "list_of_runs": [
+    {
+      "label": "run 1",
+      "runner": "hosted",
+      "utc": "2026-11-30T20:12:06Z",
+      "frame_count": 3847,
+      "frame_work_p50_ms": 0.29999999998835847,
+      "frame_work_p95_ms": 3.2999999999883585,
+      "frame_work_p99_ms": 5.900000000023283,
+      "frame_work_max_ms": 35.89999999999418,
+      "frame_interval_p50_ms": 50.09999999997672,
+      "frame_interval_p95_ms": 117.20000000001164,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 88.79999999998836,
+        "axis1": 98.59999999997672,
+        "tap_target": 105.29999999998836,
+        "button": 126.39999999996508
+      },
+      "resume_ms": 1664,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 2",
+      "runner": "hosted",
+      "utc": "2026-11-30T20:24:05Z",
+      "frame_count": 4079,
+      "frame_work_p50_ms": 0.20000000001164153,
+      "frame_work_p95_ms": 2.7999999999883585,
+      "frame_work_p99_ms": 5,
+      "frame_work_max_ms": 57.70000000001164,
+      "frame_interval_p50_ms": 50,
+      "frame_interval_p95_ms": 102.90000000002328,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 78.29999999998836,
+        "axis1": 84.59999999997672,
+        "tap_target": 103.90000000002328,
+        "button": 96.89999999996508
+      },
+      "resume_ms": 1430.0,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 3",
+      "runner": "hosted",
+      "utc": "2026-11-30T21:51:06Z",
+      "frame_count": 3998,
+      "frame_work_p50_ms": 0.3999999999650754,
+      "frame_work_p95_ms": 4,
+      "frame_work_p99_ms": 7.5,
+      "frame_work_max_ms": 65.20000000001164,
+      "frame_interval_p50_ms": 46.09999999997672,
+      "frame_interval_p95_ms": 109.60000000003492,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 90.40000000002328,
+        "axis1": 91.40000000002328,
+        "tap_target": 108.70000000001164,
+        "button": 101.69999999995343
+      },
+      "resume_ms": 1411.2,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 4",
+      "runner": "hosted",
+      "utc": "2026-11-30T20:03:19Z",
+      "frame_count": 4341,
+      "frame_work_p50_ms": 0.20000000001164153,
+      "frame_work_p95_ms": 2.8999999999650754,
+      "frame_work_p99_ms": 4.7000000000116415,
+      "frame_work_max_ms": 33.100000000034925,
+      "frame_interval_p50_ms": 40.800000000046566,
+      "frame_interval_p95_ms": 103.29999999998836,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 70.40000000002328,
+        "axis1": 91.89999999996508,
+        "tap_target": 115.90000000002328,
+        "button": 102.79999999998836
+      },
+      "resume_ms": 1862.6,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 5",
+      "runner": "hosted",
+      "utc": "2026-11-30T20:46:56Z",
+      "frame_count": 3942,
+      "frame_work_p50_ms": 0.20000000001164153,
+      "frame_work_p95_ms": 2.7999999999883585,
+      "frame_work_p99_ms": 4.600000000034925,
+      "frame_work_max_ms": 39.60000000000582,
+      "frame_interval_p50_ms": 49.29999999998836,
+      "frame_interval_p95_ms": 104.89999999996508,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 94.70000000001164,
+        "axis1": 98.10000000003492,
+        "tap_target": 103.89999999996508,
+        "button": 97.5
+      },
+      "resume_ms": 1447.5,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 6",
+      "runner": "hosted",
+      "utc": "2026-11-30T20:49:01Z",
+      "frame_count": 4140,
+      "frame_work_p50_ms": 0.29999999998835847,
+      "frame_work_p95_ms": 3.599999999976717,
+      "frame_work_p99_ms": 6.400000000023283,
+      "frame_work_max_ms": 82.59999999997672,
+      "frame_interval_p50_ms": 38.300000000046566,
+      "frame_interval_p95_ms": 105.29999999998836,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 87.89999999996508,
+        "axis1": 91,
+        "tap_target": 107.39999999996508,
+        "button": 91
+      },
+      "resume_ms": 1567.7,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 7",
+      "runner": "hosted",
+      "utc": "2026-11-30T20:15:58Z",
+      "frame_count": 4347,
+      "frame_work_p50_ms": 0.20000000001164153,
+      "frame_work_p95_ms": 1.5,
+      "frame_work_p99_ms": 3,
+      "frame_work_max_ms": 27.900000000023283,
+      "frame_interval_p50_ms": 40.20000000001164,
+      "frame_interval_p95_ms": 99.09999999997672,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 74.40000000002328,
+        "axis1": 80.30000000004657,
+        "tap_target": 102.20000000001164,
+        "button": 83.70000000001164
+      },
+      "resume_ms": 1370.3,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 8",
+      "runner": "hosted",
+      "utc": "2026-11-30T21:20:01Z",
+      "frame_count": 3728,
+      "frame_work_p50_ms": 0.40000000002328306,
+      "frame_work_p95_ms": 4.5,
+      "frame_work_p99_ms": 7.7999999999883585,
+      "frame_work_max_ms": 114.39999999999418,
+      "frame_interval_p50_ms": 58.100000000034925,
+      "frame_interval_p95_ms": 105.30000000004657,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 89.29999999998836,
+        "axis1": 87.89999999996508,
+        "tap_target": 107.29999999998836,
+        "button": 102.40000000002328
+      },
+      "resume_ms": 1860.5,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 9",
+      "runner": "hosted",
+      "utc": "2026-11-30T21:43:30Z",
+      "frame_count": 4130,
+      "frame_work_p50_ms": 0.5,
+      "frame_work_p95_ms": 7.600000000034925,
+      "frame_work_p99_ms": 18.5,
+      "frame_work_max_ms": 168.40000000002328,
+      "frame_interval_p50_ms": 40.5,
+      "frame_interval_p95_ms": 122.70000000006985,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 98.5,
+        "axis1": 100.69999999995343,
+        "tap_target": 110.89999999990687,
+        "button": 99.10000000009313
+      },
+      "resume_ms": 2396.5,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    },
+    {
+      "label": "run 10",
+      "runner": "hosted",
+      "utc": "2026-11-30T20:14:33Z",
+      "frame_count": 3772,
+      "frame_work_p50_ms": 0.20000000001164153,
+      "frame_work_p95_ms": 3,
+      "frame_work_p99_ms": 5.199999999982538,
+      "frame_work_max_ms": 140.90000000002328,
+      "frame_interval_p50_ms": 52.79999999998836,
+      "frame_interval_p95_ms": 107.70000000001164,
+      "input_response_p95_ms_by_kind": {
+        "axis2": 92.19999999995343,
+        "axis1": 84.79999999998836,
+        "tap_target": 104.29999999998836,
+        "button": 102.69999999995343
+      },
+      "resume_ms": 1805.2,
+      "first_load_bytes": 1514053,
+      "checks_passed": true
+    }
+  ]
+}

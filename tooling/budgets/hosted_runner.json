@@ -1,7 +1,7 @@
 {
-  "note": "GitHub-hosted runner ceilings. Placeholders until the coordinator calibrates them from 10 hosted runs; dropped frames are not judged on hosted runners.",
-  "calibrated": false,
-  "frame_work_p95_ms": 33.4,
-  "frame_work_p99_ms": 66.8,
-  "input_response_p95_ms": 171.5
+  "note": "GitHub-hosted runner (macos-26 arm64) ceilings: the largest frame-work p95 and p99, and the largest input-response p95 of any action kind, across 10 3-minute sample game playtests (hosted_runner_calibration.json) times 1.5, rounded up to 0.1 ms, never below the strict default. Dropped frames are not judged on hosted runners.",
+  "calibrated": true,
+  "frame_work_p95_ms": 16.7,
+  "frame_work_p99_ms": 33.4,
+  "input_response_p95_ms": 189.6
 }
