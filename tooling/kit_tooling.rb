@@ -127,6 +127,15 @@ module AmberGameKit
       File.directory?(binaryen_bin) ? [binaryen_bin, env_path].join(File::PATH_SEPARATOR) : env_path
     end
 
+    # The environment a wasm build gets from a toolchain directory.
+    def self.wasm_build_env(toolchain_dir, env_path = ENV["PATH"])
+      {
+        "WASI_SDK_PATH" => File.join(toolchain_dir, "wasi-sdk"),
+        "CRYSTAL_LIBRARY_PATH" => File.join(toolchain_dir, "wasm32-wasi-libs"),
+        "PATH" => build_path(toolchain_dir, env_path),
+      }
+    end
+
     # config/tooling.json: how the kit tools build, serve and play a game.
     #   { "game": "my_game", "url": "http://127.0.0.1:4232/my_game/",
     #     "serve_command": ["build/relay"], "wasm_entry": "src/my_game_wasm.cr",

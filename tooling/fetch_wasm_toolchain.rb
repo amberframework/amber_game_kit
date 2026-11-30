@@ -129,15 +129,6 @@ module AmberGameKit
         File.write(receipt_path, JSON.pretty_generate(receipt) + "\n")
       end
     end
-
-    # The environment a wasm build gets from a toolchain directory.
-    def self.wasm_build_env(toolchain_dir, env_path = ENV["PATH"])
-      {
-        "WASI_SDK_PATH" => File.join(toolchain_dir, "wasi-sdk"),
-        "CRYSTAL_LIBRARY_PATH" => File.join(toolchain_dir, "wasm32-wasi-libs"),
-        "PATH" => build_path(toolchain_dir, env_path),
-      }
-    end
   end
 end
 
