@@ -1,0 +1,76 @@
+{
+  "lock_version": 1,
+  "toolchain_version": "wasi-33.0m-crystal-1.22.3-incremental-8",
+  "toolchain_home": "~/.amber_game_kit/toolchain",
+  "crystal_alpha": {
+    "formula": "crimson-knight/agent-crystal/agent-crystal",
+    "version": "1.22.3-incremental-8",
+    "version_line": "Crystal 1.22.3 (2026-11-13)",
+    "bottle_sha256": {
+      "arm64_tahoe": "5d44c8da0270f1111987651388c3c3943ca5fd4e5e6eca2ca267274aa08a3626"
+    }
+  },
+  "minecart": {
+    "formula": "amberframework/amber_cli/minecart",
+    "version": "2025.11.25.10",
+    "version_line": "Minecart 2025.11.25.10 (2026-11-25)",
+    "bottle_sha256": {
+      "arm64_tahoe": "00925831801ebe56ba10a3c4b1c347d45d387fd9563fb26854dd11b988077e79",
+      "arm64_linux": "4076ff070c49f4515fc55d08363bb21a964397f55df613fcd84737beff031da5",
+      "x86_64_linux": "78d73d0119a05c470033d89091c2dafc1add5987b425a40a17c57a87582d00b3"
+    },
+    "refused_formula": "crimson-knight/tap/shards-alpha"
+  },
+  "list_of_archives": [
+    {
+      "name": "wasi_sdk",
+      "version": "33.0+m",
+      "platform": "macos-arm64",
+      "url": "https://github.com/amberframework/amber_game_kit/releases/download/toolchain-wasi-33.0m/wasi-sdk-33.0m-macos-arm64.tar.xz",
+      "sha256": "e9536ae17a3d5d32fdc3da6f1c452049b89c02bc677cce6d316ec4935b41db6f",
+      "top_folder": "wasi-sdk",
+      "install_as": "wasi-sdk"
+    },
+    {
+      "name": "wasm32_libraries",
+      "version": "crystal-1.22.3-incremental-8",
+      "platform": "any",
+      "url": "https://github.com/amberframework/amber_game_kit/releases/download/toolchain-wasi-33.0m/wasm32-wasi-libs-crystal-1.22.3-incremental-8.tar.xz",
+      "sha256": "75f2675901008ac9c7b4cb442187a39452bd67eca695a3ded80e6c62fea35b82",
+      "top_folder": "wasm32-wasi-libs",
+      "install_as": "wasm32-wasi-libs"
+    },
+    {
+      "name": "binaryen",
+      "version": "126",
+      "platform": "macos-arm64",
+      "url": "https://github.com/WebAssembly/binaryen/releases/download/version_126/binaryen-version_126-arm64-macos.tar.gz",
+      "sha256": "3f1e1379894944531501a8ccc6b59c57f0c7a00fc136dd933f8a6b0c53515a88",
+      "top_folder": "binaryen-version_126",
+      "install_as": "binaryen"
+    }
+  ],
+  "wasm_opt": {
+    "version_line": "wasm-opt version 126"
+  },
+  "chrome_for_testing": {
+    "version": "158.0.8127.88",
+    "platform": "mac-arm64",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/mac-arm64/chrome-mac-arm64.zip",
+    "sha256": "6caf16b007aafaf6d4a4db252262be8ebbf0d91a2af005257e388996dbe463d6",
+    "top_folder": "chrome-mac-arm64",
+    "install_as": "chrome",
+    "executable": "chrome/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+  },
+  "ruby": {
+    "local_path": "/usr/bin/ruby",
+    "local_version_prefix": "ruby 2.6.10",
+    "language_level": "2.6",
+    "ci_version": "FILL_IN_CI_RUBY_VERSION",
+    "ci_url": "FILL_IN_CI_RUBY_TARBALL_URL",
+    "ci_sha256": "FILL_IN_CI_RUBY_TARBALL_SHA256"
+  },
+  "list_of_supported_amber_commits": [
+    "c49aa6549c95b77b591a9f373312ddafd1daf961"
+  ]
+}

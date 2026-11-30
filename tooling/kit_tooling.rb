@@ -1,0 +1,132 @@
+# Shared pieces for the kit's Ruby tools. Stdlib only, Ruby 2.6 compatible.
+#
+# Every tool runs with the game's root as the working directory:
+#   /usr/bin/ruby lib/amber_game_kit/tooling/<tool>.rb [options]
+# and from the kit root for the kit's own sample game:
+#   /usr/bin/ruby tooling/<tool>.rb --game-root sample_game [options]
+require "digest"
+require "json"
+require "open3"
+require "yaml"
+
+module AmberGameKit
+  module Tooling
+    KIT_ROOT = File.expand_path("..", __dir__)
+    TOOLING_DIR = __dir__
+    PUBLIC_USER_AGENT = "AgentC-Consulting-research/1.0 (+https://agentc.consulting; agent_c@agentc.consulting)".freeze
+
+    # A tool stopped on purpose; the message says why. CLIs print it and exit 1.
+    class Refusal < StandardError; end
+
+    # Removes `--game-root DIR` from argv and answers the game root (the
+    # working directory when the option is absent).
+    def self.take_game_root(list_of_arguments)
+      index = list_of_arguments.index("--game-root")
+      return Dir.pwd unless index
+      value = list_of_arguments[index + 1] or raise Refusal, "--game-root needs a directory"
+      list_of_arguments.slice!(index, 2)
+      File.expand_path(value)
+    end
+
+    # Removes `--name VALUE` from argv and answers VALUE (or the default).
+    def self.take_option(list_of_arguments, name, default = nil)
+      index = list_of_arguments.index(name)
+      return default unless index
+      value = list_of_arguments[index + 1] or raise Refusal, "#{name} needs a value"
+      list_of_arguments.slice!(index, 2)
+      value
+    end
+
+    # Removes a bare `--flag` from argv and answers whether it was there.
+    def self.take_flag?(list_of_arguments, name)
+      !list_of_arguments.delete(name).nil?
+    end
+
+    # Runs a tool body, turning a Refusal into a printed reason and exit 1.
+    def self.run_command_line
+      yield
+    rescue Refusal => refusal
+      warn("refused: #{refusal.message}")
+      exit(1)
+    end
+
+    def self.read_json(path)
+      JSON.parse(File.read(path))
+    rescue Errno::ENOENT
+      raise Refusal, "missing #{path}"
+    rescue JSON::ParserError => error
+      raise Refusal, "#{path} is not valid JSON: #{error.message[0, 200]}"
+    end
+
+    def self.toolchain_lock(kit_root = KIT_ROOT)
+      read_json(File.join(kit_root, "toolchain.lock.json"))
+    end
+
+    # ~/.amber_game_kit/toolchain/<version>/ from the lock.
+    def self.default_toolchain_dir(lock)
+      File.join(File.expand_path(lock.fetch("toolchain_home")), lock.fetch("toolchain_version"))
+    end
+
+    # sha256 over a directory tree: every file's path relative to the root and
+    # the sha256 of its bytes, one line each in sorted path order, hashed
+    # again. Paths in list_of_skipped_names (relative) are left out.
+    def self.tree_sha256(root, list_of_skipped_names = [])
+      list_of_lines = Dir.glob(File.join(root, "**", "*"), File::FNM_DOTMATCH).sort.map do |path|
+        next unless File.file?(path)
+        relative = path.sub("#{root}/", "")
+        next if list_of_skipped_names.include?(relative)
+        "#{relative}\0#{Digest::SHA256.file(path).hexdigest}\n"
+      end
+      Digest::SHA256.hexdigest(list_of_lines.compact.join)
+    end
+
+    # The amber_game_kit commit a shard.lock pins, or nil when it pins none.
+    # shards writes `version: 0.1.0+git.commit.<sha>`; a `commit:` key is
+    # read too.
+    def self.locked_kit_commit(shard_lock_path)
+      return nil unless File.exist?(shard_lock_path)
+      entry = (YAML.safe_load(File.read(shard_lock_path)) || {}).fetch("shards", {}).fetch("amber_game_kit", nil)
+      return nil unless entry
+      entry["commit"] || entry["version"].to_s[/git\.commit\.([0-9a-f]{7,40})/, 1]
+    end
+
+    # The amber commit a relay/shard.lock pins, or nil.
+    def self.locked_amber_commit(shard_lock_path)
+      return nil unless File.exist?(shard_lock_path)
+      entry = (YAML.safe_load(File.read(shard_lock_path)) || {}).fetch("shards", {}).fetch("amber", nil)
+      return nil unless entry
+      entry["commit"] || entry["version"].to_s[/git\.commit\.([0-9a-f]{7,40})/, 1]
+    end
+
+    # The kit commit a game builds with: the game's root shard.lock pin, or,
+    # for the kit's own sample game, the kit checkout's HEAD.
+    def self.kit_commit_for(game_root, kit_root = KIT_ROOT)
+      locked_kit_commit(File.join(game_root, "shard.lock")) || git_head(kit_root)
+    end
+
+    def self.git_head(directory)
+      head, status = Open3.capture2("git", "-C", directory, "rev-parse", "HEAD", err: File::NULL)
+      status.success? ? head.strip : nil
+    end
+
+    def self.git_dirty?(directory)
+      out, status = Open3.capture2("git", "-C", directory, "status", "--porcelain", "--untracked-files=no", err: File::NULL)
+      status.success? && !out.strip.empty?
+    end
+
+    # Nearest-rank percentile of a list of numbers (nil for an empty list).
+    def self.percentile(list_of_values, fraction)
+      sorted = list_of_values.compact.sort
+      return nil if sorted.empty?
+      sorted[[(fraction * sorted.size).ceil - 1, 0].max]
+    end
+
+    # config/playtest.json: how a game is served and played by the tools.
+    #   { "url": "http://127.0.0.1:4232/game/", "serve_command": ["..."],
+    #     "steps": "tooling/playtest_steps.rb", "soak_bot": "tooling/soak_bot.rb",
+    #     "wasm": "web/wasm/game.wasm", "game": "game" }
+    def self.playtest_config(game_root)
+      read_json(File.join(game_root, "config", "playtest.json"))
+    end
+  end
+end
