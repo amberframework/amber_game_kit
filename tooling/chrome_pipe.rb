@@ -83,7 +83,7 @@ class ChromePipe
     # run of the relay's TLS listener; no other certificate check changes.
     list_of_trust_flags = ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"].to_s.empty? ? [] : ["--ignore-certificate-errors-spki-list=#{ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"]}"]
     # AMBER_GAME_KIT_CHROME_FLAGS adds Chrome switches (space-separated), such as
-    # how a runner without a GPU composites; the run file records them.
+    # a compositing switch to compare on a runner (the render experiment).
     list_of_extra_flags = ENV["AMBER_GAME_KIT_CHROME_FLAGS"].to_s.split
     @pid = Process.spawn(
       ChromePipe.chrome_binary, "--headless=new", "--remote-debugging-pipe", "--user-data-dir=#{@profile_dir}",
