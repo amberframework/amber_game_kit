@@ -185,8 +185,8 @@ module AmberGameKit
         end
         output, is_ok = @machine.run([resolved, "--version"])
         first_line = output.to_s.lines.first.to_s.strip
-        expected = @lock.fetch("wasm_opt").fetch("version_line")
-        if is_ok && first_line == expected
+        expected = @lock.fetch("wasm_opt").fetch("list_of_version_lines")
+        if is_ok && expected.include?(first_line)
           pass("#{first_line} (#{resolved})")
         else
           problem("#{resolved} --version printed #{first_line.inspect}, lock says #{expected.inspect}")

@@ -51,7 +51,8 @@
     }
   ],
   "wasm_opt": {
-    "version_line": "wasm-opt version 126"
+    "version": "126",
+    "list_of_version_lines": ["wasm-opt version 126 (version_126)", "wasm-opt version 126"]
   },
   "chrome_for_testing": {
     "version": "158.0.8127.88",

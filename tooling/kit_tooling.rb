@@ -127,12 +127,16 @@ module AmberGameKit
       File.directory?(binaryen_bin) ? [binaryen_bin, env_path].join(File::PATH_SEPARATOR) : env_path
     end
 
-    # config/playtest.json: how a game is served and played by the tools.
-    #   { "url": "http://127.0.0.1:4232/game/", "serve_command": ["..."],
-    #     "steps": "tooling/playtest_steps.rb", "soak_bot": "tooling/soak_bot.rb",
-    #     "wasm": "web/wasm/game.wasm", "game": "game" }
-    def self.playtest_config(game_root)
-      read_json(File.join(game_root, "config", "playtest.json"))
+    # config/tooling.json: how the kit tools build, serve and play a game.
+    #   { "game": "my_game", "url": "http://127.0.0.1:4232/my_game/",
+    #     "serve_command": ["build/relay"], "wasm_entry": "src/my_game_wasm.cr",
+    #     "wasm": "web/wasm/my_game.wasm",
+    #     "list_of_after_wasm_build_commands": [["crystal-alpha", "run", "tooling/export_data.cr"]],
+    #     "list_of_playtest_steps": ["tooling/playtest_steps.rb"], "soak_bot": "tooling/soak_bot.rb" }
+    # A missing file answers an empty hash (each tool then needs its options).
+    def self.game_tooling_config(game_root)
+      path = File.join(game_root, "config", "tooling.json")
+      File.exist?(path) ? read_json(path) : {}
     end
   end
 end

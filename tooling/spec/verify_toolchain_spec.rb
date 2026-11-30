@@ -115,7 +115,7 @@ describe "verify_toolchain" do
     wrong = File.join(@dir, "wrong_bin")
     write_script(wrong, "wasm-opt", "wasm-opt version 125")
     @machine.env_path = [wrong, @link_bin].join(File::PATH_SEPARATOR)
-    assert_match(/printed "wasm-opt version 125", lock says "wasm-opt version 126"/, refusal)
+    assert_match(/printed "wasm-opt version 125", lock says \["wasm-opt version 126 \(version_126\)", "wasm-opt version 126"\]/, refusal)
   end
 
   it "refuses a PATH whose first wasm-opt is not the toolchain's binaryen" do
