@@ -51,10 +51,13 @@ You now have a whole game: Crystal rules in `src/`, the page in `web/`, an Amber
 The sample game points at the kit by folder. Point both manifests at `kit_commit` instead, then let minecart write the lockfiles:
 
 ```sh
-KIT_COMMIT="$kit_commit" /usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: " + ENV.fetch("KIT_COMMIT"))' shard.yml relay/shard.yml
-rm shard.lock relay/shard.lock
-minecart install
-(cd relay && minecart install)
+(
+  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.0 commit; the manifests are left as they are"; exit 1; }
+  KIT_COMMIT="$kit_commit" /usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: " + ENV.fetch("KIT_COMMIT"))' shard.yml relay/shard.yml
+  rm shard.lock relay/shard.lock
+  minecart install
+  cd relay && minecart install
+)
 ```
 
 Both `shard.lock` files now pin the same kit commit with its checksum. Commit them, and use `minecart install --frozen` from here on.

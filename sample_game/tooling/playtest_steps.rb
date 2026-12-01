@@ -14,8 +14,12 @@
 # save round trip, and that the host keeps its room and its save after a
 # dropped socket and after a reload. After the measured stretch they also
 # check one browser with several tabs (the host's second window joins as a
-# second player; a guest's second tab takes its seat and the first tab is
-# told; a reopened tab gets its seat back, proven) and a relay restart with
+# second player; the host window reloads with it seated and stays host; a
+# plain tab takes the host seat and the window it left stops; the host window
+# returns to its room as a proven guest while the promoted second window
+# hosts; a guest's second tab takes its seat and the first tab is told; a
+# reopened tab gets its seat back, proven), a phone that keeps its own world
+# after being promoted in a friend's room, and a relay restart with
 # every phone connected, where a guest reaches the new relay before its host
 # and waits for it (design 5.4).
 class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
@@ -46,6 +50,8 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     check_host_handoff
     check_former_guest_returns_to_a_hostless_room
     check_second_window_of_the_hosts_browser(phone)
+    check_host_window_returns_while_its_second_window_hosts
+    check_phone_keeps_its_own_world_after_a_promotion_elsewhere
     check_guest_tabs_share_one_seat
     check_relay_restart_with_a_guest_back_first(phone)
   end
@@ -229,6 +235,108 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
       phone.eval("sampleGame.walkerCount").to_i == walkers_before + 1 && phone.eval("sampleGame.role === 'host' && sampleGame.isLinkOpen")
     end
     second_window.close
+  end
+
+  # One browser hosting its own room (review 5), in a room of its own so the
+  # measured room plays on:
+  # - the host window reloads with its second window seated and is host again
+  #   (the relay holds the host role through the handoff grace, R5-m1);
+  # - a plain tab of the same browser takes the host seat, and the window it
+  #   moved from stops: a Use there changes no world (R5-m2);
+  # - every host page of the browser leaves, the second window is promoted
+  #   and adopts the room's world, and the host window, opened again, sits
+  #   down in its room under its own player id with its seat proven while the
+  #   second window hosts, its own save untouched (R5-1, scenario 1).
+  def check_host_window_returns_while_its_second_window_hosts
+    game_url = @invite_link.sub(/\?join=.*\z/, "")
+    host_window = playtest.open_phone("window-host")
+    host_window.navigate(game_url)
+    playtest.eventually("a browser opens its own room for the host-window checks", timeout: 30) do
+      host_window.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code.length === 4")
+    end
+    code = host_window.eval("sampleGame.code")
+    host_player_id = host_window.eval("sampleGame.playerId")
+    host_save_id = host_window.eval("sampleGame.saveId")
+    world_identifier = host_window.eval("sampleGame.worldIdentifier")
+    second_window = host_window.open_tab(label: "window-second")
+    second_window.navigate("#{game_url}?join=#{code}")
+    playtest.eventually("the browser's second window sits down in room #{code} as a guest with a party copy", timeout: 20) do
+      second_window.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.hasPartyCopy && sampleGame.playerId !== #{host_player_id.to_json}")
+    end
+    host_window.reload
+    playtest.eventually("the host window reloads with a guest seated and is host of room #{code} again", timeout: 15) do
+      host_window.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{code.to_json}") rescue false
+    end
+    playtest.check("the second window stays a guest through the host's reload", second_window.eval("sampleGame.role")) do
+      second_window.eval("sampleGame.role === 'guest' && sampleGame.isLinkOpen")
+    end
+    plain_tab = host_window.open_tab(label: "window-plain-tab")
+    plain_tab.navigate(game_url)
+    playtest.eventually("a plain tab of the browser takes the host seat of room #{code}", timeout: 20) do
+      plain_tab.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{code.to_json}")
+    end
+    playtest.eventually("the window the seat moved from stops", timeout: 10) do
+      host_window.eval("sampleGame.isStopped && sampleGame.role === null && !sampleGame.isSaveWriting && !sampleGame.isLinkOpen")
+    end
+    use_count = plain_tab.eval("sampleGame.useCount")
+    stopped_use_count = host_window.eval("sampleGame.useCount")
+    host_window.tap_element("#use-button")
+    host_window.press_key("Space", " ")
+    sleep 1.5
+    playtest.check("a Use in the stopped window changes no world", "stopped #{host_window.eval("sampleGame.useCount")}, live #{plain_tab.eval("sampleGame.useCount")}") do
+      host_window.eval("sampleGame.useCount") == stopped_use_count && plain_tab.eval("sampleGame.useCount") == use_count
+    end
+    host_window.navigate("about:blank")
+    plain_tab.close
+    playtest.eventually("the second window is promoted after the handoff grace and adopts world #{world_identifier}", timeout: 30) do
+      second_window.eval("sampleGame.role === 'host' && sampleGame.adoption !== null && sampleGame.adoption !== 'refused' && sampleGame.worldIdentifier === #{world_identifier.to_json}")
+    end
+    host_window.navigate(game_url)
+    playtest.eventually("the host window comes back into room #{code} with its proven seat while its second window hosts", timeout: 20) do
+      host_window.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{code.to_json} && sampleGame.isSeatProven && sampleGame.playerId === #{host_player_id.to_json}") rescue false
+    end
+    playtest.check("the host window opened its own save and writes none of the room's world as a guest", host_window.eval("sampleGame.saveId")) do
+      host_window.eval("sampleGame.saveId") == host_save_id && !host_window.eval("sampleGame.isSaveWriting") && !host_window.eval("sampleGame.statusText").start_with?("The relay refused")
+    end
+    playtest.check("the second window still hosts room #{code}") { second_window.eval("sampleGame.role === 'host' && sampleGame.isLinkOpen") }
+    second_window.close
+    host_window.close
+  end
+
+  # A phone that hosts its own world joins a friend's room from an invite and
+  # is promoted there when the friend leaves; opened again as the plain page,
+  # it finds its own world, not the friend's (review 5, R5-1, scenario 2).
+  def check_phone_keeps_its_own_world_after_a_promotion_elsewhere
+    game_url = @invite_link.sub(/\?join=.*\z/, "")
+    own_phone = playtest.open_phone("own-world-phone")
+    own_phone.navigate(game_url)
+    playtest.eventually("a phone opens its own world", timeout: 30) do
+      own_phone.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code.length === 4")
+    end
+    own_code = own_phone.eval("sampleGame.code")
+    own_world = own_phone.eval("sampleGame.worldIdentifier")
+    own_phone.eval("sampleGame.flushSave()")
+    friend = playtest.open_phone("own-world-friend")
+    friend.navigate(game_url)
+    playtest.eventually("a friend opens a room of its own", timeout: 30) do
+      friend.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code.length === 4")
+    end
+    friend_code = friend.eval("sampleGame.code")
+    friend_world = friend.eval("sampleGame.worldIdentifier")
+    own_phone.navigate("#{game_url}?join=#{friend_code}")
+    playtest.eventually("the phone joins the friend's room #{friend_code} and holds a party copy", timeout: 20) do
+      own_phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{friend_code.to_json} && sampleGame.hasPartyCopy") rescue false
+    end
+    friend.close
+    playtest.eventually("the phone is promoted in room #{friend_code} and adopts the friend's world", timeout: 30) do
+      own_phone.eval("sampleGame.role === 'host' && sampleGame.worldIdentifier === #{friend_world.to_json} && sampleGame.adoption !== 'refused'")
+    end
+    own_phone.eval("sampleGame.flushSave()")
+    own_phone.navigate(game_url)
+    playtest.eventually("the plain page opens the phone's own world #{own_world} in room #{own_code} again", timeout: 20) do
+      own_phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.worldIdentifier === #{own_world.to_json} && sampleGame.code === #{own_code.to_json}") rescue false
+    end
+    own_phone.close
   end
 
   # One guest's browser: a second tab of the invite link takes the seat with

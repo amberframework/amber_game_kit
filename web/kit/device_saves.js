@@ -16,6 +16,26 @@ export const SAVES = "saves";
 export const PARTY_COPIES = "party_copies";
 export const TOKENS = "tokens";
 export const WRITE_AT_MOST_EVERY_MS = 1000;
+// The relay keeps at most this many players of a reopened save (registry.cr's
+// MAX_REMEMBERED_PLAYER_IDS); a page names the same number.
+export const MAX_RESEATED_PLAYER_IDS = 64;
+const PLAYER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
+
+// The player ids a host's reopen names, so the relay keeps their seats after a
+// restart (R4-m1): every well-formed id in the lists, once each, in first-seen
+// order, at most MAX_RESEATED_PLAYER_IDS. A host passes the walkers of its
+// world and every id it saw seated (welcome and peer_joined), so a guest
+// seated just before the restart, before its walker reached the save, is
+// named too.
+export function listOfPlayerIdsToReseat(...listOfLists) {
+  const seen = new Set();
+  for (const list of listOfLists) {
+    for (const playerId of list || []) {
+      if (typeof playerId === "string" && PLAYER_ID_PATTERN.test(playerId)) seen.add(playerId);
+    }
+  }
+  return [...seen].slice(0, MAX_RESEATED_PLAYER_IDS);
+}
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
@@ -128,12 +148,32 @@ export class DeviceSaves {
   getPartyCopy(saveId) { return this.get(PARTY_COPIES, saveId); }
   listOfPartyCopies() { return this.all(PARTY_COPIES); }
 
-  // Merges into this save's tokens record.
-  async putTokens(saveId, { reopenToken, seatToken } = {}) {
+  // Merges into this save's tokens record. The record names the player id its
+  // seat token was issued to, so a page that opens this save sits down under
+  // that id (review 5, R5-1), and every player id the room seated while this
+  // phone kept the save, which a reopen after a relay restart names (R4-m1).
+  async putTokens(saveId, { reopenToken, seatToken, playerId, listOfSeatedPlayerIds } = {}) {
     const record = (await this.get(TOKENS, saveId)) || { save_id: saveId };
     if (reopenToken !== undefined) record.reopen_token = reopenToken;
     if (seatToken !== undefined) record.seat_token = seatToken;
+    if (playerId !== undefined) record.player_id = playerId;
+    if (listOfSeatedPlayerIds !== undefined) {
+      record.list_of_seated_player_ids = listOfPlayerIdsToReseat(record.list_of_seated_player_ids || [], listOfSeatedPlayerIds);
+    }
     return this.put(TOKENS, record);
+  }
+
+  // The save this phone keeps of room `code` for `playerId`: the world it
+  // adopted there when it was promoted (its next promotion in that room
+  // continues it), never the browser's own hosted save of the room, whose
+  // tokens name the browser's usual player id.
+  async findSaveOfPlayerInRoom(code, playerId) {
+    for (const record of await this.listOfSaves()) {
+      if (record.room_code !== code) continue;
+      const tokens = await this.getTokens(record.save_id);
+      if (tokens && tokens.player_id === playerId) return record;
+    }
+    return null;
   }
 
   getTokens(saveId) { return this.get(TOKENS, saveId); }

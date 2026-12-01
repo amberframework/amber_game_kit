@@ -1,6 +1,6 @@
 import { describe, it, expect, wait } from "./support/runner.js";
 import { RelayLink, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } from "../kit/relay_link.js";
-import { chooseGuestSeat, keepGuestSeat, readGuestSeat, guestSeatKey } from "../kit/guest_seat.js";
+import { chooseGuestSeat, keepGuestSeat, readGuestSeat, guestSeatKey, GUEST_SEAT_LIFETIME_MS } from "../kit/guest_seat.js";
 
 // A WebSocket stand-in: opens on the next tick, records what the page sends,
 // and lets the spec deliver relay messages and closes.
@@ -28,6 +28,7 @@ function memoryStorage() {
   return {
     getItem: (key) => (valueByKey.has(key) ? valueByKey.get(key) : null),
     setItem: (key, value) => valueByKey.set(key, String(value)),
+    removeItem: (key) => valueByKey.delete(key),
   };
 }
 
@@ -49,7 +50,8 @@ describe("guest_seat (review 4, R4-1)", () => {
     keepGuestSeat("sample_game", "BCDF", { playerId: "p-phone", seatToken: "123.abc" }, storage);
     const reopened = chooseGuestSeat({ game: "sample_game", code: "BCDF", playerId: "p-phone", isHostingCode: false, newPlayerId: () => "p-fresh", storage });
     expect(reopened).toEqual({ playerId: "p-phone", seatToken: "123.abc" });
-    expect(JSON.parse(storage.getItem(guestSeatKey("sample_game", "BCDF")))).toEqual({ player_id: "p-phone", seat_token: "123.abc" });
+    const kept = JSON.parse(storage.getItem(guestSeatKey("sample_game", "BCDF")));
+    expect([kept.player_id, kept.seat_token, typeof kept.kept_at]).toEqual(["p-phone", "123.abc", "number"]);
   });
 
   it("a browser that hosts the code joins under a guest id of its own, kept per code", () => {
@@ -71,6 +73,17 @@ describe("guest_seat (review 4, R4-1)", () => {
     storage.setItem(guestSeatKey("sample_game", "BCDF"), JSON.stringify({ player_id: "Bad Id!" }));
     expect(readGuestSeat("sample_game", "BCDF", storage)).toBeNull();
     expect(readGuestSeat("sample_game", "bcdf", storage)).toBeNull();
+  });
+
+  it("drops a kept seat older than the seat token lifetime, so a dead invite says so at once (R5-n4)", () => {
+    const storage = memoryStorage();
+    const keptAt = Date.UTC(2026, 10, 1);
+    keepGuestSeat("sample_game", "BCDF", { playerId: "p-phone", seatToken: "123.abc" }, storage, keptAt);
+    expect(readGuestSeat("sample_game", "BCDF", storage, keptAt + GUEST_SEAT_LIFETIME_MS - 1)).toEqual({ playerId: "p-phone", seatToken: "123.abc" });
+    expect(readGuestSeat("sample_game", "BCDF", storage, keptAt + GUEST_SEAT_LIFETIME_MS)).toBeNull();
+    expect(storage.getItem(guestSeatKey("sample_game", "BCDF"))).toBeNull();
+    storage.setItem(guestSeatKey("sample_game", "GHJK"), JSON.stringify({ player_id: "p-phone", seat_token: "9.x" }));
+    expect(readGuestSeat("sample_game", "GHJK", storage)).toBeNull();
   });
 });
 

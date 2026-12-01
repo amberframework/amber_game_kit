@@ -12,9 +12,15 @@
 //
 // Two tabs of one browser share the seat: the newer one takes it and the
 // relay tells the older one `seat_moved` (see relay_link.js).
+//
+// An entry older than the seat token's lifetime (the relay's
+// seat_token_lifetime_hours, 7 days by default) holds a token the relay no
+// longer accepts, so reading it drops it: a dead invite then answers "ask for
+// a new invite" at once instead of waiting for a host (review 5, R5-n4).
 
 const PLAYER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
 const CODE_PATTERN = /^[A-Z]{4}$/;
+export const GUEST_SEAT_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function guestSeatKey(game, code) {
   return `${game}.guest_seat.${code}`;
@@ -26,19 +32,23 @@ function browserStorage() {
 
 // The seat this browser keeps for room *code*: { playerId, seatToken }, or
 // null when it keeps none (or keeps something unreadable).
-export function readGuestSeat(game, code, storage = browserStorage()) {
+export function readGuestSeat(game, code, storage = browserStorage(), now = Date.now()) {
   if (!storage || !CODE_PATTERN.test(code)) return null;
   let seat = null;
   try { seat = JSON.parse(storage.getItem(guestSeatKey(game, code)) || "null"); } catch { return null; }
   if (!seat || typeof seat.player_id !== "string" || !PLAYER_ID_PATTERN.test(seat.player_id)) return null;
+  if (!(Number(seat.kept_at) > now - GUEST_SEAT_LIFETIME_MS)) {
+    try { storage.removeItem(guestSeatKey(game, code)); } catch { /* left for the next read */ }
+    return null;
+  }
   return { playerId: seat.player_id, seatToken: typeof seat.seat_token === "string" ? seat.seat_token : "" };
 }
 
 // Keeps *playerId* and *seatToken* as this browser's seat in room *code*.
-export function keepGuestSeat(game, code, { playerId, seatToken = "" }, storage = browserStorage()) {
+export function keepGuestSeat(game, code, { playerId, seatToken = "" }, storage = browserStorage(), now = Date.now()) {
   if (!storage || !CODE_PATTERN.test(code) || !PLAYER_ID_PATTERN.test(playerId)) return;
   try {
-    storage.setItem(guestSeatKey(game, code), JSON.stringify({ player_id: playerId, seat_token: seatToken }));
+    storage.setItem(guestSeatKey(game, code), JSON.stringify({ player_id: playerId, seat_token: seatToken, kept_at: now }));
   } catch { /* storage full or refused: this page keeps the seat in memory only */ }
 }
 

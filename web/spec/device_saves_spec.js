@@ -1,5 +1,5 @@
 import { describe, it, expect, wait } from "./support/runner.js";
-import { DeviceSaves, newSaveId, sha256Hex, exportFileName, DATABASE_NAME } from "../kit/device_saves.js";
+import { DeviceSaves, newSaveId, sha256Hex, exportFileName, DATABASE_NAME, listOfPlayerIdsToReseat, MAX_RESEATED_PLAYER_IDS } from "../kit/device_saves.js";
 import { compareCopiesForSpecs } from "./support/compare_copies.js";
 
 let databaseCounter = 0;
@@ -66,6 +66,39 @@ describe("device_saves", () => {
     expect(await saves.getSave(save.save_id)).toBeNull();
     expect(await saves.getTokens(save.save_id)).toBeNull();
     saves.close();
+  });
+  
+  it("keeps the player id a save's seat token belongs to, and finds a player's own save of a room (R5-1)", async () => {
+    const { saves } = await openFresh();
+    const hosted = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope() };
+    const adopted = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope() };
+    await saves.putSave(hosted);
+    await saves.putSave(adopted);
+    await saves.putTokens(hosted.save_id, { reopenToken: "reopen-1", playerId: "p-host" });
+    await saves.putTokens(adopted.save_id, { seatToken: "seat-2", playerId: "p-second-window" });
+    await saves.putTokens(adopted.save_id, { reopenToken: "reopen-2" });
+    expect((await saves.getTokens(adopted.save_id)).player_id).toBe("p-second-window");
+    expect((await saves.findSaveOfPlayerInRoom("BCDF", "p-second-window")).save_id).toBe(adopted.save_id);
+    expect((await saves.findSaveOfPlayerInRoom("BCDF", "p-host")).save_id).toBe(hosted.save_id);
+    expect(await saves.findSaveOfPlayerInRoom("GHJK", "p-host")).toBeNull();
+    expect(await saves.findSaveOfPlayerInRoom("BCDF", "p-stranger")).toBeNull();
+    saves.close();
+  });
+  
+  it("keeps every player id the room seated with the save, for the reopen after a relay restart (R4-m1)", async () => {
+    const { saves } = await openFresh();
+    const save = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope() };
+    await saves.putSave(save);
+    await saves.putTokens(save.save_id, { listOfSeatedPlayerIds: ["p-host", "p-guest-a"] });
+    await saves.putTokens(save.save_id, { listOfSeatedPlayerIds: ["p-guest-a", "p-guest-b", "Bad Id!"] });
+    expect((await saves.getTokens(save.save_id)).list_of_seated_player_ids).toEqual(["p-host", "p-guest-a", "p-guest-b"]);
+    saves.close();
+  });
+  
+  it("names the walkers and every id seen seated in a reopen, once each, at most 64 (R4-m1)", () => {
+    expect(listOfPlayerIdsToReseat(["p-host"], ["p-host", "p-just-seated"], [7, "Bad Id!"])).toEqual(["p-host", "p-just-seated"]);
+    const many = Array.from({ length: 80 }, (_, index) => `p-${index}`);
+    expect(listOfPlayerIdsToReseat(many).length).toBe(MAX_RESEATED_PLAYER_IDS);
   });
 
   it("asks to persist storage after the first save only, and records the answer", async () => {
