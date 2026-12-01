@@ -2,11 +2,12 @@ module AmberGameKit::Relay
   # Keeps every open room in memory and routes messages between phones.
   #
   # The first phone in a room hosts it: it runs the game rules and sends the
-  # world out. When the host's phone leaves, the next seated phone takes the
-  # host role (`HandHostRoleToNextScreen`) with the latest world the relay
-  # kept, and gets the reopen token; guests never hold one. A room whose
-  # phones have all gone stays in memory for the room grace period, then is
-  # let go; nothing is written to disk.
+  # world out. When the host's phone leaves, the role waits for it through
+  # the host handoff grace (a reload comes back as host); then the next
+  # seated phone takes the host role (`HandHostRoleToNextScreen`) with the
+  # latest world the relay kept, and gets the reopen token; guests never
+  # hold one. A room whose phones have all gone stays in memory for the room
+  # grace period, then is let go; nothing is written to disk.
   #
   # The relay forwards only the kinds in the game's frozen `MessageKindSet`:
   # a kind from the wrong role, over its size, or past its allowance is
@@ -35,6 +36,9 @@ module AmberGameKit::Relay
     BAD_WORLD_IDENTIFIER       = "bad_world_identifier"
     WORLD_TOO_LARGE            = "world_too_large"
     HOUSEKEEPING_EVERY         = 30.seconds
+    # How often housekeeping looks for a held host role whose grace ran out,
+    # so a handoff lands at most this long after `host_handoff_grace_seconds`.
+    HOST_HANDOFF_SWEEP_EVERY = 1.second
     # The close code a socket gets after `seat_moved`: the same player sat
     # down on a newer socket (another tab or window of the same phone).
     SEAT_MOVED_CLOSE_CODE = 4001
@@ -146,7 +150,10 @@ module AmberGameKit::Relay
       end
     end
 
-    # Frees this socket's seat, if it has one; a host's room gets a new host.
+    # Frees this socket's seat, if it has one. A host's room keeps the host
+    # role for it through `GameLimits#host_handoff_grace_seconds` while
+    # another phone is seated (`hand_host_roles_past_handoff_grace` hands it on
+    # after), or gets a new host at once when that grace is 0.
     def release(socket : HTTP::WebSocket, now : Time::Instant = Time.instant, now_utc : Time = Time.utc) : Nil
       @lock.synchronize do
         key = socket.object_id
@@ -165,6 +172,23 @@ module AmberGameKit::Relay
       @lock.synchronize { drop_idle_rooms(now) }
     end
 
+    # Hands the host role on in every room whose departed host has been gone
+    # for `GameLimits#host_handoff_grace_seconds`. The room hears `peer_left`
+    # for that host and `host_changed` now, the same messages, once each, that
+    # a grace of 0 sends the moment the socket drops.
+    def hand_host_roles_past_handoff_grace(now : Time::Instant = Time.instant, now_utc : Time = Time.utc) : Nil
+      @lock.synchronize do
+        grace = @game_limits.host_handoff_grace
+        @room_by_code.each_value do |room|
+          departed_host_seat = room.departed_host_seat
+          next unless departed_host_seat && room.host_role_held_past?(grace, now)
+          room.release_held_host_role
+          Log.info { "room #{room.code} handed its host role on after the host handoff grace" }
+          announce_departure(room, departed_host_seat, now, now_utc)
+        end
+      end
+    end
+
     # Hands each connected host a fresh reopen token once its last one is
     # `GameLimits#reopen_token_reissue_minutes` old.
     def reissue_reopen_tokens(now : Time::Instant = Time.instant, now_utc : Time = Time.utc) : Nil
@@ -179,16 +203,21 @@ module AmberGameKit::Relay
       end
     end
 
-    # Runs the grace-period drop, the reopen token reissue and the visitor
-    # limits' sweep every `HOUSEKEEPING_EVERY`, for the life of the process.
+    # Hands on held host roles every `HOST_HANDOFF_SWEEP_EVERY`, and runs the
+    # grace-period drop, the reopen token reissue and the visitor limits'
+    # sweep every `HOUSEKEEPING_EVERY`, for the life of the process.
     def start_housekeeping : Nil
       return if @is_housekeeping_running
       @is_housekeeping_running = true
       spawn(name: "relay housekeeping") do
+        last_housekeeping_at = Time.instant
         loop do
-          sleep HOUSEKEEPING_EVERY
+          sleep HOST_HANDOFF_SWEEP_EVERY
           begin
             now = Time.instant
+            hand_host_roles_past_handoff_grace(now)
+            next if now - last_housekeeping_at < HOUSEKEEPING_EVERY
+            last_housekeeping_at = now
             drop_rooms_past_grace_period(now)
             reissue_reopen_tokens(now)
             @lock.synchronize { @visitor_limits.forget_quiet_networks(now) }
@@ -370,9 +399,20 @@ module AmberGameKit::Relay
         tell_replaced_socket(previous.socket, room, player_id) unless previous.socket == socket
       end
       was_host_connected = room.host_connected?
-      is_hosting = was_host_connected ? room.host_player_id == player_id : may_take_host_role
+      # While the role is held for a departed host, only that host's player
+      # takes it, and with the proof a hostless room asks for; anyone else
+      # sits down as a guest of the host that is coming back.
+      was_host_role_held = room.host_role_held?
+      has_a_host = was_host_connected || was_host_role_held
+      is_hosting = if was_host_connected
+                     room.host_player_id == player_id
+                   elsif was_host_role_held
+                     room.host_player_id == player_id && may_take_host_role
+                   else
+                     may_take_host_role
+                   end
       new_seat = Seat.new(player_id, socket, now, is_seat_proven)
-      room.add_seat(new_seat, is_seated_under_a_host: was_host_connected || is_hosting)
+      room.add_seat(new_seat, is_seated_under_a_host: has_a_host || is_hosting)
       @seat_by_socket[socket.object_id] = {room, new_seat}
       reopen_token_text = ""
       if is_hosting
@@ -380,14 +420,21 @@ module AmberGameKit::Relay
         room.host_player_id = player_id
         room.host_tenure += 1
         reopen_token_text = issue_reopen_token(room, now, now_utc)
-        if is_new_host
+        # A host back inside its handoff grace is no news to the room: the
+        # others never heard it leave, so they hear no host_changed now.
+        room.release_held_host_role
+        # Every direct link ran to a host that is gone, so each phone goes
+        # back to the relay until its link to this host reports in.
+        if is_new_host || was_host_role_held
           room.list_of_seats.each { |seat| seat.connection_path = ConnectionPath::RelayOnly }
+        end
+        if is_new_host
           send_to_others(room, player_id, Envelope.new("host_changed", room.code, player_id, host_player_id: player_id))
         end
       end
       # A guest waiting in a hostless room gets the world from the host that
       # arrives, not from the relay.
-      welcome_world = is_hosting || was_host_connected ? room.latest_world : ""
+      welcome_world = is_hosting || has_a_host ? room.latest_world : ""
       send_to(socket, Envelope.new("welcome", room.code, player_id, role: is_hosting ? "host" : "guest", body: welcome_world,
         list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: room.host_player_id,
         host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: reopen_token_text,
@@ -422,13 +469,29 @@ module AmberGameKit::Relay
       end
     end
 
-    # Frees *socket*'s seat; the host's room gets a new host when anyone is left.
+    # Frees *socket*'s seat. A departing host whose role another seated phone
+    # could take keeps it through the host handoff grace, and the room hears
+    # nothing yet: guests learn of the handoff once, when it happens
+    # (`hand_host_roles_past_handoff_grace`), and never when the host is back
+    # inside the grace. Otherwise the room hears `peer_left` now, and a
+    # host's room gets its new host.
     private def unseat(socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
       seated = @seat_by_socket.delete(socket.object_id)
       return unless seated
       room, leaving_seat = seated
       return unless room.list_of_seats.includes?(leaving_seat)
       room.remove_seat(leaving_seat, now)
+      if @game_limits.host_handoff_grace_seconds > 0 && HandHostRoleToNextScreen.new(room, leaving_seat).has_a_next_screen?
+        room.hold_host_role(leaving_seat, now)
+        Log.info { "room #{room.code} holds its host role for #{@game_limits.host_handoff_grace_seconds} s while its host is away" }
+        return
+      end
+      announce_departure(room, leaving_seat, now, now_utc)
+    end
+
+    # Tells the room *leaving_seat* left and, when it hosted, hands the host
+    # role to the next seated phone.
+    private def announce_departure(room : Room, leaving_seat : Seat, now : Time::Instant, now_utc : Time) : Nil
       send_to_room(room, Envelope.new("peer_left", room.code, leaving_seat.player_id, list_of_player_ids: room.list_of_player_ids))
       new_host_seat = HandHostRoleToNextScreen.new(room, leaving_seat).perform
       tell_room_about_new_host(room, new_host_seat, now, now_utc) if new_host_seat

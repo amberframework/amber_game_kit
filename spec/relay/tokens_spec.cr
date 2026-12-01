@@ -115,7 +115,8 @@ describe Registry do
     end
 
     it "joins as a guest when the room is open with the same world" do
-      registry = spec_registry
+      # Grace 0: the role moves to the guest the moment the host leaves.
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 0))
       code, phones = open_room_with_guests(registry, 1)
       reopen_token = sent_envelopes(phones[0][1]).first.reopen_token
       host_seat_token = sent_envelopes(phones[0][1]).first.seat_token

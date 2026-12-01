@@ -88,9 +88,11 @@ describe Registry do
   describe "host handoff" do
     it "gives the next phone the host role, the latest world and a new reopen token; no guest holds one" do
       registry = spec_registry
+      started_at = Time.instant
       code, phones = open_room_with_guests(registry, 2)
       registry.handle(Envelope.new("snapshot", body: %({"turn":7})), phones[0][0])
-      registry.release(phones[0][0])
+      registry.release(phones[0][0], started_at)
+      registry.hand_host_roles_past_handoff_grace(started_at + GameLimits.new.host_handoff_grace)
 
       role = sent_envelopes(phones[1][1]).find! { |envelope| envelope.kind == "role" }
       role.role.should eq("host")
@@ -132,13 +134,102 @@ describe Registry do
     end
 
     it "lets the new host's snapshots through and drops the old role's" do
-      registry = spec_registry
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 0))
       _code, phones = open_room_with_guests(registry, 2)
       registry.release(phones[0][0])
       registry.handle(Envelope.new("snapshot", body: %({"turn":8})), phones[2][0])
       registry.handle(Envelope.new("snapshot", body: %({"turn":9})), phones[1][0])
       snapshots = sent_envelopes(phones[2][1]).select { |envelope| envelope.kind == "snapshot" }
       snapshots.map(&.body).should eq([%({"turn":9})])
+    end
+  end
+
+  describe "#hand_host_roles_past_handoff_grace" do
+    it "holds the host role inside the grace, and the host that reloads with its tokens is welcomed back as host with no host_changed" do
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 8))
+      started_at = Time.instant
+      code, phones = open_room_with_guests(registry, 1)
+      host_welcome = sent_envelopes(phones[0][1]).first
+      registry.release(phones[0][0], started_at)
+
+      registry.hand_host_roles_past_handoff_grace(started_at + 7.seconds)
+      guest_kinds = sent_kinds(phones[1][1])
+      guest_kinds.should_not contain("role")
+      guest_kinds.should_not contain("host_changed")
+      guest_kinds.should_not contain("peer_left")
+
+      # The host page reloads and sends what sample_game.js sends: an open
+      # with the code, its reopen token and its seat token.
+      reloaded, reloaded_io = memory_socket
+      registry.handle(Envelope.new("open", code, "host", world_identifier: "world-1", reopen_token: host_welcome.reopen_token,
+        seat_token: host_welcome.seat_token), reloaded, started_at + 7.seconds)
+      welcome = sent_envelopes(reloaded_io).find! { |envelope| envelope.kind == "welcome" }
+      welcome.role.should eq("host")
+      welcome.host_player_id.should eq("host")
+      welcome.seat_proven?.should be_true
+      welcome.reopen_token.should_not be_empty
+
+      registry.hand_host_roles_past_handoff_grace(started_at + 30.seconds)
+      guest_kinds = sent_kinds(phones[1][1])
+      guest_kinds.should_not contain("role")
+      guest_kinds.should_not contain("host_changed")
+      guest_kinds.should_not contain("peer_left")
+    end
+
+    it "welcomes the host back as host when it rejoins inside the grace with its seat token only" do
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 8))
+      started_at = Time.instant
+      code, phones = open_room_with_guests(registry, 1)
+      host_welcome = sent_envelopes(phones[0][1]).first
+      registry.release(phones[0][0], started_at)
+      back, back_io = memory_socket
+      registry.handle(Envelope.new("join", code, "host", seat_token: host_welcome.seat_token), back, started_at + 3.seconds)
+      sent_envelopes(back_io).find! { |envelope| envelope.kind == "welcome" }.role.should eq("host")
+      sent_kinds(phones[1][1]).should_not contain("host_changed")
+    end
+
+    it "seats a guest who rejoins inside the grace as a guest, and keeps the role for the host" do
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 8))
+      started_at = Time.instant
+      code, phones = open_room_with_guests(registry, 1)
+      registry.handle(Envelope.new("snapshot", body: %({"turn":4})), phones[0][0])
+      guest_token = sent_envelopes(phones[1][1]).find! { |envelope| envelope.kind == "welcome" }.seat_token
+      registry.release(phones[0][0], started_at)
+      guest_again, guest_again_io = memory_socket
+      registry.handle(Envelope.new("join", code, "guest0", seat_token: guest_token), guest_again, started_at + 2.seconds)
+      welcome = sent_envelopes(guest_again_io).find! { |envelope| envelope.kind == "welcome" }
+      welcome.role.should eq("guest")
+      welcome.reopen_token.should be_empty
+      welcome.host_player_id.should eq("host")
+      welcome.body.should eq(%({"turn":4}))
+      sent_kinds(guest_again_io).should_not contain("host_changed")
+    end
+
+    it "hands the role on once the grace has passed, telling each other phone once" do
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 8))
+      started_at = Time.instant
+      code, phones = open_room_with_guests(registry, 2)
+      registry.release(phones[0][0], started_at)
+
+      registry.hand_host_roles_past_handoff_grace(started_at + 9.seconds)
+      registry.hand_host_roles_past_handoff_grace(started_at + 20.seconds)
+      role = sent_envelopes(phones[1][1]).find! { |envelope| envelope.kind == "role" }
+      role.role.should eq("host")
+      registry.reopen_token.valid?(role.reopen_token, code, "world-1").should be_true
+      list_of_news = sent_envelopes(phones[2][1])
+      list_of_changes = list_of_news.select { |envelope| envelope.kind == "host_changed" }
+      list_of_changes.size.should eq(1)
+      list_of_changes.first.host_player_id.should eq("guest0")
+      list_of_news.count { |envelope| envelope.kind == "peer_left" && envelope.player_id == "host" }.should eq(1)
+    end
+
+    it "hands the role on the moment the host leaves when the grace is 0" do
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 0))
+      _code, phones = open_room_with_guests(registry, 2)
+      registry.release(phones[0][0])
+      sent_envelopes(phones[1][1]).find! { |envelope| envelope.kind == "role" }.role.should eq("host")
+      sent_kinds(phones[2][1]).count("host_changed").should eq(1)
+      sent_kinds(phones[2][1]).count("peer_left").should eq(1)
     end
   end
 
@@ -173,6 +264,15 @@ describe Registry do
         registry.reissue_reopen_tokens(started_at + 60.minutes)
         logs.check(:info, "reissued the reopen token of room #{code} to its host")
       end
+    end
+  end
+end
+
+describe GameLimits do
+  describe "#host_handoff_grace" do
+    it "is 8 seconds unless the game_limits section sets host_handoff_grace_seconds" do
+      GameLimits.new.host_handoff_grace.should eq(8.seconds)
+      GameLimits.from_yaml("host_handoff_grace_seconds: 3").host_handoff_grace.should eq(3.seconds)
     end
   end
 end
