@@ -86,7 +86,13 @@ module AmberGameKit::Relay
       settings = Amber.settings
       game_limits = settings.custom(:game_limits, GameLimits)
       message_kind_set = MessageKindSet.for_game(game_limits, list_of_game_kinds)
-      message_kind_set.check_websocket_limit!(settings.params.max_websocket_message_bytes)
+      max_websocket_message_bytes = settings.params.max_websocket_message_bytes
+      message_kind_set.check_websocket_limit!(max_websocket_message_bytes)
+      needed = message_kind_set.smallest_websocket_message_bytes
+      if max_websocket_message_bytes > 2 * needed
+        Log.warn { "params.max_websocket_message_bytes is #{max_websocket_message_bytes}; the game's messages need #{needed}, so set it near that" }
+      end
+
       new(message_kind_set, game_limits, settings.custom(:webrtc, WebrtcSettings), settings.custom(:game_cost, GameCost),
         settings.secret_key_base, settings.custom(:client_address, ClientAddressRules))
     end
