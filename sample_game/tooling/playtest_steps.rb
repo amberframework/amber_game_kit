@@ -33,6 +33,9 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
   LIST_OF_FLOOR_TILES = [[2, 2], [9, 2], [9, 7], [2, 7], [6, 6], [4, 5], [8, 4]].freeze
   TILE = 16
   STANDING_GRAVITY = { gravity_x: 0.0, gravity_y: 9.8, gravity_z: 0.0 }.freeze
+  # What a missed reload check records about the page.
+  RELOAD_STATE_SCRIPT = "JSON.stringify({ ready: sampleGame.isReady, link: sampleGame.isLinkOpen, role: sampleGame.role, " \
+                        "code: sampleGame.code, use_count: sampleGame.useCount, save_id: sampleGame.saveId, status: sampleGame.statusText })"
 
   def list_of_declared_action_kinds
     %w[axis2 axis1 button tap_target]
@@ -77,7 +80,13 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     playtest.check("the device save round trip keeps the world", round_trip["detail"]) { round_trip["ok"] }
     refused = phone.eval("sampleGame.checkRefusedOffers()")
     playtest.check("an accepted copy the host's rules refuse leaves the host hosting and writing its save, and says why (R8-1)", refused["detail"]) { refused["ok"] }
+    # The use count the reload check expects is read right after that change,
+    # before the frame loop has run again; it must be the saved one, not the
+    # page's drawn copy a frame behind (the CI flake of 2026-12-01).
     @use_count_before_resume = phone.eval("sampleGame.useCount")
+    playtest.check("right after a change the page's use count is the one it saved", "page #{@use_count_before_resume}, saved #{refused["savedUseCount"]}") do
+      @use_count_before_resume == refused["savedUseCount"]
+    end
     phone.eval("sampleGame.flushSave()")
   end
 
@@ -91,7 +100,8 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
   end
 
   def after_reload(phone)
-    playtest.eventually("after a reload the host continues its device save in room #{@room_code}", timeout: 15) do
+    seen = -> { "expected use count #{@use_count_before_resume}, page #{phone.eval(RELOAD_STATE_SCRIPT)}" }
+    playtest.eventually("after a reload the host continues its device save in room #{@room_code}", timeout: 15, detail: seen) do
       phone.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{@room_code.to_json} && sampleGame.useCount === #{@use_count_before_resume.to_i}")
     end
   end

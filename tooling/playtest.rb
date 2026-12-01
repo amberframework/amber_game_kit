@@ -151,7 +151,10 @@ module AmberGameKit
         is_passed
       end
 
-      def eventually(name, timeout: 10, interval: 0.1)
+      # Checks *name* until the block is true or *timeout* passes. On a miss,
+      # *detail* (when given) is called once and its answer is recorded after
+      # the timeout, so a failure says what the page looked like.
+      def eventually(name, timeout: 10, interval: 0.1, detail: nil)
         deadline = Time.now + timeout
         last_error = nil
         loop do
@@ -163,7 +166,16 @@ module AmberGameKit
           break if Time.now > deadline
           sleep interval
         end
-        @list_of_checks << PlaytestCheck.new(name, false, last_error ? "#{last_error.class}: #{last_error.message[0, 300]}" : "not true within #{timeout} s")
+        missed = last_error ? "#{last_error.class}: #{last_error.message[0, 300]}" : "not true within #{timeout} s"
+        if detail
+          seen = begin
+            detail.call
+          rescue StandardError => error
+            "#{error.class}: #{error.message[0, 300]}"
+          end
+          missed = "#{missed}; #{seen}"
+        end
+        @list_of_checks << PlaytestCheck.new(name, false, missed)
         false
       end
 

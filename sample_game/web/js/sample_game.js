@@ -164,6 +164,15 @@ function readWorld() {
   state.isWorldChanged = false;
 }
 
+// The world as the rules hold it now. The page copy (state.world) is read
+// once per frame, so right after the host applies an action outside the
+// frame loop (a playtest check, for one) it is a frame behind. What
+// window.sampleGame answers comes from here, so a reading taken right after
+// a change matches the world the save writer writes.
+function worldNow() {
+  return state.isWorldChanged ? JSON.parse(rules.worldJson()) : state.world;
+}
+
 function ownWalker() {
   return state.world.list_of_walkers.find((walker) => walker.player_id === state.playerId) || null;
 }
@@ -776,7 +785,7 @@ async function checkRefusedOffers() {
   const saved = (await deviceSaves.getSave(state.saveId)).save_envelope;
   const isWritten = isUsed && saved.change_count > own.change_count && JSON.parse(saved.world_json).use_count === JSON.parse(rules.worldJson()).use_count;
   listOfLines.push(`next change written: change count ${own.change_count} -> ${saved.change_count}, use count ${JSON.parse(saved.world_json).use_count}`);
-  return { ok: isOk && isWritten, detail: listOfLines.join("; ") };
+  return { ok: isOk && isWritten, detail: listOfLines.join("; "), savedUseCount: JSON.parse(saved.world_json).use_count };
 }
 
 // A check for the playtest after a handoff: this promoted phone saves the
@@ -962,9 +971,9 @@ window.sampleGame = {
   get code() { return state.code; },
   get playerId() { return state.playerId; },
   get feet() { return state.feet && { ...state.feet }; },
-  get useCount() { return state.world.use_count; },
-  get isLampLit() { return state.world.lamp_lit; },
-  get walkerCount() { return state.world.list_of_walkers.length; },
+  get useCount() { return worldNow().use_count; },
+  get isLampLit() { return worldNow().lamp_lit; },
+  get walkerCount() { return worldNow().list_of_walkers.length; },
   get isLinkOpen() { return Boolean(link && link.isOpen()); },
   get welcomeCount() { return state.welcomeCount; },
   get isSeatProven() { return state.isSeatProven; },
