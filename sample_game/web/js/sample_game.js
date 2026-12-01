@@ -18,6 +18,7 @@ import { InvitePanel, joinCodeFromLocation, joinUrl, rememberLastCode, makeQr } 
 import { DeviceSaves, newSaveId, listOfPlayerIdsToReseat } from "../kit/device_saves.js";
 import { RelayLink, relayRoutes, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } from "../kit/relay_link.js";
 import { chooseGuestSeat, keepGuestSeat } from "../kit/guest_seat.js";
+import { PLAYER_ID_PATTERN } from "../kit/player_id.js";
 
 const ROOM_ROWS = [
   "############",
@@ -78,7 +79,7 @@ function storeValue(key, value) {
 
 function thisPhonesPlayerId() {
   const stored = storedValue(GAME_CONFIG.saveKeys.playerId);
-  if (stored && /^[a-z0-9-]{1,32}$/.test(stored)) return stored;
+  if (stored && PLAYER_ID_PATTERN.test(stored)) return stored;
   const fresh = `p-${newSaveId().slice(0, 20)}`;
   storeValue(GAME_CONFIG.saveKeys.playerId, fresh);
   return fresh;
@@ -126,6 +127,11 @@ const state = {
   // True once the relay moved this phone's seat to another tab: the page
   // stops reading input and writing its save, and only shows the notice.
   isStopped: false,
+  // On a join page: the world this phone adopted in the invite's room when it
+  // was promoted there, with the reopen token it holds ({ record, tokens }),
+  // or null. The page reopens the room with it when the relay has no room
+  // under the code (review 6, R6-1).
+  keptWorldToReopen: null,
 };
 
 let input = null;
@@ -221,6 +227,8 @@ function keepPartyCopy(body) {
 // "Open a save", and the adopted save's tokens name the player id that holds
 // this seat, so the save and the seat token that proves it travel together.
 // A later promotion of the same player in the same room continues that save.
+// A seat_moved heard during the IndexedDB awaits stops the tab, and the
+// adoption then makes no writer (review 6, R6-n1).
 async function adoptTheRoomsWorld(envelope) {
   state.role = "host";
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
@@ -232,9 +240,11 @@ async function adoptTheRoomsWorld(envelope) {
   saveWriter = null;
   const code = envelope.code || state.code;
   const kept = await deviceSaves.findSaveOfPlayerInRoom(code, state.playerId);
+  if (state.isStopped) return false;
   const isKeptSameWorld = Boolean(kept && kept.save_envelope && kept.save_envelope.world_identifier === envelope.world_identifier);
   state.saveId = isKeptSameWorld ? kept.save_id : newSaveId();
   await deviceSaves.putTokens(state.saveId, { playerId: state.playerId });
+  if (state.isStopped) return false;
   saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
   saveWriter.changed();
   element("save-note").textContent = state.adoption === ADOPTED_FROM_PARTY_COPY ? "Continuing from the last shared save" : "";
@@ -251,6 +261,7 @@ function isHostingSomeoneElsesWorld(envelope, roleBefore) {
 // The relay handed this phone the host role at a handoff.
 async function becomeHost(envelope) {
   const isAdopted = await adoptTheRoomsWorld(envelope);
+  if (state.isStopped) return;
   await keepTokens({ reopenToken: envelope.reopen_token });
   state.isWorldDrawPending = true;
   showRoomStatus();
@@ -266,7 +277,7 @@ function sendHello() {
     link.send("open", {
       code: state.code, player_id: state.playerId, world_identifier: state.worldIdentifier,
       reopen_token: state.reopenToken, seat_token: state.seatToken, body: rules.worldJson(),
-      list_of_player_ids: listOfPlayerIdsToReseat(state.world.list_of_walkers.map((walker) => walker.player_id), state.listOfSeatedPlayerIds),
+      list_of_player_ids: listOfPlayerIdsToReseat(state.listOfSeatedPlayerIds, state.world.list_of_walkers.map((walker) => walker.player_id)),
     });
   }
 }
@@ -284,6 +295,40 @@ async function keepTokens({ reopenToken, seatToken }) {
     });
   }
   if (state.role === "guest" && state.isJoinPage) keepGuestSeat(GAME_CONFIG.game, state.code, { playerId: state.playerId, seatToken: state.seatToken });
+}
+
+// The world a join page for room *code* reopens when the room is gone: the
+// save this phone adopted there as *playerId* when it was promoted, while it
+// holds that room's reopen token. Null otherwise.
+async function findKeptWorldToReopen(code, playerId) {
+  const record = await deviceSaves.findSaveOfPlayerInRoom(code, playerId);
+  if (!record) return null;
+  const tokens = await deviceSaves.getTokens(record.save_id);
+  return tokens && tokens.reopen_token ? { record, tokens } : null;
+}
+
+// The relay has no room under the invite's code, and this phone hosted the
+// room's world by promotion before it closed: it loads that save and reopens
+// the room as its host, so the world goes on from its newest use count
+// (design 5.4 "Opening a save later"; review 6, R6-1). A room the relay holds
+// under the code with the same world seats it by the usual rules instead.
+function reopenKeptWorld() {
+  const kept = state.keptWorldToReopen;
+  state.keptWorldToReopen = null;
+  if (state.isStopped || rules.loadSave(kept.record.save_envelope) !== SAVE_LOADED) return false;
+  state.role = "host";
+  state.saveId = kept.record.save_id;
+  state.reopenToken = kept.tokens.reopen_token;
+  if (kept.tokens.seat_token) state.seatToken = kept.tokens.seat_token;
+  state.listOfSeatedPlayerIds = listOfPlayerIdsToReseat(kept.tokens.list_of_seated_player_ids || [], state.listOfSeatedPlayerIds);
+  state.worldIdentifier = rules.saveEnvelope(state.code).world_identifier;
+  if (saveWriter) saveWriter.stop();
+  saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
+  seatSelfOnHost();
+  saveWriter.changed();
+  setStatus(`Reopening room ${state.code}`);
+  sendHello();
+  return true;
 }
 
 function rememberSeatedPlayers(listOfPlayerIds) {
@@ -322,17 +367,23 @@ function connectRelay() {
     else if (status !== "online") setStatus(`Relay ${status}`);
   };
   // After a relay restart a guest may arrive before its host reopens the room.
+  // A join page that keeps the room's world with its reopen token is that
+  // host, so it reopens the room at once instead of waiting.
   link.waitForHost({
-    isSeatedBefore: () => state.role === "guest" && (state.welcomeCount > 0 || Boolean(state.seatToken)),
+    isSeatedBefore: () => state.role === "guest" && !state.keptWorldToReopen && (state.welcomeCount > 0 || Boolean(state.seatToken)),
     sendJoin: () => sendHello(),
     waitMs: GAME_CONFIG.waitForHostMs,
   });
   link.on("welcome", async (envelope) => {
     state.welcomeCount += 1;
+    // Seated in a live room: from here on the room's world is the newest, and
+    // a later promotion continues the kept save with a fresh reopen token.
+    state.keptWorldToReopen = null;
     state.isSeatProven = Boolean(envelope.seat_proven);
     rememberSeatedPlayers([state.playerId, ...(envelope.list_of_player_ids || [])]);
     let isWorldOursToSend = true;
     if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = await adoptTheRoomsWorld(envelope);
+    if (state.isStopped) return;
     // A plain page seated as a guest (another phone hosts its room now) leaves
     // its own save as it was: its writer stops without writing the room's world.
     if (envelope.role !== "host" && saveWriter) { saveWriter.stop(); saveWriter = null; }
@@ -378,7 +429,10 @@ function connectRelay() {
     const action = JSON.parse(envelope.body || "{}");
     if (action.act === "use") applyOnHost({ player_id: envelope.player_id, act: "use" });
   });
-  link.on("no_room", () => setStatus(`No room ${state.code}; ask for a new invite`));
+  link.on("no_room", () => {
+    if (state.role === "guest" && state.keptWorldToReopen && reopenKeptWorld()) return;
+    setStatus(`No room ${state.code}; ask for a new invite`);
+  });
   link.on("full", () => setStatus("That room is full"));
   link.on("refused", (envelope) => setStatus(`The relay refused: ${envelope.body}`));
   link.connect();
@@ -435,7 +489,7 @@ async function openOrStartHostedWorld() {
     state.reopenToken = (tokens && tokens.reopen_token) || "";
     state.seatToken = (tokens && tokens.seat_token) || "";
     // The seat token proves the player id it was issued to (R5-1).
-    if (tokens && typeof tokens.player_id === "string" && /^[a-z0-9-]{1,32}$/.test(tokens.player_id)) state.playerId = tokens.player_id;
+    if (tokens && typeof tokens.player_id === "string" && PLAYER_ID_PATTERN.test(tokens.player_id)) state.playerId = tokens.player_id;
     state.listOfSeatedPlayerIds = listOfPlayerIdsToReseat((tokens && tokens.list_of_seated_player_ids) || []);
   } else {
     rules.newWorld();
@@ -637,6 +691,7 @@ async function start() {
     });
     state.playerId = seat.playerId;
     state.seatToken = seat.seatToken;
+    state.keptWorldToReopen = await findKeptWorldToReopen(joinCode, state.playerId);
   } else {
     state.role = "host";
     await openOrStartHostedWorld();

@@ -10,6 +10,8 @@
 // (Rules#compareCopies), so phones and the Crystal specs share one rule. A page
 // passes its Rules; only the page specs pass a stand-in comparison.
 
+import { PLAYER_ID_PATTERN } from "./player_id.js";
+
 export const DATABASE_NAME = "amber_game_kit";
 export const DATABASE_VERSION = 1;
 export const SAVES = "saves";
@@ -19,22 +21,26 @@ export const WRITE_AT_MOST_EVERY_MS = 1000;
 // The relay keeps at most this many players of a reopened save (registry.cr's
 // MAX_REMEMBERED_PLAYER_IDS); a page names the same number.
 export const MAX_RESEATED_PLAYER_IDS = 64;
-const PLAYER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
 
 // The player ids a host's reopen names, so the relay keeps their seats after a
-// restart (R4-m1): every well-formed id in the lists, once each, in first-seen
-// order, at most MAX_RESEATED_PLAYER_IDS. A host passes the walkers of its
-// world and every id it saw seated (welcome and peer_joined), so a guest
-// seated just before the restart, before its walker reached the save, is
-// named too.
+// restart (R4-m1): every well-formed id in the lists, once each, at most
+// MAX_RESEATED_PLAYER_IDS. An id seen again moves to the end, and the newest
+// ids are the ones kept, so in a long-lived save the guests seen most
+// recently, the ones most likely to come back, are always named (review 6,
+// R6-m2). A host passes every id it saw seated (welcome and peer_joined) and
+// then the walkers of its world last, so a guest seated just before the
+// restart, before its walker reached the save, is named too, and the current
+// walkers are never the ones cut.
 export function listOfPlayerIdsToReseat(...listOfLists) {
   const seen = new Set();
   for (const list of listOfLists) {
     for (const playerId of list || []) {
-      if (typeof playerId === "string" && PLAYER_ID_PATTERN.test(playerId)) seen.add(playerId);
+      if (typeof playerId !== "string" || !PLAYER_ID_PATTERN.test(playerId)) continue;
+      seen.delete(playerId);
+      seen.add(playerId);
     }
   }
-  return [...seen].slice(0, MAX_RESEATED_PLAYER_IDS);
+  return [...seen].slice(-MAX_RESEATED_PLAYER_IDS);
 }
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
@@ -163,10 +169,13 @@ export class DeviceSaves {
     return this.put(TOKENS, record);
   }
 
-  // The save this phone keeps of room `code` for `playerId`: the world it
-  // adopted there when it was promoted (its next promotion in that room
-  // continues it), never the browser's own hosted save of the room, whose
-  // tokens name the browser's usual player id.
+  // The save this phone keeps of room `code` whose tokens name `playerId`.
+  // For a join page that is the world it adopted there when it was promoted
+  // (its next promotion continues it, and its reopen token reopens the room
+  // once the room has left the relay's memory). For a plain page seated as a
+  // guest in its own room and promoted there, it is the browser's own hosted
+  // save of the room, which it continues: the room's world descends from it
+  // (review 6, R6-n2).
   async findSaveOfPlayerInRoom(code, playerId) {
     for (const record of await this.listOfSaves()) {
       if (record.room_code !== code) continue;

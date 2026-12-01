@@ -13,14 +13,35 @@
 // Two tabs of one browser share the seat: the newer one takes it and the
 // relay tells the older one `seat_moved` (see relay_link.js).
 //
-// An entry older than the seat token's lifetime (the relay's
-// seat_token_lifetime_hours, 7 days by default) holds a token the relay no
-// longer accepts, so reading it drops it: a dead invite then answers "ask for
-// a new invite" at once instead of waiting for a host (review 5, R5-n4).
+// An entry whose seat token has expired holds a token the relay no longer
+// accepts, so reading it drops it: a dead invite then answers "ask for a new
+// invite" at once instead of waiting for a host (review 5, R5-n4). The token
+// carries its own expiry (Unix seconds before the dot, the relay's
+// TokenExpiry), so a relay whose seat_token_lifetime_hours is raised keeps
+// the seat here for as long as the relay accepts it (review 6, R6-m1). An
+// entry with no readable expiry is kept GUEST_SEAT_LIFETIME_MS from when it
+// was kept, the relay's default lifetime.
 
-const PLAYER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
+import { PLAYER_ID_PATTERN } from "./player_id.js";
+
 const CODE_PATTERN = /^[A-Z]{4}$/;
+const TOKEN_EXPIRY_PATTERN = /^[1-9][0-9]{0,18}$/;
 export const GUEST_SEAT_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+
+// When *seatToken* stops being good, in milliseconds since the epoch, or null
+// when it names no expiry spelled the way the relay writes one.
+export function seatTokenExpiresAtMs(seatToken) {
+  if (typeof seatToken !== "string") return null;
+  const dot = seatToken.indexOf(".");
+  const expiryText = dot < 0 ? "" : seatToken.slice(0, dot);
+  return TOKEN_EXPIRY_PATTERN.test(expiryText) ? Number(expiryText) * 1000 : null;
+}
+
+function isKeptSeatLive(seat, now) {
+  const expiresAtMs = seatTokenExpiresAtMs(seat.seat_token);
+  if (expiresAtMs !== null) return now < expiresAtMs;
+  return Number(seat.kept_at) > now - GUEST_SEAT_LIFETIME_MS;
+}
 
 export function guestSeatKey(game, code) {
   return `${game}.guest_seat.${code}`;
@@ -37,7 +58,7 @@ export function readGuestSeat(game, code, storage = browserStorage(), now = Date
   let seat = null;
   try { seat = JSON.parse(storage.getItem(guestSeatKey(game, code)) || "null"); } catch { return null; }
   if (!seat || typeof seat.player_id !== "string" || !PLAYER_ID_PATTERN.test(seat.player_id)) return null;
-  if (!(Number(seat.kept_at) > now - GUEST_SEAT_LIFETIME_MS)) {
+  if (!isKeptSeatLive(seat, now)) {
     try { storage.removeItem(guestSeatKey(game, code)); } catch { /* left for the next read */ }
     return null;
   }

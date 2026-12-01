@@ -66,6 +66,17 @@ Open <http://127.0.0.1:4232/sample_game/>, press <kbd>Invite</kbd>, and open the
 > [!TIP]
 > Play it the way CI does: from `sample_game/`, `/usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner local --serve`, then `/usr/bin/ruby ../tooling/budget_check.rb build/playtest/<run>.json` prints each measure against its budget.
 
+The relay's limits live in the `game_limits:` section of `relay/config/environments/<env>.yml`, and `AMBER_GAME_LIMITS_<FIELD>` overrides any one of them. The defaults and what each one does are in [`game_limits.cr`](src/amber_game_kit/relay/game_limits.cr). The ones an operator changes most often:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `max_active_games` | 60 | games with a phone connected; one more gets `full` |
+| `max_players_per_room` | 4 | phones one room seats |
+| `room_grace_period_minutes` | 15 | how long an empty room stays in memory before the host phone has to reopen it |
+| `host_handoff_grace_seconds` | 8 | how long the host role waits for a host whose socket dropped while another phone is seated (0 hands it over at once) |
+| `reopen_token_lifetime_hours` | 12 | how long a host's reopen token stays good |
+| `seat_token_lifetime_hours` | 168 | how long a seat token stays good; pages keep a seat until the expiry its token carries |
+
 Making your own game? Read **[Your first co-op browser game](docs/guide.md)**.
 
 ## How a game fits together

@@ -21,7 +21,8 @@
 # reopened tab gets its seat back, proven), a phone that keeps its own world
 # after being promoted in a friend's room, and a relay restart with
 # every phone connected, where a guest reaches the new relay before its host
-# and waits for it (design 5.4).
+# and waits for it (design 5.4), and a phone promoted in a friend's room that
+# reopens that room from the invite link after the relay forgot it.
 class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
   LIST_OF_ARROWS = [%w[ArrowRight ArrowRight], %w[ArrowDown ArrowDown], %w[ArrowLeft ArrowLeft], %w[ArrowUp ArrowUp]].freeze
   # Open floor tiles (column, row) the finger taps, away from the inner wall.
@@ -54,6 +55,7 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     check_phone_keeps_its_own_world_after_a_promotion_elsewhere
     check_guest_tabs_share_one_seat
     check_relay_restart_with_a_guest_back_first(phone)
+    check_promoted_join_page_reopens_its_room_after_a_relay_restart
   end
 
   def play(phone, seconds)
@@ -175,6 +177,9 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     playtest.check("the promoted host keeps the world it was shown", "use_count #{staying_guest.eval("sampleGame.useCount")}") do
       staying_guest.eval("sampleGame.useCount") == 1
     end
+    # The role turns host before the adoption's IndexedDB reads finish; the
+    # promoted host saves once its writer is made.
+    playtest.eventually("the promoted host starts writing its save", timeout: 10) { staying_guest.eval("sampleGame.isSaveWriting") }
     promoted_save = staying_guest.eval("sampleGame.checkPromotedSave()")
     playtest.check("the promoted host saves the room's world with its own hosting stint", promoted_save["detail"]) { promoted_save["ok"] }
     staying_guest.close
@@ -419,5 +424,52 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     end
     playtest.check("the guest's seat is proven after the restart (the reopen named the save's players)") { guest.eval("sampleGame.isSeatProven") }
     guest.close
+  end
+
+  # A phone joins a friend's room from the invite link, is promoted when the
+  # friend leaves, plays on and closes its page. The relay restarts, so the
+  # room is gone from its memory, and the invite link opened again on that
+  # phone reopens the room as its host with the adopted world at its newest
+  # use count (design 5.4 "Opening a save later"; review 6, R6-1).
+  def check_promoted_join_page_reopens_its_room_after_a_relay_restart
+    unless playtest.serving?
+      playtest.check("the promoted reopen step runs (it needs --serve)") { false }
+      return
+    end
+    game_url = @invite_link.sub(/\?join=.*\z/, "")
+    friend = playtest.open_phone("reopen-friend")
+    friend.navigate(game_url)
+    playtest.eventually("a friend opens a room for the promoted reopen", timeout: 30) do
+      friend.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code.length === 4")
+    end
+    code = friend.eval("sampleGame.code")
+    world_identifier = friend.eval("sampleGame.worldIdentifier")
+    join_url = "#{game_url}?join=#{code}"
+    promoted = playtest.open_phone("reopen-promoted")
+    promoted.navigate(join_url)
+    playtest.eventually("a phone joins room #{code} from the invite link and holds a party copy", timeout: 20) do
+      promoted.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{code.to_json} && sampleGame.hasPartyCopy")
+    end
+    friend.tap_element("#use-button")
+    playtest.eventually("the joined phone sees the friend's Use", timeout: 10) { promoted.eval("sampleGame.useCount") == 1 }
+    friend.close
+    playtest.eventually("the joined phone is promoted in room #{code} and adopts world #{world_identifier}", timeout: 30) do
+      promoted.eval("sampleGame.role === 'host' && sampleGame.worldIdentifier === #{world_identifier.to_json} && sampleGame.adoption !== null && sampleGame.adoption !== 'refused'")
+    end
+    playtest.eventually("the promoted phone starts writing its save", timeout: 10) { promoted.eval("sampleGame.isSaveWriting") }
+    2.times do
+      promoted.tap_element("#use-button")
+      sleep 0.3
+    end
+    playtest.eventually("the promoted phone plays on in room #{code}", timeout: 10) { promoted.eval("sampleGame.useCount") == 3 }
+    use_count = promoted.eval("sampleGame.useCount")
+    promoted.eval("sampleGame.flushSave()")
+    promoted.navigate("about:blank")
+    playtest.restart_server
+    promoted.navigate(join_url)
+    playtest.eventually("the invite link reopens room #{code} on the promoted phone with world #{world_identifier} at use count #{use_count}", timeout: 20) do
+      promoted.eval("sampleGame.isLinkOpen && sampleGame.welcomeCount > 0 && sampleGame.role === 'host' && sampleGame.code === #{code.to_json} && sampleGame.worldIdentifier === #{world_identifier.to_json} && sampleGame.useCount === #{use_count.to_i}") rescue false
+    end
+    promoted.close
   end
 end

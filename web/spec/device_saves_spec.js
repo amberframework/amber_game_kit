@@ -101,6 +101,21 @@ describe("device_saves", () => {
     expect(listOfPlayerIdsToReseat(many).length).toBe(MAX_RESEATED_PLAYER_IDS);
   });
 
+  it("keeps the newest 64 ids once the list is full, and an id seen again counts as new (R6-m2)", async () => {
+    const many = Array.from({ length: 80 }, (_, index) => `p-${index}`);
+    const kept = listOfPlayerIdsToReseat(many);
+    expect([kept[0], kept[kept.length - 1]]).toEqual(["p-16", "p-79"]);
+    expect(listOfPlayerIdsToReseat(many, ["p-0"]).slice(-2)).toEqual(["p-79", "p-0"]);
+    const { saves } = await openFresh();
+    const save = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope() };
+    await saves.putSave(save);
+    await saves.putTokens(save.save_id, { listOfSeatedPlayerIds: many.slice(0, 64) });
+    await saves.putTokens(save.save_id, { listOfSeatedPlayerIds: ["p-new-guest"] });
+    const stored = (await saves.getTokens(save.save_id)).list_of_seated_player_ids;
+    expect([stored.length, stored.includes("p-new-guest"), stored.includes("p-0")]).toEqual([64, true, false]);
+    saves.close();
+  });
+
   it("asks to persist storage after the first save only, and records the answer", async () => {
     const { saves, persistCalls } = await openFresh();
     expect(saves.persistAnswer).toBeNull();
