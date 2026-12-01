@@ -8,9 +8,13 @@
 #      `cluster-pool dispatch` (tap_soak.rb --serve, evidence copied back);
 # then writes build/merge_gate/<commit>.json, the receipt deploy.rb checks.
 #
-#   /usr/bin/ruby lib/amber_game_kit/tooling/merge_gate.rb [--game-root DIR]
+#   /usr/bin/ruby lib/amber_game_kit/tooling/merge_gate.rb [--game-root DIR] [--allow-chrome-override]
 #
 # A tree with uncommitted changes is refused: the receipt names one commit.
+# AMBER_GAME_KIT_CHROME (another Chrome binary for the playtests) is refused
+# unless --allow-chrome-override is given; either way the receipt records it
+# under "chrome_override" (null when unset), so deploy.rb's reader can see
+# which browser measured the commit.
 require_relative "kit_tooling"
 require "fileutils"
 require "time"
@@ -23,7 +27,9 @@ module AmberGameKit
     class PassMergeGate
       attr_reader :receipt
 
-      def initialize(game_root:, kit_root:, commit:, config:, runner: nil, output: $stdout)
+      def initialize(game_root:, kit_root:, commit:, config:, runner: nil, output: $stdout, env: ENV, is_chrome_override_allowed: false)
+        @chrome_override = env["AMBER_GAME_KIT_CHROME"].to_s
+        @is_chrome_override_allowed = is_chrome_override_allowed
         @game_root = game_root
         @kit_root = kit_root
         @commit = commit
@@ -36,7 +42,12 @@ module AmberGameKit
         raise Refusal, "no git commit in #{@game_root}" if @commit.to_s.empty?
         list_of_steps = Array(@config["list_of_playtest_steps"])
         raise Refusal, "config/tooling.json lists no playtest steps" if list_of_steps.empty?
-        @receipt = { "commit" => @commit, "started_utc" => Time.now.utc.iso8601, "list_of_playtests" => [] }
+        if !@chrome_override.empty? && !@is_chrome_override_allowed
+          raise Refusal, "AMBER_GAME_KIT_CHROME=#{@chrome_override} is set; the merge gate measures with the pinned Chrome for Testing " \
+                         "(unset it, or pass --allow-chrome-override to record the override in the receipt)"
+        end
+        @receipt = { "commit" => @commit, "started_utc" => Time.now.utc.iso8601, "list_of_playtests" => [],
+                     "chrome_override" => @chrome_override.empty? ? nil : @chrome_override }
         @receipt["toolchain_verified"] = tool("verify_toolchain.rb")
         list_of_steps.each_with_index do |steps, index|
           run_name = "merge-gate-#{@commit[0, 12]}-#{index}"
@@ -111,10 +122,12 @@ if $PROGRAM_NAME == __FILE__
   AmberGameKit::Tooling.run_command_line do
     arguments = ARGV.dup
     game_root = AmberGameKit::Tooling.take_game_root(arguments)
+    is_chrome_override_allowed = AmberGameKit::Tooling.take_flag?(arguments, "--allow-chrome-override")
     raise AmberGameKit::Tooling::Refusal, "#{game_root} has uncommitted changes; commit first so the receipt names what was tested" if AmberGameKit::Tooling.git_dirty?(game_root)
     gate = AmberGameKit::Tooling::PassMergeGate.new(game_root: game_root, kit_root: AmberGameKit::Tooling::KIT_ROOT,
                                                     commit: AmberGameKit::Tooling.git_head(game_root),
-                                                    config: AmberGameKit::Tooling.game_tooling_config(game_root)).perform
+                                                    config: AmberGameKit::Tooling.game_tooling_config(game_root),
+                                                    is_chrome_override_allowed: is_chrome_override_allowed).perform
     exit(gate.receipt["passed"] ? 0 : 1)
   end
 end

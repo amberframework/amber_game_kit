@@ -30,10 +30,34 @@ describe "merge_gate" do
     end
   end
 
-  def gate(**options)
+  def gate(env: {}, is_chrome_override_allowed: false, **options)
     AmberGameKit::Tooling::PassMergeGate.new(game_root: @game, kit_root: @kit, commit: COMMIT_UNDER_GATE,
                                              config: { "game" => "sample", "list_of_playtest_steps" => ["tooling/steps.rb"] },
-                                             runner: runner(**options), output: StringIO.new).perform
+                                             runner: runner(**options), output: StringIO.new, env: env,
+                                             is_chrome_override_allowed: is_chrome_override_allowed).perform
+  end
+
+  def written_receipt
+    JSON.parse(File.read(File.join(@game, "build", "merge_gate", "#{COMMIT_UNDER_GATE}.json")))
+  end
+
+  it "records no Chrome override in the receipt when AMBER_GAME_KIT_CHROME is unset" do
+    gate
+    assert written_receipt.key?("chrome_override")
+    assert_nil written_receipt["chrome_override"]
+  end
+
+  it "refuses AMBER_GAME_KIT_CHROME without --allow-chrome-override, before running anything or writing a receipt" do
+    message = assert_raises(AmberGameKit::Tooling::Refusal) { gate(env: { "AMBER_GAME_KIT_CHROME" => "/opt/other/chrome" }) }.message
+    assert_match(%r{AMBER_GAME_KIT_CHROME=/opt/other/chrome is set; .*--allow-chrome-override}, message)
+    assert_empty @list_of_calls
+    refute File.exist?(File.join(@game, "build", "merge_gate", "#{COMMIT_UNDER_GATE}.json"))
+  end
+
+  it "records an allowed Chrome override in the receipt" do
+    result = gate(env: { "AMBER_GAME_KIT_CHROME" => "/opt/other/chrome" }, is_chrome_override_allowed: true)
+    assert_equal "/opt/other/chrome", result.receipt["chrome_override"]
+    assert_equal "/opt/other/chrome", written_receipt["chrome_override"]
   end
 
   it "runs the toolchain check, the 3-minute playtest, the budget check and the 60-minute soak on m4-mini-02, then writes the receipt" do
