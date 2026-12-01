@@ -317,16 +317,18 @@ module AmberGameKit::Relay
 
     # Seats the player *envelope* names in *room*, or tells the phone why not.
     # A player once seated in this room goes back only to a phone that shows
-    # its seat token. A room with no connected host gives the host role only
-    # to a phone that proves it belongs there: a reopen token for this code
-    # and world, or a seat token for a player once seated here while a host
-    # was connected. Anyone else, including a stranger rejoining with the seat
-    # token its own hostless welcome gave it, waits as a guest, without the
-    # world or a reopen token, until a host arrives.
+    # the seat token this room issued it (a token is bound to the code, so one
+    # minted in another room proves nothing). A room with no connected host
+    # gives the host role only to a phone that proves it belongs there: a
+    # reopen token for this code and world, or this room's seat token for a
+    # player once seated here while a host was connected. Anyone else,
+    # including a stranger rejoining with the seat token its own hostless
+    # welcome gave it, waits as a guest, without the world or a reopen token,
+    # until a host arrives.
     private def take_a_seat(room : Room, envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
       player_id = envelope.player_id
       return refuse(socket, room.code, BAD_PLAYER_ID) unless player_id_acceptable?(player_id)
-      is_seat_proven = @seat_token.valid?(envelope.seat_token, room.world_identifier, player_id, now_utc)
+      is_seat_proven = @seat_token.valid?(envelope.seat_token, room.code, room.world_identifier, player_id, now_utc)
       if @seat_token.enabled? && !is_seat_proven && room.list_of_player_ids_ever_seated.includes?(player_id)
         Log.info { "refused a join that named a seat in #{room.code} without its token" }
         return refuse(socket, room.code, SEAT_TAKEN)
@@ -379,7 +381,7 @@ module AmberGameKit::Relay
       send_to(socket, Envelope.new("welcome", room.code, player_id, role: is_hosting ? "host" : "guest", body: welcome_world,
         list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: room.host_player_id,
         host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: reopen_token_text,
-        seat_token: @seat_token.issue(room.world_identifier, player_id, now_utc + @game_limits.seat_token_lifetime),
+        seat_token: @seat_token.issue(room.code, room.world_identifier, player_id, now_utc + @game_limits.seat_token_lifetime),
         seat_proven: is_seat_proven))
       if is_hosting
         introduce_everyone_to_host(room)

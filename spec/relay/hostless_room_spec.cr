@@ -128,7 +128,7 @@ describe Registry do
     it "withholds the host role from a seat token another world issued" do
       registry = spec_registry
       code, _owner_welcome = open_and_leave_hostless(registry)
-      foreign_token = registry.seat_token.issue("world-2", "stranger", Time.utc + 1.hour)
+      foreign_token = registry.seat_token.issue(code, "world-2", "stranger", Time.utc + 1.hour)
       stranger, stranger_io = memory_socket
       registry.handle(Envelope.new("join", code, "stranger", seat_token: foreign_token), stranger)
       sent_envelopes(stranger_io).find! { |envelope| envelope.kind == "welcome" }.role.should eq("guest")

@@ -5,7 +5,7 @@ module AmberGameKit::Relay
     getter player_id : String
     getter socket : HTTP::WebSocket
     getter seated_at : Time::Instant
-    # True when the phone showed a seat token for this player in this world.
+    # True when the phone showed a seat token this room issued for this player.
     getter? seat_proven : Bool
     # How this phone reaches the host, as it last reported in `rtc_status`.
     property connection_path : ConnectionPath = ConnectionPath::RelayOnly

@@ -32,18 +32,24 @@ describe SeatToken do
   issuer = SeatToken.new(SPEC_SECRET_KEY_BASE)
   now = Time.utc
 
-  it "is bound to the world and the player, not to the room code" do
-    token = issuer.issue("world-1", "alice", now + 1.hour)
-    issuer.valid?(token, "world-1", "alice", now).should be_true
-    issuer.valid?(token, "world-1", "bob", now).should be_false
-    issuer.valid?(token, "world-2", "alice", now).should be_false
+  it "is bound to the room code, the world and the player" do
+    token = issuer.issue("BCDF", "world-1", "alice", now + 1.hour)
+    issuer.valid?(token, "BCDF", "world-1", "alice", now).should be_true
+    issuer.valid?(token, "BCDF", "world-1", "bob", now).should be_false
+    issuer.valid?(token, "BCDF", "world-2", "alice", now).should be_false
+    issuer.valid?(token, "BCDG", "world-1", "alice", now).should be_false
   end
 
   it "expires and refuses tampering" do
-    token = issuer.issue("world-1", "alice", now + 1.hour)
-    issuer.valid?(token, "world-1", "alice", now + 2.hours).should be_false
+    token = issuer.issue("BCDF", "world-1", "alice", now + 1.hour)
+    issuer.valid?(token, "BCDF", "world-1", "alice", now + 2.hours).should be_false
     expiry, _, signature = token.partition('.')
-    issuer.valid?("#{expiry.to_i64 + 1}.#{signature}", "world-1", "alice", now).should be_false
+    issuer.valid?("#{expiry.to_i64 + 1}.#{signature}", "BCDF", "world-1", "alice", now).should be_false
+  end
+
+  it "keeps the fields apart, so shifting text between the code and the world signs differently" do
+    token = issuer.issue("BCDF", "world-1", "alice", now + 1.hour)
+    issuer.valid?(token, "BCD", "Fworld-1", "alice", now).should be_false
   end
 end
 
@@ -69,14 +75,14 @@ describe Registry do
       host_news.seat_proven?.should be_true
     end
 
-    it "still proves the seat after the world reopens under a new code" do
+    it "proves nothing after the world reopens under a new code; the new room issues the returning player a fresh token" do
       registry = spec_registry
       _code, phones = open_room_with_guests(registry, 1)
       seat_token = sent_envelopes(phones[1][1]).first.seat_token
       phones.each { |phone| registry.release(phone[0]) }
 
       # The room is let go and the host opens the world again with no reopen
-      # token, so it gets a fresh code; the seat token names the world, not the code.
+      # token, so it gets a fresh code; the old seat token names the old code.
       registry.drop_rooms_past_grace_period(Time.instant + 1.hour)
       registry.room_count.should eq(0)
       host, host_io = memory_socket
@@ -84,7 +90,10 @@ describe Registry do
       new_code = sent_envelopes(host_io).first.code
       back, back_io = memory_socket
       registry.handle(Envelope.new("join", new_code, "guest0", seat_token: seat_token), back)
-      sent_envelopes(back_io).first.seat_proven?.should be_true
+      welcome = sent_envelopes(back_io).first
+      welcome.kind.should eq("welcome")
+      welcome.seat_proven?.should be_false
+      registry.seat_token.valid?(welcome.seat_token, new_code, "world-1", "guest0").should be_true
     end
   end
 

@@ -5,7 +5,7 @@ module AmberGameKit::Relay
   # gone for the room grace period the registry lets it go.
   class Room
     getter code : String
-    # The world the room was opened with; reopen and seat tokens are bound to it.
+    # The world the room was opened with; reopen and seat tokens are bound to it and to the code.
     getter world_identifier : String
     # The network that opened the room, for `VisitorLimits`.
     getter opened_by_network_key : String
