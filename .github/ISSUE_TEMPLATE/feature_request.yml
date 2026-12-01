@@ -1,0 +1,27 @@
+name: Feature request
+description: Something a co-op browser game needs that the kit could share.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: game_need
+    attributes:
+      label: What your game needs
+      description: The player moment it serves, in a sentence or two.
+    validations:
+      required: true
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Where it would live
+      options:
+        - Rules side (Crystal, WebAssembly)
+        - Page side (web/kit modules)
+        - Relay (Amber V2)
+        - Tooling
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How you do it today
