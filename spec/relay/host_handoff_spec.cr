@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "log/spec"
 
 include AmberGameKit::Relay
 
@@ -158,6 +159,20 @@ describe Registry do
       reissued.size.should eq(1)
       registry.reopen_token.valid?(reissued.first.reopen_token, code, "world-1").should be_true
       sent_kinds(guest_io).includes?("reopen_token").should be_false
+    end
+
+    # The CI soak looks for this line in the relay's log to prove the hourly
+    # reissue fired inside the run.
+    it "logs each reissue at info, naming the room" do
+      registry = spec_registry(GameLimits.new(reopen_token_reissue_minutes: 60))
+      started_at = Time.instant
+      host, host_io = memory_socket
+      registry.handle(Envelope.new("open", player_id: "host", world_identifier: "world-1"), host, started_at)
+      code = sent_envelopes(host_io).first.code
+      Log.capture("amber_game_kit.relay.registry") do |logs|
+        registry.reissue_reopen_tokens(started_at + 60.minutes)
+        logs.check(:info, "reissued the reopen token of room #{code} to its host")
+      end
     end
   end
 end

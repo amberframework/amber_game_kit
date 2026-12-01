@@ -43,3 +43,134 @@ describe "tap_soak judgment" do
     assert judge(stalled, planned: 12).passed?, "no stall rule without stall_minutes"
   end
 end
+
+# Review 3 (R3-m2): a soak minute is a round of 60 s of wall time, play plus
+# checks, so --minutes 60 is 60 minutes; a round outside 55 to 90 s fails.
+describe "tap_soak rounds" do
+  include ToolingSpecHelper
+
+  # A clock that moves only when the fake bot plays or checks.
+  class FakeSoakClock
+    attr_reader :now
+
+    def initialize
+      @now = Time.utc(2026, 11, 30, 12, 0, 0)
+    end
+
+    def advance(seconds)
+      @now += seconds
+    end
+  end
+
+  # Just enough of SoakPhone for a run: every evaluation answers, nothing is logged.
+  class FakeSoakPhone
+    attr_reader :list_of_console_problems, :list_of_exceptions, :list_of_eval_errors, :list_of_missed_deadlines, :list_of_log_lines
+
+    def initialize(wasm_sha256)
+      @wasm_sha256 = wasm_sha256
+      @list_of_console_problems = []
+      @list_of_exceptions = []
+      @list_of_eval_errors = []
+      @list_of_missed_deadlines = []
+      @list_of_log_lines = []
+    end
+
+    def page(*_arguments); end
+
+    def navigate(_url); end
+
+    def screenshot(_path); end
+
+    def close; end
+
+    def answers?
+      true
+    end
+
+    def eval(_expression, await: true)
+      ["http://127.0.0.1/sample.wasm", 4, @wasm_sha256]
+    end
+  end
+
+  # Plays one second per burst; the checks take check_seconds.
+  class FakeSoakBot
+    class << self
+      attr_accessor :clock, :check_seconds
+    end
+
+    def initialize(_soak); end
+
+    def start_as_host
+      "BCDF"
+    end
+
+    def play_a_little
+      self.class.clock.advance(1)
+    end
+
+    def leave_busy_state(_seconds)
+      self.class.clock.advance(self.class.check_seconds)
+    end
+
+    def check_move
+      { "ok" => true }
+    end
+
+    def check_panel_tap
+      { "ok" => true }
+    end
+
+    def check_rules_tap
+      { "ok" => true }
+    end
+
+    def wasm_memory_bytes
+      1_000_000
+    end
+
+    def progress_count
+      nil
+    end
+
+    def stall_minutes
+      nil
+    end
+  end
+
+  def soak_with_checks_of(check_seconds, minutes: 3)
+    clock = FakeSoakClock.new
+    FakeSoakBot.clock = clock
+    FakeSoakBot.check_seconds = check_seconds
+    Dir.mktmpdir do |dir|
+      wasm_path = write_file(File.join(dir, "web", "wasm", "sample.wasm"), "wasm")
+      wasm_sha256 = Digest::SHA256.file(wasm_path).hexdigest
+      started_at = clock.now
+      soak = AmberGameKit::Tooling::SoakGameByTapping.new(
+        bot_class: FakeSoakBot, url: "http://127.0.0.1/", evidence_dir: File.join(dir, "evidence"), minutes: minutes,
+        game_root: dir, wasm_path: wasm_path, phone_factory: -> { FakeSoakPhone.new(wasm_sha256) }, clock: -> { clock.now }
+      )
+      out, = capture_io { soak.perform }
+      list_of_records = out.lines.map { |line| JSON.parse(line) rescue nil }.compact.select { |line| line.key?("minute") }
+      [soak, list_of_records, clock.now - started_at]
+    end
+  end
+
+  it "makes each round 60 s of wall time, play plus checks, so 3 minutes take 180 s" do
+    soak, list_of_records, elapsed = soak_with_checks_of(2)
+    assert_equal [60.0, 60.0, 60.0], list_of_records.map { |record| record["seconds"] }
+    assert list_of_records.all? { |record| record["minute_length_ok"] && record["passed"] }
+    assert_equal 180, elapsed
+    assert soak.judge.passed?
+  end
+
+  it "fails a round whose checks run it past 90 s of wall time" do
+    soak, list_of_records, _elapsed = soak_with_checks_of(40, minutes: 1)
+    assert_equal 92.0, list_of_records.first["seconds"]
+    refute list_of_records.first["minute_length_ok"]
+    refute soak.judge.passed?
+  end
+
+  it "takes 55 to 90 s as the passing span of a round" do
+    assert_equal (55..90), AmberGameKit::Tooling::SoakRules::MINUTE_SECONDS_RANGE
+  end
+end

@@ -140,11 +140,11 @@ Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`,
 | First load | 4 MiB | 2 MiB | 1.44 MiB |
 | Resume after a reload or a dropped link | 3 s | same | 1.09 s |
 
-Measured by `tooling/playtest.rb` in a 3-minute play on the reference phone profile (390 x 844 CSS px, device scale 3, touch, CPU throttled 4x, Fast 4G) on the reference runner, plus the 60-minute tap soak in CI. A game may only lower a number in its `config/performance_budget.json`. On GitHub-hosted runners `tooling/budgets/hosted_runner.json` sets the input-response ceiling to 189.6 ms (calibrated from 10 hosted runs) and skips dropped frames; the strict numbers hold on the reference runner.
+Measured by `tooling/playtest.rb` in a 3-minute play on the reference phone profile (390 x 844 CSS px, device scale 3, touch, CPU throttled 4x, Fast 4G) on the reference runner, plus the tap soak in CI: 61 rounds of 60 s of wall time each (play, then the move and tap checks), so the relay's hourly reopen token reissue fires inside it and CI checks that it did. A game may only lower a number in its `config/performance_budget.json`. On GitHub-hosted runners `tooling/budgets/hosted_runner.json` sets the input-response ceiling to 189.6 ms (calibrated from 10 hosted runs) and skips dropped frames; the strict numbers hold on the reference runner.
 
 ## The sample game
 
-`sample_game/` is one room, a lamp switch and a walker per phone, laid out exactly like a real game that uses the kit: Crystal rules in `src/`, the page in `web/`, an Amber V2 relay in `relay/`, playtest steps and a soak bot in `tooling/`. CI builds it, plays it for 3 minutes, checks the budget and runs a 60-minute tap soak on every push.
+`sample_game/` is one room, a lamp switch and a walker per phone, laid out exactly like a real game that uses the kit: Crystal rules in `src/`, the page in `web/`, an Amber V2 relay in `relay/`, playtest steps and a soak bot in `tooling/`. CI builds it, plays it for 3 minutes, checks the budget and runs a 61-minute tap soak on every push.
 
 | Host phone | Guest phone | Invite panel |
 |---|---|---|

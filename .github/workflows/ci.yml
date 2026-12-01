@@ -103,7 +103,7 @@ jobs:
           exit 1
 
   soak-60:
-    name: Sample game 60-minute tap soak
+    name: Sample game 61-minute tap soak
     runs-on: macos-26
     timeout-minutes: 100
     steps:
@@ -119,6 +119,13 @@ jobs:
           minecart install --frozen
           mkdir -p bin
           crystal-alpha build src/relay.cr -o bin/relay
-      - name: 60-minute tap soak
+      # 61 rounds of 60 s of wall time each: the relay's hourly reopen token
+      # reissue (reopen_token_reissue_minutes 60, checked every 30 s) lands
+      # inside the run, and the next step proves it did.
+      - name: 61-minute tap soak
         working-directory: sample_game
-        run: /usr/bin/ruby ../tooling/tap_soak.rb --game-root . --minutes 60 --serve --evidence build/soak/host-60m
+        run: /usr/bin/ruby ../tooling/tap_soak.rb --game-root . --minutes 61 --serve --evidence build/soak/host-61m
+      - name: The hourly reopen token reissue fired during the soak
+        working-directory: sample_game
+        run: |
+          grep "reissued the reopen token of room" build/serve.log

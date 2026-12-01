@@ -169,6 +169,7 @@ module AmberGameKit::Relay
           next unless host_seat && now - room.reopen_token_issued_at >= @game_limits.reopen_token_reissue_interval
           send_to(host_seat.socket, Envelope.new("reopen_token", room.code, host_seat.player_id,
             world_identifier: room.world_identifier, reopen_token: issue_reopen_token(room, now, now_utc)))
+          Log.info { "reissued the reopen token of room #{room.code} to its host" }
         end
       end
     end

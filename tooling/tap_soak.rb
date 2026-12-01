@@ -17,14 +17,18 @@
 # serving checkout, sha256 of the wasm the page loaded beside the one on
 # disk), then one line per minute, then the summary. EVIDENCE/soak_minutes.json
 # holds [{minute, responsive, wasm_memory_bytes}] for a run file.
-# Each minute is PLAY_SECONDS of play (the last WIND_DOWN_SECONDS start nothing
-# long: bot.winding_down? is true), then the checks: the bot leaves any busy
-# state, then check_move, check_panel_tap and check_rules_tap.
+# Each minute is a round of ROUND_SECONDS (60 s) of wall time, measured from
+# the round's start: PLAY_SECONDS of play (the last WIND_DOWN_SECONDS start
+# nothing long: bot.winding_down? is true), then the checks (the bot leaves
+# any busy state, then check_move, check_panel_tap and check_rules_tap), then
+# wind-down play until the round's 60 s are up. Rounds start on a fixed
+# 60 s cadence, so --minutes 60 is 60 minutes of wall time; a round whose
+# checks run past its 60 s ends when they finish and the next starts then.
 # A minute passes when the three checks are ok, it has no console problem,
 # page exception, eval error, play error or missed 15 s Chrome deadline, and
-# its span is 45 to 90 s. A failed minute saves a screenshot (when the page
-# still answers), the console log, the last 200 inputs and its line under
-# EVIDENCE/freeze/, and the soak keeps going.
+# its wall time is 55 to 90 s. A failed minute saves a screenshot (when the
+# page still answers), the console log, the last 200 inputs and its line
+# under EVIDENCE/freeze/, and the soak keeps going.
 #
 # The run passes only when every minute passed, no message names a WebAssembly
 # trap, the page loaded the wasm on disk, the bot's progress count rose in
@@ -52,10 +56,11 @@ module AmberGameKit
       INPUT_MEMORY = 200
       CONSOLE_MEMORY = 2000
       COMMAND_DEADLINE_SECONDS = 15
+      ROUND_SECONDS = 60
       PLAY_SECONDS = 52
       WIND_DOWN_SECONDS = 32
       LEAVE_BUSY_SECONDS = 25
-      MINUTE_SECONDS_RANGE = (45..90).freeze
+      MINUTE_SECONDS_RANGE = (55..90).freeze
       TRAP_PATTERN = /unreachable|RuntimeError|memory access out of bounds|Duplicate large block|out of bounds|Maximum call stack|GC Warning|Out of Memory|WebAssembly/i.freeze
     end
 
@@ -290,7 +295,7 @@ module AmberGameKit
 
       attr_reader :phone, :judge
 
-      def initialize(bot_class:, url:, evidence_dir:, minutes:, game_root:, wasm_path:, role: "host", code_file: nil, phone_factory: nil)
+      def initialize(bot_class:, url:, evidence_dir:, minutes:, game_root:, wasm_path:, role: "host", code_file: nil, phone_factory: nil, clock: nil)
         @bot_class = bot_class
         @url = url
         @evidence_dir = evidence_dir
@@ -299,13 +304,15 @@ module AmberGameKit
         @wasm_path = wasm_path
         @role = role
         @code_file = code_file
+        # The round clock; specs give a fake one so a round takes no real time.
+        @clock = clock || -> { Time.now }
         @phone_factory = phone_factory || -> { SoakPhone.new(label: @role == "guest" ? "soak-guest" : "soak") }
         @list_of_inputs = []
         @input_count = 0
         @inputs_seen = 0
         @seen_count_by_list = Hash.new(0)
         @list_of_play_errors = []
-        @wind_down_at = Time.now
+        @wind_down_at = @clock.call
         @progress_at_last_line = 0
       end
 
@@ -316,7 +323,7 @@ module AmberGameKit
       end
 
       def winding_down?
-        Time.now >= @wind_down_at
+        @clock.call >= @wind_down_at
       end
 
       def perform
@@ -335,24 +342,19 @@ module AmberGameKit
           begin_play(bot)
           @phone.screenshot(File.join(@evidence_dir, "screens", "minute-000.png")) rescue nil
           minute = 0
-          minute_started_at = Time.now
+          minute_started_at = @clock.call
           while minute < @minutes
             play_until = minute_started_at + PLAY_SECONDS
             @wind_down_at = play_until - WIND_DOWN_SECONDS
-            while Time.now < play_until
-              begin
-                bot.play_a_little
-              rescue StandardError => error
-                @list_of_play_errors << "play: #{error.class}: #{error.message[0, 300]}"
-                note_input("error", "#{error.class}: #{error.message[0, 200]}")
-                sleep 1
-              end
-            end
+            play_until_time(bot, play_until)
             minute += 1
-            record = checkpoint(bot, minute, minute_started_at)
+            checks = run_checks(bot)
+            round_ends_at = minute_started_at + ROUND_SECONDS
+            play_until_time(bot, round_ends_at)
+            record = record_round(minute, minute_started_at, checks)
             append(jsonl, record)
             list_of_records << record
-            minute_started_at = Time.now
+            minute_started_at = [round_ends_at, @clock.call].max
             if ENV["AMBER_GAME_KIT_SOAK_HANG_AFTER_MINUTE"].to_i == minute
               @phone.eval("setTimeout(() => { for (;;) {} }, 0); true")
               note_input("hang", "the page was told to loop forever (AMBER_GAME_KIT_SOAK_HANG_AFTER_MINUTE)")
@@ -373,6 +375,19 @@ module AmberGameKit
       end
 
       private
+
+      # Plays in short bursts until *time*; a burst that raises is noted and play goes on.
+      def play_until_time(bot, time)
+        while @clock.call < time
+          begin
+            bot.play_a_little
+          rescue StandardError => error
+            @list_of_play_errors << "play: #{error.class}: #{error.message[0, 300]}"
+            note_input("error", "#{error.class}: #{error.message[0, 200]}")
+            sleep 1
+          end
+        end
+      end
 
       def append(path, record)
         File.open(path, "a") { |file| file.puts(JSON.generate(record)) }
@@ -409,7 +424,9 @@ module AmberGameKit
         { "count" => list_of_messages.size, "first" => list_of_messages.first(3) }
       end
 
-      def checkpoint(bot, minute, minute_started_at)
+      # The minute's checks: leave any busy state, then move, panel tap and
+      # rules tap, then read memory and progress.
+      def run_checks(bot)
         move = panel_tap = rules_tap = memory_bytes = progress = nil
         if @phone.answers?
           begin
@@ -430,6 +447,14 @@ module AmberGameKit
           reason = "the page did not answer a one-line evaluation within #{COMMAND_DEADLINE_SECONDS} s"
           move = panel_tap = rules_tap = failed_check(reason)
         end
+        { move: move, panel_tap: panel_tap, rules_tap: rules_tap, memory_bytes: memory_bytes, progress: progress }
+      end
+
+      # The minute's line, once its round of wall time is over: the checks,
+      # everything the page and the play said during the round, and its span.
+      def record_round(minute, minute_started_at, checks)
+        move, panel_tap, rules_tap = checks[:move], checks[:panel_tap], checks[:rules_tap]
+        memory_bytes, progress = checks[:memory_bytes], checks[:progress]
         console_problems = new_entries(@phone.list_of_console_problems, :console)
         exceptions = new_entries(@phone.list_of_exceptions, :exceptions)
         eval_errors = new_entries(@phone.list_of_eval_errors, :evals)
@@ -437,7 +462,7 @@ module AmberGameKit
         play_errors = new_entries(@list_of_play_errors, :play)
         progress_this_minute = progress.nil? ? nil : progress - @progress_at_last_line
         @progress_at_last_line = progress unless progress.nil?
-        minute_ended_at = Time.now
+        minute_ended_at = @clock.call
         minute_seconds = (minute_ended_at - minute_started_at).round(1)
         is_minute_length_ok = MINUTE_SECONDS_RANGE.cover?(minute_seconds)
         is_tap_answered = panel_tap["ok"] && rules_tap["ok"]
