@@ -1,0 +1,68 @@
+name: Bug report
+description: Something in the kit or the sample game does not work as described.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for the report. The kit commit and the toolchain check output let us reproduce it quickly.
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Which part of the kit
+      options:
+        - Rules side (Crystal, WebAssembly)
+        - Page side (web/kit modules)
+        - Relay (Amber V2)
+        - Tooling (build, playtest, soak, budget, deploy)
+        - Sample game
+        - Docs
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Where it happens
+      multiple: true
+      options:
+        - iPhone, Safari
+        - iPhone, Home Screen app
+        - Android, Chrome
+        - Mac, Chrome
+        - Mac, Safari
+        - Headless Chrome (playtest or CI)
+        - Linux server (relay)
+    validations:
+      required: true
+  - type: input
+    id: kit_commit
+    attributes:
+      label: Kit commit
+      description: The amber_game_kit commit in your game's shard.lock.
+      placeholder: 4483ed12ad0fecad8a56ce2a7cdf1e3aca872ae8
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+      description: The commands you ran and what you tapped or pressed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: Toolchain check
+      description: Output of `/usr/bin/ruby lib/amber_game_kit/tooling/verify_toolchain.rb` (or `tooling/verify_toolchain.rb` inside the kit).
+      render: shell
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Build, relay, playtest or budget_check output.
+      render: shell

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/amberframework/amber_game_kit/security/advisories/new
+    about: Please use a private advisory for anything that could put players or servers at risk.
+  - name: Ask without a GitHub account
+    url: mailto:agent_c@agentc.consulting
+    about: Email the maintainers.
+  - name: Hire AgentC to build your game
+    url: https://agentc.consulting
+    about: Premium gates, multi-phone soaks and blue/green deploys for teams.

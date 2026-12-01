@@ -1,0 +1,46 @@
+name: Performance budget miss
+description: A playtest or soak misses a budget measure.
+labels: ["performance"]
+body:
+  - type: dropdown
+    id: measure
+    attributes:
+      label: Measure
+      options:
+        - Frame work time (p95 or p99)
+        - Dropped frames
+        - Input to visible response
+        - WebAssembly memory
+        - First load
+        - Resume
+        - Soak minute not responsive
+    validations:
+      required: true
+  - type: dropdown
+    id: runner
+    attributes:
+      label: Runner
+      options:
+        - local
+        - reference
+        - hosted (GitHub Actions)
+    validations:
+      required: true
+  - type: input
+    id: kit_commit
+    attributes:
+      label: Kit commit
+    validations:
+      required: true
+  - type: textarea
+    id: budget_check
+    attributes:
+      label: budget_check.rb output
+      description: The table `tooling/budget_check.rb build/playtest/<run>.json` printed.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What changed since it last passed
