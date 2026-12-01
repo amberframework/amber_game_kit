@@ -128,6 +128,12 @@ Measured by `tooling/playtest.rb` in a 3-minute play on the reference phone prof
 
 `sample_game/` is one room, a lamp switch and a walker per phone, laid out exactly like a real game that uses the kit: Crystal rules in `src/`, the page in `web/`, an Amber V2 relay in `relay/`, playtest steps and a soak bot in `tooling/`. CI builds it, plays it for 3 minutes, checks the budget and runs a 60-minute tap soak on every push.
 
+| Host phone | Guest phone | Invite panel |
+|---|---|---|
+| <img src="docs/assets/screenshots/host.png" width="240" alt="The host phone: the sample room with two walkers and the lamp on, the thumb stick, the Use button and the tilt button"> | <img src="docs/assets/screenshots/guest.png" width="240" alt="The guest phone in the same room, joined through the invite link"> | <img src="docs/assets/screenshots/invite.png" width="240" alt="The Invite panel: the room code in large letters, the join QR code, the link and the Send invite button"> |
+
+Captured in headless Chrome at the reference phone size (390 x 844 CSS px, scale 3) by `docs/assets/source/capture_readme_screenshots.rb` on m4-mini-02.
+
 ## Premium
 
 > [!NOTE]
