@@ -2,9 +2,13 @@
 # relay_load command in relay_load_main.cr), so no run starts.
 #
 #   crystal-alpha spec lib/amber_game_kit/tooling/relay_load/spec
+ENV["AMBER_ENV"] ||= "test"
+
 require "spec"
 require "socket"
 require "../relay_load"
+# The kit relay itself, so a spec can run a load against a real Registry.
+require "../../../src/amber_game_kit/relay"
 
 # Builders shared by the relay_load specs.
 module RelayLoadSpec
@@ -14,7 +18,7 @@ module RelayLoadSpec
     server = TCPServer.new("127.0.0.1", 0)
     port = server.local_address.port
     server.close
-    "ws://127.0.0.1:#{port}/my_game/ws"
+    "ws://127.0.0.1:#{port}/sample_game/ws"
   end
 
   def self.settings_against_a_refusing_relay(worker_count : Int32 = 1) : RelayLoad::RunSettings
@@ -42,5 +46,93 @@ module RelayLoadSpec
       sleep 10.milliseconds
     end
     sleep 100.milliseconds
+  end
+end
+
+# A kit relay in this process: a real `AmberGameKit::Relay::Registry` behind
+# a plain HTTP::Server WebSocket handler that hands it each frame as
+# `AmberGameKit::Relay::GameSocket` does (message rate, then `handle`, and
+# `release` when the socket closes).
+class KitRelayForSpec
+  SECRET_KEY_BASE = "agentc-placeholder:relay-load-spec-secret-key-base"
+
+  getter registry : AmberGameKit::Relay::Registry
+  getter relay_url : String
+  @server : HTTP::Server
+
+  def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new)
+    message_kind_set = AmberGameKit::Relay::MessageKindSet.for_game(game_limits)
+    @registry = AmberGameKit::Relay::Registry.new(message_kind_set, game_limits, secret_key_base: SECRET_KEY_BASE)
+    registry = @registry
+    handler = HTTP::WebSocketHandler.new do |socket, _context|
+      socket.on_message { |message| KitRelayForSpec.hand_over(registry, socket, message) }
+      socket.on_close { registry.release(socket) }
+    end
+    @server = HTTP::Server.new([handler] of HTTP::Handler)
+    address = @server.bind_tcp("127.0.0.1", 0)
+    @relay_url = "ws://127.0.0.1:#{address.port}/sample_game/ws"
+    server = @server
+    spawn { server.listen }
+  end
+
+  def self.hand_over(registry : AmberGameKit::Relay::Registry, socket : HTTP::WebSocket, message : String) : Nil
+    verdict = registry.judge_message_rate(socket)
+    return if verdict.dropped?
+    if verdict.close_socket?
+      socket.close(HTTP::WebSocket::CloseCode::PolicyViolation, "too many messages")
+      return
+    end
+    registry.handle(AmberGameKit::Relay::Envelope.from_json(message), socket)
+  rescue JSON::ParseException | JSON::SerializableError
+  end
+
+  # Settings for a short run against this relay: *steps* game counts, each
+  # measured for *step_seconds*, its lines appended to *report_path*.
+  def run_settings(list_of_game_steps : Array(Int32), report_path : String, step_seconds : Int32 = 2) : RelayLoad::RunSettings
+    settings = RelayLoad::RunSettings.new
+    settings.relay_url = relay_url
+    settings.list_of_game_steps = list_of_game_steps
+    settings.step_seconds = step_seconds
+    settings.warmup_seconds = 1
+    settings.worker_count = 2
+    settings.report_path = report_path
+    settings.is_echoing_report_lines = false
+    # Latency on a loaded laptop is not what these specs judge.
+    settings.latency_limit_ms = 10_000.0
+    settings.cpu_limit_percent = 10_000.0
+    settings.generator_cpu_limit_percent = 10_000.0
+    settings
+  end
+
+  def close : Nil
+    @server.close
+  end
+
+  # The step lines (those with a game count) of the report at *path*.
+  def self.list_of_step_lines(path : String) : Array(StepLine)
+    File.read_lines(path).select(&.includes?(%("games":))).map { |line| StepLine.from_json(line) }
+  end
+
+  # The fields of one report step line these specs judge; a field the
+  # report lacks reads -1.
+  struct StepLine
+    include JSON::Serializable
+    getter games : Int32
+    getter games_running : Int32 = -1
+    getter games_refused : Int32 = -1
+    getter world_samples : Int32 = -1
+    getter position_samples : Int32 = -1
+    getter signal_samples : Int32 = -1
+    getter handshake_samples : Int32 = -1
+    getter screens : Int32 = -1
+    getter screens_on_channel : Int32 = -1
+  end
+
+  # Waits until the block is true or *timeout* passes.
+  def self.wait_until(timeout : Time::Span = 5.seconds, & : -> Bool) : Nil
+    deadline = Time.instant + timeout
+    until yield || Time.instant > deadline
+      sleep 20.milliseconds
+    end
   end
 end
