@@ -45,9 +45,20 @@ module AmberGameKit
   module Tooling
     # The real machine: runs commands and reads Homebrew. Specs pass a fake.
     class ToolchainOnThisMachine
-      # Answers [output, success?].
+      # Answers [output, success?], stdout and stderr together.
       def run(list_of_words, env = {})
         output, status = Open3.capture2e(env, *list_of_words)
+        [output, status.success?]
+      rescue SystemCallError => error
+        [error.message, false]
+      end
+
+      # Answers [stdout, success?] for a command whose stdout is parsed (brew's
+      # JSON, a repository path). A warning Homebrew prints on stderr, such as
+      # a refused API cache write when the user does not own the prefix, stays
+      # out of what is parsed.
+      def run_for_stdout(list_of_words, env = {})
+        output, _warnings, status = Open3.capture3(env, *list_of_words)
         [output, status.success?]
       rescue SystemCallError => error
         [error.message, false]
@@ -64,7 +75,7 @@ module AmberGameKit
 
       # Homebrew's formula JSON for name, or nil.
       def brew_formula(name)
-        output, is_ok = run(["brew", "info", "--json=v2", name])
+        output, is_ok = run_for_stdout(["brew", "info", "--json=v2", name])
         return nil unless is_ok
         (JSON.parse(output)["formulae"] || []).first
       rescue JSON::ParserError
@@ -73,9 +84,9 @@ module AmberGameKit
 
       # The commit a tapped Homebrew repository is checked out at, or nil.
       def tap_head(tap_name)
-        repository, is_ok = run(["brew", "--repo", tap_name])
+        repository, is_ok = run_for_stdout(["brew", "--repo", tap_name])
         return nil unless is_ok
-        head, is_head_ok = run(["git", "-C", repository.strip, "rev-parse", "HEAD"])
+        head, is_head_ok = run_for_stdout(["git", "-C", repository.strip, "rev-parse", "HEAD"])
         is_head_ok ? head.strip : nil
       end
 
@@ -106,7 +117,7 @@ module AmberGameKit
 
       # Homebrew's bottle tag for this machine, such as arm64_tahoe.
       def bottle_platform
-        os_version = run(["sw_vers", "-productVersion"]).first.to_i
+        os_version = run_for_stdout(["sw_vers", "-productVersion"]).first.to_i
         arch = RbConfig::CONFIG["host_cpu"].start_with?("arm", "aarch64") ? "arm64" : "x86_64"
         return "#{arch}_linux" unless RbConfig::CONFIG["host_os"].include?("darwin")
         "#{arch}_#{MACOS_NAME_BY_MAJOR_VERSION.fetch(os_version, os_version.to_s)}"
@@ -114,7 +125,7 @@ module AmberGameKit
 
       # The keg Homebrew's opt link for formula_name points at, or nil.
       def opt_keg(formula_name)
-        prefix, is_ok = run(["brew", "--prefix"])
+        prefix, is_ok = run_for_stdout(["brew", "--prefix"])
         return nil unless is_ok
         opt = File.join(prefix.strip, "opt", formula_name)
         File.exist?(opt) ? File.realpath(opt) : nil

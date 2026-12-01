@@ -10,6 +10,12 @@ describe MessageKindSet do
     kind_set["party_copy"].sender_role.should eq(SenderRole::Host)
     kind_set["copy_report"].sender_role.should eq(SenderRole::Guest)
     kind_set["copy_offer"].sender_role.should eq(SenderRole::Guest)
+    kind_set["copy_request"].sender_role.should eq(SenderRole::Host)
+    kind_set["copy_request"].delivery.should eq(Delivery::ToAddressee)
+  end
+
+  it "gives a copy_report room for a copy's stints, as much as a party copy has beside its world" do
+    MessageKindSet.new(1000)["copy_report"].max_bytes.should eq(MessageKindSet::SAVE_ENVELOPE_ALLOWANCE_BYTES)
   end
 
   it "derives the party_copy and copy_offer limits from max_world_bytes in one place" do
@@ -166,6 +172,27 @@ describe Registry do
       registry.handle(Envelope.new("copy_offer", body: "{}"), phones[1][0], now + 1.hour)
       registry.handle(Envelope.new("copy_offer", body: "{}"), phones[2][0], now)
       sent_envelopes(phones[0][1]).select { |envelope| envelope.kind == "copy_offer" }.map(&.player_id).should eq(["guest0", "guest1"])
+    end
+  end
+
+  describe "copy_request" do
+    it "passes the host's request to the one guest it names" do
+      registry = spec_registry
+      _code, phones = open_room_with_guests(registry, 2)
+      registry.handle(Envelope.new("copy_request", to_player_id: "guest1", body: %({"answer":"send"})), phones[0][0])
+      request = sent_envelopes(phones[2][1]).find! { |envelope| envelope.kind == "copy_request" }
+      request.player_id.should eq("host")
+      request.body.should eq(%({"answer":"send"}))
+      sent_kinds(phones[1][1]).includes?("copy_request").should be_false
+    end
+
+    it "drops a copy_request a guest sends" do
+      registry = spec_registry
+      _code, phones = open_room_with_guests(registry, 2)
+      registry.handle(Envelope.new("copy_request", to_player_id: "guest1", body: %({"answer":"send"})), phones[1][0])
+      registry.handle(Envelope.new("copy_request", to_player_id: "host", body: %({"answer":"send"})), phones[1][0])
+      sent_kinds(phones[2][1]).includes?("copy_request").should be_false
+      sent_kinds(phones[0][1]).includes?("copy_request").should be_false
     end
   end
 

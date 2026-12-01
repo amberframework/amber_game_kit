@@ -16,16 +16,26 @@ module AmberGameKit::Relay
     end
 
     def perform : Seat?
-      return nil unless @room.host_player_id == @leaving_seat.player_id
-      list_of_eligible_player_ids = @room.list_of_player_ids_seated_under_a_host
-      next_seat = @room.list_of_seats.find do |seat|
-        seat != @leaving_seat && !seat.socket.closed? && list_of_eligible_player_ids.includes?(seat.player_id)
-      end
+      next_seat = find_next_seat
       return nil unless next_seat
       @room.host_player_id = next_seat.player_id
       @room.host_tenure += 1
       @room.list_of_seats.each { |seat| seat.connection_path = ConnectionPath::RelayOnly }
       next_seat
+    end
+
+    # True when `perform` would hand the role on now; changes nothing. The
+    # registry asks before it holds the role for a departed host.
+    def has_a_next_screen? : Bool
+      !find_next_seat.nil?
+    end
+
+    private def find_next_seat : Seat?
+      return nil unless @room.host_player_id == @leaving_seat.player_id
+      list_of_eligible_player_ids = @room.list_of_player_ids_seated_under_a_host
+      @room.list_of_seats.find do |seat|
+        seat != @leaving_seat && !seat.socket.closed? && list_of_eligible_player_ids.includes?(seat.player_id)
+      end
     end
   end
 end

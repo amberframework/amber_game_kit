@@ -20,7 +20,7 @@ The shared engine for co-op browser games built with Crystal and [Amber V2](http
 </picture>
 
 - **Invite from inside the game.** One Invite panel with a four-letter room code, the share sheet (or Copy link), and a QR code of the join link drawn on the phone for whoever stands beside the player.
-- **Saves on the player's own device.** IndexedDB on each phone, party copies passed between phones, and save files to keep or move. The relay holds nothing between sessions.
+- **Saves on the player's own device.** IndexedDB on each phone, party copies passed between phones, and save files to keep or move. A save is overwritten only by a later copy of itself; when a joining phone holds a newer copy or a branch, the host is asked "Play from theirs?", and the copy not played stays as an other-branch entry to open or export. The relay holds nothing between sessions.
 - **One input layer.** Keyboard, touch, the on-screen thumb stick, gamepad and tilt all feed the actions a game declares once in Crystal.
 - **Shared movement and physics.** Tile movement, route finding, a camera and 2D bodies in Crystal, compiled to WebAssembly by crystal-alpha, so every phone runs the same rules.
 - **An Amber V2 relay.** Rooms, seats, host handoff, direct links with TURN fallback, a TLS 1.3 listener and per-network limits.
@@ -66,6 +66,17 @@ Open <http://127.0.0.1:4232/sample_game/>, press <kbd>Invite</kbd>, and open the
 > [!TIP]
 > Play it the way CI does: from `sample_game/`, `/usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner local --serve`, then `/usr/bin/ruby ../tooling/budget_check.rb build/playtest/<run>.json` prints each measure against its budget.
 
+The relay's limits live in the `game_limits:` section of `relay/config/environments/<env>.yml`, and `AMBER_GAME_LIMITS_<FIELD>` overrides any one of them. The defaults and what each one does are in [`game_limits.cr`](src/amber_game_kit/relay/game_limits.cr). The ones an operator changes most often:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `max_active_games` | 60 | games with a phone connected; one more gets `full` |
+| `max_players_per_room` | 4 | phones one room seats |
+| `room_grace_period_minutes` | 15 | how long an empty room stays in memory before the host phone has to reopen it |
+| `host_handoff_grace_seconds` | 8 | how long the host role waits for a host whose socket dropped while another phone is seated (0 hands it over at once) |
+| `reopen_token_lifetime_hours` | 12 | how long a host's reopen token stays good |
+| `seat_token_lifetime_hours` | 168 | how long a seat token stays good; pages keep a seat until the expiry its token carries |
+
 Making your own game? Read **[Your first co-op browser game](docs/guide.md)**.
 
 ## How a game fits together
@@ -96,7 +107,7 @@ amber_game_kit/
   toolchain.lock.json       every tool pinned by version and sha256
   src/amber_game_kit.cr     rules side (bridge, saves, input, movement, physics); never requires Amber
   src/amber_game_kit/relay  relay base for a game's Amber V2 relay
-  web/kit/                  page modules: rules loader, input, invite, device saves, relay link, probe
+  web/kit/                  page modules: rules loader, input, invite, device saves, copy exchange, relay link, probe
   tooling/                  Ruby tools: wasm build, Chrome harness, playtest, soak, budget check, deploy
   spec/  tooling/spec/  web/spec/
   sample_game/              a one-room co-op game CI builds, plays and holds to the budget
@@ -112,7 +123,7 @@ Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`,
 | Tool | Pin | Checked by |
 |---|---|---|
 | crystal-alpha | 1.22.3-incremental-8 (revision 2) from `crimson-knight/agent-crystal` at `258b7e6` | bottle sha256, tap commit, `--version` |
-| minecart (shards-alpha) | 2025.11.25.10 from `amberframework/amber_cli` at `6beaf1c` | bottle sha256, tap commit, `--version` |
+| minecart (shards-alpha) | 2025.11.25.10 (revision 5) from `amberframework/amber_cli` at `49064b6` | bottle sha256, tap commit, `--version` |
 | WASI SDK | 33.0+m, macOS arm64 | tarball sha256 |
 | wasm32 libraries | crystal-1.22.3-incremental-8 | tarball sha256 |
 | binaryen (wasm-opt) | 126 | tarball sha256 and `--version` |

@@ -97,4 +97,61 @@ describe Registry do
       welcome.seat_proven?.should be_true
     end
   end
+
+  describe "#handle" do
+    # The same player sitting down on a new socket: the old socket is told
+    # and closed (review 4, R4-m3).
+    context "with a join by a seated player on a new socket" do
+      it "tells the old socket seat_moved and closes it, and the new socket holds the seat" do
+        registry = spec_registry
+        code, phones = open_room_with_guests(registry, 1)
+        first_tab, first_tab_io = phones[1]
+        seat_token = sent_envelopes(first_tab_io).find! { |envelope| envelope.kind == "welcome" }.seat_token
+
+        second_tab, second_tab_io = memory_socket
+        registry.handle(Envelope.new("join", code, "guest0", seat_token: seat_token), second_tab)
+
+        sent_envelopes(second_tab_io).find! { |envelope| envelope.kind == "welcome" }.seat_proven?.should be_true
+        sent_envelopes(first_tab_io).last.kind.should eq("seat_moved")
+        first_tab.closed?.should be_true
+        close_code_sent(first_tab_io).should eq(Registry::SEAT_MOVED_CLOSE_CODE)
+        second_tab.closed?.should be_false
+
+        # The host's snapshot reaches the new tab only.
+        kind_set = MessageKindSet.for_game(GameLimits.new, [] of MessageKind)
+        kind_set["snapshot"]?.should_not be_nil
+        registry.handle(Envelope.new("snapshot", code, body: %({"turn":1})), phones[0][0])
+        sent_envelopes(second_tab_io).last.kind.should eq("snapshot")
+      end
+
+      it "keeps a socket open that sends its own join again" do
+        registry = spec_registry
+        code, phones = open_room_with_guests(registry, 1)
+        guest, guest_io = phones[1]
+        seat_token = sent_envelopes(guest_io).find! { |envelope| envelope.kind == "welcome" }.seat_token
+        registry.handle(Envelope.new("join", code, "guest0", seat_token: seat_token), guest)
+        guest.closed?.should be_false
+        sent_kinds(guest_io).should_not contain("seat_moved")
+      end
+    end
+  end
+end
+
+describe TokenExpiry do
+  describe ".parse?" do
+    it "lets seat and reopen tokens accept only plain digits before the dot" do
+      now = Time.utc
+      seat_issuer = SeatToken.new(SPEC_SECRET_KEY_BASE)
+      reopen_issuer = ReopenToken.new(SPEC_SECRET_KEY_BASE)
+      seat = seat_issuer.issue("BCDF", "world-1", "alice", now + 1.hour)
+      reopen = reopen_issuer.issue("BCDF", "world-1", now + 1.hour)
+      seat_issuer.valid?(seat, "BCDF", "world-1", "alice", now).should be_true
+      reopen_issuer.valid?(reopen, "BCDF", "world-1", now).should be_true
+      ["+", " ", "0"].each do |prefix|
+        seat_issuer.valid?(prefix + seat, "BCDF", "world-1", "alice", now).should be_false
+        reopen_issuer.valid?(prefix + reopen, "BCDF", "world-1", now).should be_false
+      end
+      seat_issuer.valid?(seat.sub('.', "_."), "BCDF", "world-1", "alice", now).should be_false
+    end
+  end
 end

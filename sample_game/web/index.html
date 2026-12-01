@@ -24,6 +24,14 @@
       <p id="invite-link" class="invite-link"></p>
       <button id="invite-send" class="wide-button" type="button">Send invite</button>
     </section>
+
+    <section id="copy-prompt" class="copy-prompt" hidden>
+      <p id="copy-question" class="copy-question"></p>
+      <div class="copy-buttons">
+        <button id="copy-accept" class="wide-button" type="button">Play from theirs</button>
+        <button id="copy-decline" class="small-button" type="button">Keep ours</button>
+      </div>
+    </section>
   </main>
 
   <footer class="controls">
@@ -38,6 +46,11 @@
     <button id="save-to-file" class="small-button" type="button">Save to file</button>
     <label class="small-button file-label">Open a save<input id="open-save" type="file" accept="application/json,.json"></label>
     <p id="save-note" class="save-note"></p>
+    <p id="newer-copy-note" class="save-note" hidden>You have a newer save of this game: <button id="newer-copy-save" class="small-button" type="button">Save to file</button></p>
+    <details id="other-branches" class="other-branches" hidden>
+      <summary>Other branches</summary>
+      <ul id="other-branch-list" class="other-branch-list"></ul>
+    </details>
   </section>
 </body>
 </html>

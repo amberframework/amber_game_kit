@@ -73,7 +73,7 @@ describe RelayLoad::SimulatedScreen do
     end
 
     it "reopens its code as the host with its reopen token, seated as a guest once the role moved on" do
-      relay = KitRelayForSpec.new
+      relay = KitRelayForSpec.new(AmberGameKit::Relay::GameLimits.new(host_handoff_grace_seconds: 0))
       traffic_log = RelayLoad::TrafficLog.new
       begin
         game = RelayLoad::SimulateOneGame.new(relay.run_settings([1], ""), traffic_log, 0)

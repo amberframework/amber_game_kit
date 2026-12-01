@@ -45,7 +45,7 @@ describe "verify_toolchain" do
     @lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     @machine = FakeToolchainMachine.new
     crystal_bin = keg("agent-crystal", @lock["crystal_alpha"]["pkg_version"], "crystal-alpha", @lock["crystal_alpha"]["version_line"])
-    minecart_bin = keg("minecart", "2025.11.25.10_4", "minecart", @lock["minecart"]["version_line"])
+    minecart_bin = keg("minecart", "2025.11.25.10_5", "minecart", @lock["minecart"]["version_line"])
     write_script(minecart_bin, "shards-alpha", "Shards 0.0")
     binaryen_bin = keg("binaryen", "126", "wasm-opt", "wasm-opt version 126")
     @link_bin = File.join(@dir, "bin")
@@ -291,5 +291,46 @@ describe "verify_toolchain" do
   it "accepts the CI runner's /usr/bin/ruby at the locked version" do
     @machine.ruby_description = "ruby 2.6.10p210 (2022-04-12 revision 67958) [universal.arm64e-darwin25]"
     assert_includes verify.list_of_passes, @machine.ruby_description
+  end
+end
+
+describe "verify_toolchain on this machine's Homebrew" do
+  include ToolingSpecHelper
+
+  before do
+    @dir = Dir.mktmpdir
+    @path_before = ENV["PATH"]
+    tap_repository = File.join(@dir, "tap")
+    FileUtils.mkdir_p(tap_repository)
+    system("git", "-C", tap_repository, "init", "-q") &&
+      system("git", "-C", tap_repository, "-c", "user.email=spec@example.invalid", "-c", "user.name=spec", "commit", "-q", "--allow-empty", "-m", "tap")
+    @tap_head = AmberGameKit::Tooling.git_head(tap_repository)
+    # A brew that warns on stderr, as Homebrew does when a user who does not
+    # own the prefix cannot write its API cache, and answers on stdout.
+    write_file(File.join(@dir, "bin", "brew"), <<~SH)
+      #!/bin/sh
+      echo "Warning: cannot write the API cache lock (not the prefix owner)" >&2
+      case "$1" in
+        info) echo '{"formulae":[{"name":"minecart","linked_keg":"2025.11.25.10_5"}],"casks":[]}' ;;
+        --repo) echo "#{tap_repository}" ;;
+        --prefix) echo "#{@dir}" ;;
+      esac
+    SH
+    File.chmod(0o755, File.join(@dir, "bin", "brew"))
+    ENV["PATH"] = "#{File.join(@dir, "bin")}#{File::PATH_SEPARATOR}#{@path_before}"
+  end
+
+  after do
+    ENV["PATH"] = @path_before
+    FileUtils.rm_rf(@dir)
+  end
+
+  it "parses brew's stdout only, so a warning on stderr leaves the formula readable" do
+    machine = AmberGameKit::Tooling::ToolchainOnThisMachine.new
+    assert_equal "2025.11.25.10_5", machine.brew_formula("minecart")["linked_keg"]
+  end
+
+  it "reads the tap's commit past a warning on stderr" do
+    assert_equal @tap_head, AmberGameKit::Tooling::ToolchainOnThisMachine.new.tap_head("amberframework/amber_cli")
   end
 end

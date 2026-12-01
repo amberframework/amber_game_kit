@@ -58,3 +58,16 @@ def open_room_with_guests(registry : AmberGameKit::Relay::Registry, guest_count 
   end
   {code, list_of_phones}
 end
+
+# The close code the relay sent on *io*, or nil when it sent no close frame.
+def close_code_sent(io : IO::Memory) : Int32?
+  reader = IO::Memory.new(io.to_slice)
+  protocol = HTTP::WebSocket::Protocol.new(reader, masked: true)
+  buffer = Bytes.new(262_144)
+  loop do
+    frame_info = protocol.receive(buffer)
+    return IO::ByteFormat::BigEndian.decode(UInt16, buffer[0, 2]).to_i if frame_info.opcode.close? && frame_info.size >= 2
+  rescue IO::EOFError
+    return nil
+  end
+end

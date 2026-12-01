@@ -27,6 +27,10 @@ module AmberGameKit::Relay
     # its seat token: a stranger seated while nobody hosted holds a valid
     # seat token too, so that token alone proves nothing.
     getter list_of_player_ids_seated_under_a_host = Set(String).new
+    # The seat of a host whose socket dropped while the host role waits for
+    # it (`GameLimits#host_handoff_grace_seconds`); nil otherwise.
+    getter departed_host_seat : Seat? = nil
+    @host_departed_at : Time::Instant? = nil
     @kind_allowance_by_name = {} of String => KindAllowance
 
     def initialize(@code : String, @world_identifier : String, opened_at : Time::Instant, @opened_by_network_key : String = "")
@@ -78,6 +82,31 @@ module AmberGameKit::Relay
     def remove_seat(seat : Seat, now : Time::Instant) : Nil
       list_of_seats.delete(seat)
       @emptied_at = now if list_of_seats.empty?
+    end
+
+    # Keeps the host role for the player of *departed_seat*, whose socket
+    # dropped at *now*: `host_player_id` stays its id while nobody holds the
+    # host seat.
+    def hold_host_role(departed_seat : Seat, now : Time::Instant) : Nil
+      @departed_host_seat = departed_seat
+      @host_departed_at = now
+    end
+
+    # True while the host role waits for a departed host.
+    def host_role_held? : Bool
+      !@departed_host_seat.nil?
+    end
+
+    # True when the host role has waited at least *grace* for its departed host.
+    def host_role_held_past?(grace : Time::Span, now : Time::Instant) : Bool
+      host_departed_at = @host_departed_at
+      !host_departed_at.nil? && now - host_departed_at >= grace
+    end
+
+    # Stops holding the host role: its player came back, or the wait ran out.
+    def release_held_host_role : Nil
+      @departed_host_seat = nil
+      @host_departed_at = nil
     end
 
     # True when every phone has been gone for at least *grace_period*.

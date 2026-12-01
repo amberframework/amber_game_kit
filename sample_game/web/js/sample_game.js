@@ -6,7 +6,7 @@
 // the host. Every input goes through the kit's ActionInput, which stamps the
 // performance probe; the frame loop answers the stamps after it draws.
 import { GAME_CONFIG } from "../game_config.js";
-import { loadRules, SAVE_LOADED, ADOPTION_REFUSED, ADOPTED_FROM_PARTY_COPY } from "../kit/rules_loader.js";
+import { loadRules, SAVE_LOADED, SAVE_NEWER_THAN_THIS_BUILD, ADOPTION_REFUSED, ADOPTED_FROM_PARTY_COPY } from "../kit/rules_loader.js";
 import { installPerformanceProbe } from "../kit/performance_probe.js";
 import { ActionInput } from "../kit/input/action_input.js";
 import { KeyboardDevice, defaultKeyboardBindings } from "../kit/input/keyboard.js";
@@ -15,9 +15,11 @@ import { ThumbStick } from "../kit/input/thumb_stick.js";
 import { GamepadDevice, defaultGamepadBindings } from "../kit/input/gamepad.js";
 import { TiltDevice } from "../kit/input/tilt.js";
 import { InvitePanel, joinCodeFromLocation, joinUrl, rememberLastCode, makeQr } from "../kit/invite.js";
-import { DeviceSaves, newSaveId } from "../kit/device_saves.js";
+import { DeviceSaves, newSaveId, listOfPlayerIdsToReseat, sha256Hex } from "../kit/device_saves.js";
 import { RelayLink, relayRoutes, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } from "../kit/relay_link.js";
-import { chooseGuestSeat, keepGuestSeat } from "../kit/guest_seat.js";
+import { chooseGuestSeat, keepGuestSeat, tokenExpiresAtMs } from "../kit/guest_seat.js";
+import { CopyExchange, copyReportFor, withQuestion } from "../kit/copy_exchange.js";
+import { PLAYER_ID_PATTERN } from "../kit/player_id.js";
 
 const ROOM_ROWS = [
   "############",
@@ -78,7 +80,7 @@ function storeValue(key, value) {
 
 function thisPhonesPlayerId() {
   const stored = storedValue(GAME_CONFIG.saveKeys.playerId);
-  if (stored && /^[a-z0-9-]{1,32}$/.test(stored)) return stored;
+  if (stored && PLAYER_ID_PATTERN.test(stored)) return stored;
   const fresh = `p-${newSaveId().slice(0, 20)}`;
   storeValue(GAME_CONFIG.saveKeys.playerId, fresh);
   return fresh;
@@ -117,12 +119,31 @@ const state = {
   partyCopy: null,
   lastPartyCopyAt: -Infinity,
   adoption: null,
+  // True on a page opened from an invite link (?join=CODE): its seat lives in
+  // the guest seat store; a plain page keeps its seat with its own save.
+  isJoinPage: false,
+  // Every player id this phone saw seated in the room (welcome, peer_joined),
+  // named in a reopen after a relay restart (R4-m1).
+  listOfSeatedPlayerIds: [],
+  // True once the relay moved this phone's seat to another tab: the page
+  // stops reading input and writing its save, and only shows the notice.
+  isStopped: false,
+  // On a join page: the world this phone adopted in the invite's room when it
+  // was promoted there, with the reopen token it holds ({ record, tokens }),
+  // or null. The page reopens the room with it when the relay has no room
+  // under the code (review 6, R6-1).
+  keptWorldToReopen: null,
+  // Host: the questions about guests' copies waiting for a tap (design 5.4).
+  listOfCopyQuestions: [],
+  // Guest: its save of this world that the room's copy does not descend from.
+  newerCopy: null,
 };
 
 let input = null;
 let link = null;
 let deviceSaves = null;
 let saveWriter = null;
+let copyExchange = null;
 let lastFrameAt = null;
 
 function setStatus(text) {
@@ -141,6 +162,15 @@ function readWorld() {
   state.isDrawNeeded = true;
   state.world = JSON.parse(rules.worldJson());
   state.isWorldChanged = false;
+}
+
+// The world as the rules hold it now. The page copy (state.world) is read
+// once per frame, so right after the host applies an action outside the
+// frame loop (a playtest check, for one) it is a frame behind. What
+// window.sampleGame answers comes from here, so a reading taken right after
+// a change matches the world the save writer writes.
+function worldNow() {
+  return state.isWorldChanged ? JSON.parse(rules.worldJson()) : state.world;
 }
 
 function ownWalker() {
@@ -206,16 +236,35 @@ function keepPartyCopy(body) {
 // on this phone, and write from then on like any host. Answers whether the
 // room's world was adopted; when it was not, the phone holds no world it may
 // send as the room's.
-function adoptTheRoomsWorld(envelope) {
+//
+// The adopted world is kept apart from the browser's own hosted world (R5-1):
+// the browser's save pointer (saveKeys.saveId) moves only for a new world or
+// "Open a save", and the adopted save's tokens name the player id that holds
+// this seat, so the save and the seat token that proves it travel together.
+// A later promotion of the same player in the same room continues that save
+// when the room's world descends from it.
+// A seat_moved heard during the IndexedDB awaits stops the tab, and the
+// adoption then makes no writer (review 6, R6-n1).
+async function adoptTheRoomsWorld(envelope) {
   state.role = "host";
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
   if (state.adoption === ADOPTION_REFUSED) return false;
   readWorld();
   state.worldIdentifier = envelope.world_identifier;
-  state.saveId = newSaveId();
-  storeValue(GAME_CONFIG.saveKeys.saveId, state.saveId);
+  // The old writer stops first: no write of the adopted world reaches the old save.
   if (saveWriter) saveWriter.stop();
-  saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
+  saveWriter = null;
+  // The save this player kept in the room is continued only when the room's
+  // world is the same copy or a descendant of it; a newer save or a branch
+  // stays as it was, as an other-branch entry (review 7, R7-1).
+  const code = envelope.code || state.code;
+  const choice = await deviceSaves.chooseSaveForAdoptedWorld({ code, playerId: state.playerId, envelope: rules.saveEnvelope(code) });
+  if (state.isStopped) return false;
+  state.saveId = choice.saveId;
+  await deviceSaves.putTokens(state.saveId, { playerId: state.playerId });
+  if (state.isStopped) return false;
+  if (choice.outcome === "kept_apart") renderOtherBranches();
+  saveWriter = writerForSave(state.saveId);
   saveWriter.changed();
   element("save-note").textContent = state.adoption === ADOPTED_FROM_PARTY_COPY ? "Continuing from the last shared save" : "";
   return true;
@@ -230,7 +279,9 @@ function isHostingSomeoneElsesWorld(envelope, roleBefore) {
 
 // The relay handed this phone the host role at a handoff.
 async function becomeHost(envelope) {
-  const isAdopted = adoptTheRoomsWorld(envelope);
+  showNewerCopyNote(null);
+  const isAdopted = await adoptTheRoomsWorld(envelope);
+  if (state.isStopped) return;
   await keepTokens({ reopenToken: envelope.reopen_token });
   state.isWorldDrawPending = true;
   showRoomStatus();
@@ -246,18 +297,78 @@ function sendHello() {
     link.send("open", {
       code: state.code, player_id: state.playerId, world_identifier: state.worldIdentifier,
       reopen_token: state.reopenToken, seat_token: state.seatToken, body: rules.worldJson(),
-      list_of_player_ids: state.world.list_of_walkers.map((walker) => walker.player_id),
+      list_of_player_ids: listOfPlayerIdsToReseat(state.listOfSeatedPlayerIds, state.world.list_of_walkers.map((walker) => walker.player_id)),
     });
   }
 }
 
+// A plain page keeps its tokens with its save, also when it came back as a
+// guest (a promoted second window hosts its room meanwhile), so its next open
+// proves the seat under the player id the save names. A join page keeps its
+// seat in the guest seat store, and with the save it adopted when promoted.
 async function keepTokens({ reopenToken, seatToken }) {
   if (reopenToken) state.reopenToken = reopenToken;
   if (seatToken) state.seatToken = seatToken;
-  if (state.role === "host" && deviceSaves && state.saveId) {
-    await deviceSaves.putTokens(state.saveId, { reopenToken: state.reopenToken, seatToken: state.seatToken });
+  if (deviceSaves && state.saveId && (state.role === "host" || !state.isJoinPage)) {
+    await deviceSaves.putTokens(state.saveId, {
+      reopenToken: state.reopenToken, seatToken: state.seatToken, playerId: state.playerId, listOfSeatedPlayerIds: state.listOfSeatedPlayerIds,
+    });
   }
-  if (state.role === "guest") keepGuestSeat(GAME_CONFIG.game, state.code, { playerId: state.playerId, seatToken: state.seatToken });
+  if (state.role === "guest" && state.isJoinPage) keepGuestSeat(GAME_CONFIG.game, state.code, { playerId: state.playerId, seatToken: state.seatToken });
+}
+
+// The world a join page for room *code* reopens when the room is gone: the
+// save this phone adopted there as *playerId* when it was promoted (under
+// that code or one the room had before, R7-m2), while it holds that room's
+// reopen token. Null otherwise.
+async function findKeptWorldToReopen(code, playerId) {
+  const record = await deviceSaves.findSaveOfPlayerInRoom(code, playerId);
+  if (!record) return null;
+  const tokens = await deviceSaves.getTokens(record.save_id);
+  return tokens && tokens.reopen_token ? { record, tokens } : null;
+}
+
+// The relay has no room under the invite's code, and this phone hosted the
+// room's world by promotion before it closed: it loads that save and reopens
+// the room as its host, so the world goes on from its newest use count
+// (design 5.4 "Opening a save later"; review 6, R6-1). A room the relay holds
+// under the code with the same world seats it by the usual rules instead.
+function reopenKeptWorld() {
+  const kept = state.keptWorldToReopen;
+  state.keptWorldToReopen = null;
+  if (state.isStopped || rules.loadSave(kept.record.save_envelope) !== SAVE_LOADED) return false;
+  state.role = "host";
+  state.saveId = kept.record.save_id;
+  state.reopenToken = kept.tokens.reopen_token;
+  if (kept.tokens.seat_token) state.seatToken = kept.tokens.seat_token;
+  state.listOfSeatedPlayerIds = listOfPlayerIdsToReseat(kept.tokens.list_of_seated_player_ids || [], state.listOfSeatedPlayerIds);
+  state.worldIdentifier = rules.saveEnvelope(state.code).world_identifier;
+  if (saveWriter) saveWriter.stop();
+  saveWriter = writerForSave(state.saveId);
+  seatSelfOnHost();
+  saveWriter.changed();
+  // An expired token opens a fresh code for the save (R7-n2).
+  const expiresAtMs = tokenExpiresAtMs(state.reopenToken);
+  setStatus(expiresAtMs !== null && expiresAtMs <= Date.now() ? `Room ${state.code} has expired; opening a new room for your save` : `Reopening room ${state.code}`);
+  sendHello();
+  return true;
+}
+
+function rememberSeatedPlayers(listOfPlayerIds) {
+  state.listOfSeatedPlayerIds = listOfPlayerIdsToReseat(state.listOfSeatedPlayerIds, listOfPlayerIds);
+}
+
+// The relay moved this phone's seat to another tab (R5-m2): this tab stops its
+// save writer and its input and holds no role, so a key press here cannot
+// change or save a stale world over the live tab's save.
+function stopForSeatMoved() {
+  state.isStopped = true;
+  state.role = null;
+  state.route = null;
+  if (saveWriter) saveWriter.stop();
+  saveWriter = null;
+  dropCopyQuestions();
+  setStatus("This game is open in another tab");
 }
 
 async function roomCodeArrived(code) {
@@ -268,6 +379,12 @@ async function roomCodeArrived(code) {
     if (await deviceSaves.getSave(state.saveId)) await deviceSaves.moveToRoomCode(state.saveId, code);
     if (saveWriter) saveWriter.changed();
   }
+  // A join page whose room now has another code (a reopen under a fresh code)
+  // follows it, so a reload finds the room and this phone's seat (R7-m2).
+  if (state.isJoinPage && isNewCode && code) {
+    keepGuestSeat(GAME_CONFIG.game, code, { playerId: state.playerId, seatToken: state.role === "guest" ? state.seatToken : "" });
+    try { history.replaceState(null, "", `?join=${code}`); } catch { /* the address stays as it was */ }
+  }
   renderInvite();
 }
 
@@ -275,21 +392,32 @@ function connectRelay() {
   link = new RelayLink(GAME_CONFIG.game, relayRoutes(GAME_CONFIG.game));
   link.onOpen = () => sendHello();
   link.onStatus = (status) => {
-    if (status === SEAT_MOVED_STATUS) setStatus("This game is open in another tab");
+    if (status === SEAT_MOVED_STATUS) stopForSeatMoved();
     else if (status === WAITING_FOR_HOST_STATUS) setStatus("Waiting for the host to come back");
     else if (status !== "online") setStatus(`Relay ${status}`);
   };
   // After a relay restart a guest may arrive before its host reopens the room.
+  // A join page that keeps the room's world with its reopen token is that
+  // host, so it reopens the room at once instead of waiting.
   link.waitForHost({
-    isSeatedBefore: () => state.role === "guest" && (state.welcomeCount > 0 || Boolean(state.seatToken)),
+    isSeatedBefore: () => state.role === "guest" && !state.keptWorldToReopen && (state.welcomeCount > 0 || Boolean(state.seatToken)),
     sendJoin: () => sendHello(),
     waitMs: GAME_CONFIG.waitForHostMs,
   });
   link.on("welcome", async (envelope) => {
     state.welcomeCount += 1;
+    // Seated in a live room: from here on the room's world is the newest, and
+    // a later promotion continues the kept save with a fresh reopen token.
+    state.keptWorldToReopen = null;
     state.isSeatProven = Boolean(envelope.seat_proven);
+    rememberSeatedPlayers([state.playerId, ...(envelope.list_of_player_ids || [])]);
     let isWorldOursToSend = true;
-    if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = adoptTheRoomsWorld(envelope);
+    if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = await adoptTheRoomsWorld(envelope);
+    if (state.isStopped) return;
+    // A plain page seated as a guest (another phone hosts its room now) leaves
+    // its own save as it was: its writer stops without writing the room's world.
+    if (envelope.role !== "host" && saveWriter) { saveWriter.stop(); saveWriter = null; }
+    if (envelope.role !== "host") dropCopyQuestions();
     state.role = envelope.role === "host" ? "host" : "guest";
     if (state.role === "guest") state.worldIdentifier = envelope.world_identifier || state.worldIdentifier;
     if (state.role === "guest" && envelope.body) {
@@ -299,15 +427,28 @@ function connectRelay() {
     }
     await roomCodeArrived(envelope.code);
     await keepTokens({ reopenToken: envelope.reopen_token, seatToken: envelope.seat_token });
+    if (state.role === "guest") await seatedAsGuest(envelope);
     state.isWorldDrawPending = true;
     state.isDrawNeeded = true;
     showRoomStatus();
     if (state.role === "host" && isWorldOursToSend) snapshotNow();
   });
   link.on("role", (envelope) => becomeHost(envelope));
-  link.on("party_copy", (envelope) => { if (state.role === "guest") keepPartyCopy(envelope.body); });
+  link.on("party_copy", (envelope) => {
+    if (state.role !== "guest") return;
+    keepPartyCopy(envelope.body);
+    if (state.partyCopy && copyExchange) copyExchange.partyCopyArrived(state.partyCopy).catch((error) => console.warn("copy not compared", error));
+  });
   link.on("reopen_token", (envelope) => keepTokens({ reopenToken: envelope.reopen_token }));
-  link.on("peer_joined", () => { snapshotNow(); sendPartyCopy(); });
+  link.on("peer_joined", (envelope) => {
+    rememberSeatedPlayers([envelope.player_id, ...(envelope.list_of_player_ids || [])]);
+    if (state.role === "host" && deviceSaves && state.saveId) {
+      deviceSaves.putTokens(state.saveId, { listOfSeatedPlayerIds: state.listOfSeatedPlayerIds }).catch((error) => console.warn("seated players not kept", error));
+    }
+    snapshotNow();
+    sendPartyCopy();
+  });
+  link.on("peer_left", (envelope) => dropCopyQuestions(envelope.player_id));
   link.on("snapshot", (envelope) => {
     if (state.role !== "guest" || !rules.loadWorld(envelope.body)) return;
     readWorld();
@@ -325,7 +466,21 @@ function connectRelay() {
     const action = JSON.parse(envelope.body || "{}");
     if (action.act === "use") applyOnHost({ player_id: envelope.player_id, act: "use" });
   });
-  link.on("no_room", () => setStatus(`No room ${state.code}; ask for a new invite`));
+  link.on("no_room", () => {
+    if (state.role === "guest" && state.keptWorldToReopen && reopenKeptWorld()) return;
+    setStatus(`No room ${state.code}; ask for a new invite`);
+  });
+  copyExchange = new CopyExchange({
+    link, deviceSaves,
+    isHost: () => state.role === "host" && !state.isStopped,
+    hostEnvelope: () => (state.code ? rules.saveEnvelope(state.code) : null),
+    onAsk: askAboutGuestsCopy,
+    onOffer: playFromOfferedCopy,
+    onRefused: (outcome, { message }) => { element("save-note").textContent = message; },
+    onCopyKept: () => { showNewerCopyNote(null); element("save-note").textContent = "Your save is kept under Other branches"; renderOtherBranches(); },
+    onNewerCopy: showNewerCopyNote,
+    playerLabel: (playerId) => `Player ${playerId}`,
+  }).attach();
   link.on("full", () => setStatus("That room is full"));
   link.on("refused", (envelope) => setStatus(`The relay refused: ${envelope.body}`));
   link.connect();
@@ -339,6 +494,150 @@ function sendFeet(isForced = false) {
   link.send("position", { body: JSON.stringify({ feet_x: feet.x, feet_y: feet.y }) });
   state.lastPositionAt = now;
   state.isFeetUnsent = false;
+}
+
+// --- Copies of the world (design 5.4) ---
+
+// A phone seated as a guest: a join page's kept save of this room no longer
+// reopens it, since the room's world is the one in play now (R7-m1), and the
+// phone reports its newest copy of the world to the host.
+async function seatedAsGuest(envelope) {
+  if (state.isJoinPage) {
+    const kept = await deviceSaves.findSaveOfPlayerInRoom(envelope.code, state.playerId);
+    if (kept && kept.save_envelope && kept.save_envelope.world_identifier === envelope.world_identifier) {
+      await deviceSaves.putTokens(kept.save_id, { reopenToken: "" });
+    }
+  }
+  if (state.isStopped || !state.worldIdentifier) return;
+  await copyExchange.reportCopy(state.worldIdentifier);
+}
+
+// The host is asked about a guest's copy, one question at a time and one
+// per player: a later report replaces that player's waiting question (R8-m1).
+function askAboutGuestsCopy(question) {
+  state.listOfCopyQuestions = withQuestion(state.listOfCopyQuestions, question);
+  showCopyQuestion();
+}
+
+// The questions about *playerId* (who left), or every question (this page
+// stopped hosting), no longer stand.
+function dropCopyQuestions(playerId = null) {
+  if (playerId === null) {
+    state.listOfCopyQuestions = [];
+    if (copyExchange) copyExchange.forgetAll();
+  } else {
+    state.listOfCopyQuestions = state.listOfCopyQuestions.filter((question) => question.playerId !== playerId);
+    if (copyExchange) copyExchange.forgetPlayer(playerId);
+  }
+  showCopyQuestion();
+}
+
+function showCopyQuestion() {
+  const question = state.listOfCopyQuestions[0];
+  element("copy-prompt").hidden = !question;
+  element("copy-question").textContent = question ? question.text : "";
+}
+
+function answerCopyQuestion(isAccepted) {
+  const question = state.listOfCopyQuestions.shift();
+  if (question) {
+    if (isAccepted) question.accept(); else question.decline();
+    element("save-note").textContent = isAccepted ? "Asking for their save" : "";
+  }
+  showCopyQuestion();
+}
+
+// The host tapped "Play from theirs" and the guest's copy arrived. The rules
+// load it first: a copy they refuse leaves the world, the save writer and the
+// role exactly as they were, and the host page says why (review 8, R8-1).
+// A loaded copy: the host's own copy, as it was a moment before, is written
+// one last time and kept as an other-branch entry, and the room goes on from
+// the guest's copy in a new hosting stint and a save of its own, which takes
+// over the host's tokens (and the browser's save pointer when the host's save
+// held it). Answers "loaded" or the refused_ outcome.
+async function playFromOfferedCopy(offered, { playerId }) {
+  if (state.role !== "host" || state.isStopped) return "refused_not_hosting";
+  const ownSnapshot = saveSnapshot();
+  const answer = rules.loadSave(offered);
+  if (answer !== SAVE_LOADED) return answer === SAVE_NEWER_THAN_THIS_BUILD ? "refused_newer_version" : "refused_unreadable";
+  const ownWriter = saveWriter;
+  saveWriter = null;
+  if (ownWriter) { ownWriter.stop(); await ownWriter.writing; }
+  const ownSaveId = state.saveId;
+  if (ownSaveId) {
+    const written = await deviceSaves.writeSnapshot(ownSaveId, ownSnapshot);
+    if (written.outcome === "kept_apart") await deviceSaves.keepAsOtherBranch(written.record.save_id);
+  }
+  if (state.isStopped) return "loaded";
+  const record = await deviceSaves.startFromOfferedCopy({ ownSaveId, envelope: rules.saveEnvelope(state.code), roomCode: state.code });
+  if (ownSaveId && storedValue(GAME_CONFIG.saveKeys.saveId) === ownSaveId) storeValue(GAME_CONFIG.saveKeys.saveId, record.save_id);
+  state.saveId = record.save_id;
+  if (state.isStopped) return;
+  saveWriter = writerForSave(state.saveId);
+  seatSelfOnHost();
+  saveWriter.changed();
+  state.isWorldDrawPending = true;
+  showRoomStatus();
+  snapshotNow();
+  sendPartyCopy();
+  element("save-note").textContent = `Playing from Player ${playerId}'s save; yours is kept under Other branches`;
+  renderOtherBranches();
+}
+
+// A guest keeps a copy of this world the room's party copy does not descend
+// from: the page offers "Save to file" for it meanwhile (record), or hides
+// the line (null).
+function showNewerCopyNote(record) {
+  state.newerCopy = record;
+  element("newer-copy-note").hidden = !record;
+}
+
+function otherBranchLine(record) {
+  const envelope = record.save_envelope;
+  const keptAt = new Date(record.kept_at_unix_ms || envelope.written_at_unix_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `Room ${record.room_code} · ${envelope.change_count} changes · kept ${keptAt}`;
+}
+
+// Lists the other-branch entries, each with "Save to file" and "Play this".
+async function renderOtherBranches() {
+  if (!deviceSaves) return;
+  const listOfBranches = await deviceSaves.listOfOtherBranches();
+  const list = element("other-branch-list");
+  list.replaceChildren(...listOfBranches.map((record) => {
+    const item = document.createElement("li");
+    item.dataset.saveId = record.save_id;
+    const label = document.createElement("span");
+    label.textContent = otherBranchLine(record);
+    const exportButton = document.createElement("button");
+    exportButton.type = "button";
+    exportButton.className = "small-button";
+    exportButton.textContent = "Save to file";
+    exportButton.addEventListener("click", () => deviceSaves.exportToFile(record));
+    const playButton = document.createElement("button");
+    playButton.type = "button";
+    playButton.className = "small-button";
+    playButton.textContent = "Play this";
+    playButton.addEventListener("click", () => playOtherBranch(record.save_id));
+    item.append(label, exportButton, playButton);
+    return item;
+  }));
+  element("other-branches").hidden = listOfBranches.length === 0;
+}
+
+// "Play this" on an other-branch entry: it becomes the browser's own save and
+// the plain page opens it; the save it replaces as the browser's own is kept
+// as an other-branch entry, so neither is out of reach.
+async function playOtherBranch(saveId) {
+  await openAsTheBrowsersSave(saveId);
+  location.href = new URL(document.baseURI).pathname;
+}
+
+async function openAsTheBrowsersSave(saveId) {
+  const formerSaveId = storedValue(GAME_CONFIG.saveKeys.saveId);
+  if (saveWriter) await saveWriter.flush();
+  if (formerSaveId && formerSaveId !== saveId && await deviceSaves.getSave(formerSaveId)) await deviceSaves.keepAsOtherBranch(formerSaveId);
+  await deviceSaves.takeBackFromOtherBranches(saveId);
+  storeValue(GAME_CONFIG.saveKeys.saveId, saveId);
 }
 
 // --- Invite ---
@@ -372,22 +671,44 @@ function saveSnapshot() {
   return { room_code: state.code, save_envelope: rules.saveEnvelope(state.code) };
 }
 
+// The host's writer for save *saveId*. A write that is not the same copy as
+// the stored one or a descendant of it lands in an other-branch entry of its
+// own (DeviceSaves#writeSnapshot); the page follows the writer there, and its
+// tokens go with it.
+function writerForSave(saveId) {
+  return deviceSaves.writerFor(saveId, saveSnapshot, {
+    onKeptApart: async (record, formerSaveId) => {
+      state.saveId = record.save_id;
+      // The copy in play keeps the browser's save pointer (R8-m3).
+      if (storedValue(GAME_CONFIG.saveKeys.saveId) === formerSaveId) storeValue(GAME_CONFIG.saveKeys.saveId, record.save_id);
+      await keepTokens({});
+      renderOtherBranches();
+    },
+  });
+}
+
 async function openOrStartHostedWorld() {
   const savedId = storedValue(GAME_CONFIG.saveKeys.saveId);
   const record = savedId ? await deviceSaves.getSave(savedId) : null;
   if (record && rules.loadSave(record.save_envelope) === SAVE_LOADED) {
+    // The save opened is the copy in play, never an other-branch entry (R8-m3).
+    await deviceSaves.takeBackFromOtherBranches(record.save_id);
     state.saveId = record.save_id;
     state.code = record.room_code || "";
     const tokens = await deviceSaves.getTokens(record.save_id);
     state.reopenToken = (tokens && tokens.reopen_token) || "";
     state.seatToken = (tokens && tokens.seat_token) || "";
+    // The seat token proves the player id it was issued to (R5-1).
+    if (tokens && typeof tokens.player_id === "string" && PLAYER_ID_PATTERN.test(tokens.player_id)) state.playerId = tokens.player_id;
+    state.listOfSeatedPlayerIds = listOfPlayerIdsToReseat((tokens && tokens.list_of_seated_player_ids) || []);
   } else {
     rules.newWorld();
     state.saveId = newSaveId();
     storeValue(GAME_CONFIG.saveKeys.saveId, state.saveId);
+    await deviceSaves.putTokens(state.saveId, { playerId: state.playerId });
   }
   state.worldIdentifier = rules.saveEnvelope(state.code).world_identifier;
-  saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
+  saveWriter = writerForSave(state.saveId);
   seatSelfOnHost();
   saveWriter.changed();
 }
@@ -404,8 +725,13 @@ function wireSaveButtons() {
     if (!file) return;
     const answer = await deviceSaves.importFromFile(file);
     if (!answer.record) { element("save-note").textContent = "That file is not a save this game can read"; return; }
-    storeValue(GAME_CONFIG.saveKeys.saveId, answer.record.save_id);
+    await openAsTheBrowsersSave(answer.record.save_id);
     location.href = new URL(document.baseURI).pathname;
+  });
+  element("copy-accept").addEventListener("click", () => answerCopyQuestion(true));
+  element("copy-decline").addEventListener("click", () => answerCopyQuestion(false));
+  element("newer-copy-save").addEventListener("click", async () => {
+    if (state.newerCopy) await deviceSaves.exportToFile(state.newerCopy);
   });
 }
 
@@ -422,6 +748,44 @@ async function checkSaveRoundTrip() {
   const file = new File([JSON.stringify(record.save_envelope)], "round_trip.json", { type: "application/json" });
   const imported = await deviceSaves.importFromFile(file);
   return { ok: imported.outcome === "already_have", detail: `import answered ${imported.outcome}, room ${record.room_code}` };
+}
+
+// A check for the playtest (review 8, R8-1): accepted offers the host's rules
+// refuse (a newer game format, another game, a world they cannot read) leave
+// the world, the role and the save writer as they were, the page says why,
+// and the host's next change is still written to its device save.
+async function checkRefusedOffers() {
+  const own = rules.saveEnvelope(state.code);
+  const ahead = {
+    ...own, change_count: own.change_count + 1,
+    list_of_hosting_stints: [...own.list_of_hosting_stints, { stint_identifier: "refused-offer-check", first_change_count: own.change_count }],
+  };
+  const unreadableWorld = JSON.stringify("not a world");
+  const listOfCases = [
+    ["newer game format", { ...ahead, game_format_version: own.game_format_version + 1 }, "That save is from a newer version; refresh to update"],
+    ["other game", { ...ahead, game_identifier: `${own.game_identifier}-other` }, "That save is for a different game"],
+    ["unreadable world", { ...ahead, world_json: unreadableWorld, world_sha256: await sha256Hex(unreadableWorld) }, "That save could not be read"],
+  ];
+  const listOfLines = [];
+  let isOk = true;
+  for (const [label, offered, message] of listOfCases) {
+    const writerBefore = saveWriter;
+    const worldBefore = rules.worldJson();
+    copyExchange.answerByPlayerId.set("p-refused-check", { state: "accepted", report: copyReportFor(offered) });
+    const outcome = await copyExchange.offerArrived({ player_id: "p-refused-check", body: JSON.stringify(offered) });
+    const note = element("save-note").textContent;
+    const isKept = outcome.startsWith("refused_") && Boolean(saveWriter) && saveWriter === writerBefore && rules.worldJson() === worldBefore &&
+      state.role === "host" && note === message;
+    isOk = isOk && isKept;
+    listOfLines.push(`${label}: ${outcome}, "${note}", writer ${saveWriter === writerBefore ? "kept" : "replaced"}`);
+  }
+  if (!saveWriter) return { ok: false, detail: `${listOfLines.join("; ")}; no save writer` };
+  const isUsed = applyOnHost({ player_id: state.playerId, act: "use" }).accepted;
+  await saveWriter.flush();
+  const saved = (await deviceSaves.getSave(state.saveId)).save_envelope;
+  const isWritten = isUsed && saved.change_count > own.change_count && JSON.parse(saved.world_json).use_count === JSON.parse(rules.worldJson()).use_count;
+  listOfLines.push(`next change written: change count ${own.change_count} -> ${saved.change_count}, use count ${JSON.parse(saved.world_json).use_count}`);
+  return { ok: isOk && isWritten, detail: listOfLines.join("; "), savedUseCount: JSON.parse(saved.world_json).use_count };
 }
 
 // A check for the playtest after a handoff: this promoted phone saves the
@@ -534,11 +898,12 @@ function frame(now) {
   probe.frameStarted();
   const elapsedMs = lastFrameAt === null ? 0 : Math.min(100, now - lastFrameAt);
   lastFrameAt = now;
-  const values = input.poll().values;
+  // A tab whose seat moved to another tab only draws (R5-m2).
+  const values = state.isStopped ? {} : input.poll().values;
   takeTaps(values, now);
   walk(values, elapsedMs);
   if (values.use && values.use.wasPressed) useSwitch();
-  if (state.role !== "guest") rules.advance(elapsedMs);
+  if (state.role !== "guest" && !state.isStopped) rules.advance(elapsedMs);
   if (state.isWorldChanged) {
     readWorld();
     showRoomStatus();
@@ -567,6 +932,7 @@ async function start() {
   const joinCode = joinCodeFromLocation();
   if (joinCode) {
     state.role = "guest";
+    state.isJoinPage = true;
     state.code = joinCode;
     // Every tab of this browser sits in the same seat; a browser that hosts
     // this code joins under a guest id of its own.
@@ -578,10 +944,20 @@ async function start() {
     });
     state.playerId = seat.playerId;
     state.seatToken = seat.seatToken;
+    state.keptWorldToReopen = await findKeptWorldToReopen(joinCode, state.playerId);
+    const keptCode = state.keptWorldToReopen && state.keptWorldToReopen.record.room_code;
+    if (keptCode && keptCode !== joinCode) {
+      // The room was reopened under a new code since this link was sent: go there (R7-m2).
+      state.code = keptCode;
+      if (state.keptWorldToReopen.tokens.seat_token) state.seatToken = state.keptWorldToReopen.tokens.seat_token;
+      keepGuestSeat(GAME_CONFIG.game, keptCode, { playerId: state.playerId, seatToken: state.seatToken });
+      try { history.replaceState(null, "", `?join=${keptCode}`); } catch { /* the address stays as it was */ }
+    }
   } else {
     state.role = "host";
     await openOrStartHostedWorld();
   }
+  renderOtherBranches();
   state.isReady = true;
   showRoomStatus();
   connectRelay();
@@ -595,9 +971,9 @@ window.sampleGame = {
   get code() { return state.code; },
   get playerId() { return state.playerId; },
   get feet() { return state.feet && { ...state.feet }; },
-  get useCount() { return state.world.use_count; },
-  get isLampLit() { return state.world.lamp_lit; },
-  get walkerCount() { return state.world.list_of_walkers.length; },
+  get useCount() { return worldNow().use_count; },
+  get isLampLit() { return worldNow().lamp_lit; },
+  get walkerCount() { return worldNow().list_of_walkers.length; },
   get isLinkOpen() { return Boolean(link && link.isOpen()); },
   get welcomeCount() { return state.welcomeCount; },
   get isSeatProven() { return state.isSeatProven; },
@@ -607,12 +983,23 @@ window.sampleGame = {
   get worldIdentifier() { return state.worldIdentifier; },
   get hasPartyCopy() { return Boolean(state.partyCopy); },
   get adoption() { return state.adoption; },
+  get isStopped() { return state.isStopped; },
+  get isSaveWriting() { return Boolean(saveWriter); },
+  get listOfSeatedPlayerIds() { return [...state.listOfSeatedPlayerIds]; },
+  get copyQuestion() { return state.listOfCopyQuestions.length ? state.listOfCopyQuestions[0].text : null; },
+  get hasNewerCopyNote() { return !element("newer-copy-note").hidden; },
+  // The use count of each other-branch entry, newest kept first.
+  async otherBranchUseCounts() {
+    return (await deviceSaves.listOfOtherBranches()).map((record) => JSON.parse(record.save_envelope.world_json).use_count);
+  },
+  async otherBranchesShown() { return Array.from(document.querySelectorAll("#other-branch-list li"), (item) => item.textContent); },
   get inviteUrl() { return state.invite ? state.invite.url : null; },
   inviteQrModules() { return state.invite ? makeQr(state.invite.url).length : 0; },
   worldToPage(x, y) { return view.worldToPage(x, y); },
   flushSave() { return saveWriter ? saveWriter.flush().then(() => true) : Promise.resolve(false); },
   checkSaveRoundTrip,
   checkPromotedSave,
+  checkRefusedOffers,
 };
 
 start().catch((error) => {

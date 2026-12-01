@@ -18,9 +18,6 @@ module AmberGameKit::Relay
     # room code; a v1 token (world and player only) never verifies.
     PURPOSE = "amber_game_kit seat token v2"
 
-    # The expiry as the relay writes it: Unix seconds, no sign or leading zero.
-    EXPIRY_PATTERN = /\A[1-9][0-9]{0,18}\z/
-
     getter secret : String
 
     def initialize(secret_key_base : String)
@@ -46,9 +43,7 @@ module AmberGameKit::Relay
       return false unless enabled? && !world_identifier.empty?
       expiry_text, separator, signature_text = token.partition('.')
       return false if separator.empty?
-      # Plain digits only, so each token has exactly one spelling.
-      return false unless EXPIRY_PATTERN.matches?(expiry_text)
-      expiry = expiry_text.to_i64?
+      expiry = TokenExpiry.parse?(expiry_text)
       return false unless expiry && now.to_unix < expiry
       Crypto::Subtle.constant_time_compare(signature(code, world_identifier, player_id, expiry), signature_text)
     end

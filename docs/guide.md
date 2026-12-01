@@ -21,7 +21,7 @@ if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo 
 
 ## 2. Install the pinned toolchain
 
-The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain.lock.json): crystal-alpha from `crimson-knight/agent-crystal` at tap commit `258b7e6` (1.22.3-incremental-8, revision 2), minecart from `amberframework/amber_cli` at `6beaf1c`, and the Homebrew libraries both run with. Install them in the order the kit's CI uses, reading each pin from the lock of the commit you checked out:
+The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain.lock.json): crystal-alpha from `crimson-knight/agent-crystal` at tap commit `258b7e6` (1.22.3-incremental-8, revision 2), minecart from `amberframework/amber_cli` at `49064b6` (2025.11.25.10, revision 5), and the Homebrew libraries both run with. Install them in the order the kit's CI uses, reading each pin from the lock of the commit you checked out:
 
 ```sh
 (
@@ -51,10 +51,13 @@ You now have a whole game: Crystal rules in `src/`, the page in `web/`, an Amber
 The sample game points at the kit by folder. Point both manifests at `kit_commit` instead, then let minecart write the lockfiles:
 
 ```sh
-KIT_COMMIT="$kit_commit" /usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: " + ENV.fetch("KIT_COMMIT"))' shard.yml relay/shard.yml
-rm shard.lock relay/shard.lock
-minecart install
-(cd relay && minecart install)
+(
+  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.0 commit; the manifests are left as they are"; exit 1; }
+  KIT_COMMIT="$kit_commit" /usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: " + ENV.fetch("KIT_COMMIT"))' shard.yml relay/shard.yml
+  rm shard.lock relay/shard.lock
+  minecart install
+  cd relay && minecart install
+)
 ```
 
 Both `shard.lock` files now pin the same kit commit with its checksum. Commit them, and use `minecart install --frozen` from here on.

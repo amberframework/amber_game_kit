@@ -163,6 +163,21 @@ describe "playtest" do
     assert_match(/lacks kit_probe_version/, error.message)
   end
 
+  # The reload check that missed in CI said only "not true within 15 s"; a
+  # missed check now records what the page showed.
+  it "records the detail of a missed eventually check, once, and none on a pass" do
+    playtest = AmberGameKit::Tooling::Playtest.new(url: "http://127.0.0.1:1/game/", phone_factory: ->(_label, _options) { nil })
+    calls = 0
+    assert_equal false, playtest.eventually("never true", timeout: 0.05, interval: 0.01, detail: -> { calls += 1; "use count 148" }) { false }
+    assert_equal true, playtest.eventually("true at once", timeout: 0.05, detail: -> { calls += 1; "unused" }) { true }
+    missed, passed = playtest.list_of_checks
+    assert_equal "not true within 0.05 s; use count 148", missed.detail
+    assert_nil passed.detail
+    assert_equal 1, calls
+    playtest.eventually("detail raises", timeout: 0.01, detail: -> { raise "page gone" }) { false }
+    assert_equal "not true within 0.01 s; RuntimeError: page gone", playtest.list_of_checks.last.detail
+  end
+
   it "loads a steps file and finds its class" do
     path = write_file(File.join(@dir, "steps.rb"), "class LoadedSpecSteps < AmberGameKit::Tooling::PlaytestSteps\n  def play(_phone, _seconds); end\nend\n")
     assert_equal "LoadedSpecSteps", AmberGameKit::Tooling.load_steps_class(path).name

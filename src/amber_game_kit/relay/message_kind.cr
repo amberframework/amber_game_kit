@@ -67,7 +67,10 @@ module AmberGameKit::Relay
   #   sends at handoff.
   # - `direct_link_signal` (addressed, host and one screen): WebRTC offers,
   #   answers and ICE candidates (`DirectLinkSignal`).
-  # - `copy_report` (guest to host): world id, change count and stints.
+  # - `copy_report` (guest to host): world id, change count and stints, with
+  #   the room a party copy has beside its world for them.
+  # - `copy_request` (addressed, host to one guest): the host's answer to a
+  #   report, "send" (the host tapped "Play from theirs") or "keep".
   # - `copy_offer` (guest to host after the host's tap): the guest's save, at
   #   most one per phone per room open.
   struct MessageKindSet
@@ -79,7 +82,8 @@ module AmberGameKit::Relay
     # An offer or answer holds a whole SDP; a few kilobytes in practice.
     MAX_SIGNAL_BYTES       = 16_384
     MAX_POSITION_BYTES     =    200
-    LIST_OF_KIT_KIND_NAMES = %w[snapshot action position invite party_copy direct_link_signal copy_report copy_offer]
+    MAX_COPY_REQUEST_BYTES =    256
+    LIST_OF_KIT_KIND_NAMES = %w[snapshot action position invite party_copy direct_link_signal copy_report copy_request copy_offer]
 
     class KindNameTaken < Error
     end
@@ -125,7 +129,8 @@ module AmberGameKit::Relay
         MessageKind.new("invite", 1024, SenderRole::Host, Delivery::ToEveryoneElse, 1.0, 3),
         MessageKind.new("party_copy", party_copy_bytes, SenderRole::Host, Delivery::ToEveryoneElse, 1.0 / 30, 2, AllowanceScope::PerRoom),
         MessageKind.new("direct_link_signal", MAX_SIGNAL_BYTES, SenderRole::Any, Delivery::ToAddressee, 20.0, 60),
-        MessageKind.new("copy_report", 512, SenderRole::Guest, Delivery::ToHost, 1.0, 3),
+        MessageKind.new("copy_report", SAVE_ENVELOPE_ALLOWANCE_BYTES, SenderRole::Guest, Delivery::ToHost, 1.0, 3),
+        MessageKind.new("copy_request", MAX_COPY_REQUEST_BYTES, SenderRole::Host, Delivery::ToAddressee, 1.0, 3),
         MessageKind.new("copy_offer", party_copy_bytes, SenderRole::Guest, Delivery::ToHost, 0.0, 1),
       ]
     end

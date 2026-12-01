@@ -3,12 +3,23 @@
 //   saves          { save_id, room_code, list_of_former_room_codes, save_envelope }
 //   party_copies   the same shape, for other hosts' saves this phone holds
 //   tokens         { save_id, reopen_token?, seat_token? }, never inside an envelope
+// A save record may also carry `is_other_branch: true` and `kept_at_unix_ms`:
+// a copy kept beside the one in play because neither descends from the other
+// (or the player chose the other), listed for the player to open or export.
 // `save_envelope` is the rules' SaveEnvelope (design 4.2) as an object. The
 // record's room_code is authoritative; the envelope's is the code at write time.
 //
 // Copies are compared through the rules export `_compare_copies`
 // (Rules#compareCopies), so phones and the Crystal specs share one rule. A page
 // passes its Rules; only the page specs pass a stand-in comparison.
+//
+// Copies never replace each other without a tap (design 5.4; review 7, R7-1):
+// every write into a stored save (the host's writer, an adopted world, an
+// imported file) goes through the comparison, and a record is overwritten
+// only by the same copy or a descendant of it. Anything else is stored as its
+// own "other branch" entry, so nothing is dropped.
+
+import { PLAYER_ID_PATTERN } from "./player_id.js";
 
 export const DATABASE_NAME = "amber_game_kit";
 export const DATABASE_VERSION = 1;
@@ -16,6 +27,36 @@ export const SAVES = "saves";
 export const PARTY_COPIES = "party_copies";
 export const TOKENS = "tokens";
 export const WRITE_AT_MOST_EVERY_MS = 1000;
+// The relay keeps at most this many players of a reopened save (registry.cr's
+// MAX_REMEMBERED_PLAYER_IDS); a page names the same number.
+export const MAX_RESEATED_PLAYER_IDS = 64;
+// The relations under which a copy may be written over a stored one.
+export const LIST_OF_OVERWRITING_RELATIONS = Object.freeze(["same", "descendant"]);
+
+export function isOverwritingRelation(relation) {
+  return LIST_OF_OVERWRITING_RELATIONS.includes(relation);
+}
+
+// The player ids a host's reopen names, so the relay keeps their seats after a
+// restart (R4-m1): every well-formed id in the lists, once each, at most
+// MAX_RESEATED_PLAYER_IDS. An id seen again moves to the end, and the newest
+// ids are the ones kept, so in a long-lived save the guests seen most
+// recently, the ones most likely to come back, are always named (review 6,
+// R6-m2). A host passes every id it saw seated (welcome and peer_joined) and
+// then the walkers of its world last, so a guest seated just before the
+// restart, before its walker reached the save, is named too, and the current
+// walkers are never the ones cut.
+export function listOfPlayerIdsToReseat(...listOfLists) {
+  const seen = new Set();
+  for (const list of listOfLists) {
+    for (const playerId of list || []) {
+      if (typeof playerId !== "string" || !PLAYER_ID_PATTERN.test(playerId)) continue;
+      seen.delete(playerId);
+      seen.add(playerId);
+    }
+  }
+  return [...seen].slice(-MAX_RESEATED_PLAYER_IDS);
+}
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
@@ -128,12 +169,144 @@ export class DeviceSaves {
   getPartyCopy(saveId) { return this.get(PARTY_COPIES, saveId); }
   listOfPartyCopies() { return this.all(PARTY_COPIES); }
 
-  // Merges into this save's tokens record.
-  async putTokens(saveId, { reopenToken, seatToken } = {}) {
+  // Merges into this save's tokens record. The record names the player id its
+  // seat token was issued to, so a page that opens this save sits down under
+  // that id (review 5, R5-1), and every player id the room seated while this
+  // phone kept the save, which a reopen after a relay restart names (R4-m1).
+  async putTokens(saveId, { reopenToken, seatToken, playerId, listOfSeatedPlayerIds } = {}) {
     const record = (await this.get(TOKENS, saveId)) || { save_id: saveId };
     if (reopenToken !== undefined) record.reopen_token = reopenToken;
     if (seatToken !== undefined) record.seat_token = seatToken;
+    if (playerId !== undefined) record.player_id = playerId;
+    if (listOfSeatedPlayerIds !== undefined) {
+      record.list_of_seated_player_ids = listOfPlayerIdsToReseat(record.list_of_seated_player_ids || [], listOfSeatedPlayerIds);
+    }
     return this.put(TOKENS, record);
+  }
+
+  // The save this phone keeps of room `code` whose tokens name `playerId`.
+  // For a join page that is the world it adopted there when it was promoted
+  // (its next promotion continues it, and its reopen token reopens the room
+  // once the room has left the relay's memory). For a plain page seated as a
+  // guest in its own room and promoted there, it is the browser's own hosted
+  // save of the room, which it continues: the room's world descends from it
+  // (review 6, R6-n2).
+  // A save that moved to a new code (an expired reopen token opened a fresh
+  // room) is found under its former codes too, so the invite link it came
+  // from still leads to it (review 7, R7-m2). Other-branch entries are never
+  // the save a page continues or reopens a room with.
+  async findSaveOfPlayerInRoom(code, playerId) {
+    for (const record of await this.listOfSaves()) {
+      if (record.is_other_branch || !isSaveOfRoom(record, code)) continue;
+      const tokens = await this.getTokens(record.save_id);
+      if (tokens && tokens.player_id === playerId) return record;
+    }
+    return null;
+  }
+
+  // The saves kept as other branches, the most recently kept first.
+  async listOfOtherBranches() {
+    const list = (await this.listOfSaves()).filter((record) => record.is_other_branch);
+    return list.sort((first, second) => (second.kept_at_unix_ms || 0) - (first.kept_at_unix_ms || 0));
+  }
+
+  // Marks a save as an other-branch entry: it stays, listed for the player,
+  // and its reopen token is cleared, since the copy in play holds the room.
+  async keepAsOtherBranch(saveId, now = Date.now()) {
+    const record = await this.getSave(saveId);
+    if (!record) return null;
+    if (!record.is_other_branch) {
+      record.is_other_branch = true;
+      record.kept_at_unix_ms = now;
+      await this.putSave(record);
+    }
+    if (await this.getTokens(saveId)) await this.putTokens(saveId, { reopenToken: "" });
+    return record;
+  }
+
+  // An other-branch entry the player chose to play is an ordinary save again.
+  async takeBackFromOtherBranches(saveId) {
+    const record = await this.getSave(saveId);
+    if (!record || !record.is_other_branch) return record;
+    delete record.is_other_branch;
+    delete record.kept_at_unix_ms;
+    return this.putSave(record);
+  }
+
+  // This phone's newest save of world *worldIdentifier* (most changes, then
+  // the latest written), other branches left out: the copy a joining phone
+  // reports (design 5.4). Null when it keeps none.
+  async findNewestSaveOfWorld(worldIdentifier) {
+    let newest = null;
+    for (const record of await this.listOfSaves()) {
+      const envelope = record.save_envelope;
+      if (record.is_other_branch || !envelope || envelope.world_identifier !== worldIdentifier) continue;
+      const best = newest && newest.save_envelope;
+      if (!best || envelope.change_count > best.change_count ||
+        (envelope.change_count === best.change_count && envelope.written_at_unix_ms > best.written_at_unix_ms)) {
+        newest = record;
+      }
+    }
+    return newest;
+  }
+
+  // The save a phone promoted in room *code* as *playerId* writes the adopted
+  // world *envelope* into. The save it kept from an earlier promotion there
+  // is continued only when *envelope* is the same copy or a descendant of it;
+  // otherwise that save stays as it was, as an other-branch entry, and the
+  // adopted world starts a save of its own (review 7, R7-1). Answers
+  // { saveId, outcome } with outcome "continued", "kept_apart" or "new".
+  async chooseSaveForAdoptedWorld({ code, playerId, envelope }) {
+    const kept = await this.findSaveOfPlayerInRoom(code, playerId);
+    if (!kept || !kept.save_envelope || kept.save_envelope.world_identifier !== envelope.world_identifier) {
+      return { saveId: newSaveId(), outcome: "new" };
+    }
+    if (isOverwritingRelation(await this.compare(envelope, kept.save_envelope))) return { saveId: kept.save_id, outcome: "continued" };
+    await this.keepAsOtherBranch(kept.save_id);
+    return { saveId: newSaveId(), outcome: "kept_apart" };
+  }
+
+  // The host tapped "Play from theirs" (design 5.4): the offered copy
+  // *envelope* goes into a new save that takes over the tokens of the host's
+  // own save *ownSaveId*, and the host's own copy is kept, unchanged, as an
+  // other-branch entry. Answers the new save record.
+  async startFromOfferedCopy({ ownSaveId, envelope, roomCode }) {
+    const own = ownSaveId ? await this.getSave(ownSaveId) : null;
+    const record = this.newRecord(envelope, { roomCode, listOfFormerRoomCodes: (own && own.list_of_former_room_codes) || [] });
+    await this.putSave(record);
+    const tokens = ownSaveId ? await this.getTokens(ownSaveId) : null;
+    if (tokens) {
+      await this.putTokens(record.save_id, {
+        reopenToken: tokens.reopen_token, seatToken: tokens.seat_token, playerId: tokens.player_id,
+        listOfSeatedPlayerIds: tokens.list_of_seated_player_ids || [],
+      });
+    }
+    if (own) await this.keepAsOtherBranch(ownSaveId);
+    return record;
+  }
+
+  // Writes the record *snapshot* makes of save *saveId* (mergedSaveRecord)
+  // only over the same copy or an ancestor of it. Any other copy (older, a
+  // branch, another world) is stored under a new save id as an other-branch
+  // entry, and the stored record stays as it was. Answers { outcome, record }
+  // with outcome "written" or "kept_apart".
+  // The copy a writer writes is the one in play, so it is never an
+  // other-branch entry: a write clears the flag, and a copy kept apart goes
+  // to a new ordinary save while the stored record it would have replaced is
+  // the one kept as an other-branch entry (review 8, R8-m3).
+  async writeSnapshot(saveId, snapshot) {
+    const stored = await this.getSave(saveId);
+    const record = mergedSaveRecord(saveId, stored, snapshot);
+    delete record.is_other_branch;
+    delete record.kept_at_unix_ms;
+    if (!stored || !stored.save_envelope || isOverwritingRelation(await this.compare(record.save_envelope, stored.save_envelope))) {
+      await this.putSave(record);
+      return { outcome: "written", record };
+    }
+    const apart = { ...record, save_id: newSaveId() };
+    await this.putSave(apart);
+    await this.keepAsOtherBranch(saveId);
+    return { outcome: "kept_apart", record: apart };
   }
 
   getTokens(saveId) { return this.get(TOKENS, saveId); }
@@ -148,7 +321,7 @@ export class DeviceSaves {
   // A save whose room code, now or before, is `code` (so a phone never imports an old save twice).
   async findSaveByRoomCode(code) {
     const list = await this.listOfSaves();
-    return list.find((record) => record.room_code === code || (record.list_of_former_room_codes || []).includes(code)) || null;
+    return list.find((record) => isSaveOfRoom(record, code)) || null;
   }
 
   newRecord(envelope, { roomCode = envelope.room_code, listOfFormerRoomCodes = [] } = {}) {
@@ -171,7 +344,7 @@ export class DeviceSaves {
   // "already_have" (same or older than a stored copy).
   async storeEnvelope(envelope, options = {}) {
     for (const record of await this.listOfSaves()) {
-      if (record.save_envelope.world_identifier !== envelope.world_identifier) continue;
+      if (record.is_other_branch || record.save_envelope.world_identifier !== envelope.world_identifier) continue;
       const relation = await this.compare(envelope, record.save_envelope);
       if (relation === "same" || relation === "ancestor") return { outcome: "already_have", record };
       if (relation === "descendant") {
@@ -231,6 +404,11 @@ export class DeviceSaves {
   }
 }
 
+// True when *record* has, or had, room code *code*.
+export function isSaveOfRoom(record, code) {
+  return record.room_code === code || (record.list_of_former_room_codes || []).includes(code);
+}
+
 export function downloadFile(file) {
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
@@ -249,6 +427,12 @@ export function downloadFile(file) {
 // newest world goes to disk. Each write keeps every former room code the
 // stored record already lists (moveToRoomCode adds them), so a phone always
 // recognizes its own old codes.
+// Every write goes through DeviceSaves#writeSnapshot, so it lands on the
+// stored record only when it is the same copy or a descendant of it. Any
+// other copy goes to a new save of its own and the stored record becomes an
+// other-branch entry; the writer writes to the new save from then on and calls
+// onKeptApart(record, formerSaveId) so the page follows.
+//
 // The record a write stores: the snapshot's fields over the stored record's,
 // with list_of_former_room_codes the union of both (plus the stored room code
 // when the snapshot names another), never the current code.
@@ -261,8 +445,9 @@ export function mergedSaveRecord(saveId, stored, snapshot) {
 }
 
 export class CoalescedSaveWriter {
-  constructor({ deviceSaves, saveId, snapshot, intervalMs = WRITE_AT_MOST_EVERY_MS, doc = document, win = window }) {
+  constructor({ deviceSaves, saveId, snapshot, intervalMs = WRITE_AT_MOST_EVERY_MS, doc = document, win = window, onKeptApart = null }) {
     this.deviceSaves = deviceSaves;
+    this.onKeptApart = onKeptApart;
     this.saveId = saveId;
     this.snapshot = snapshot;
     this.intervalMs = intervalMs;
@@ -297,8 +482,13 @@ export class CoalescedSaveWriter {
     this.writeCount += 1;
     const snapshot = this.snapshot();
     this.writing = this.writing.then(async () => {
-      const stored = await this.deviceSaves.getSave(this.saveId);
-      return this.deviceSaves.putSave(mergedSaveRecord(this.saveId, stored, snapshot));
+      const formerSaveId = this.saveId;
+      const answer = await this.deviceSaves.writeSnapshot(formerSaveId, snapshot);
+      if (answer.outcome === "kept_apart") {
+        this.saveId = answer.record.save_id;
+        if (this.onKeptApart) await this.onKeptApart(answer.record, formerSaveId);
+      }
+      return answer.record;
     });
     return this.writing;
   }

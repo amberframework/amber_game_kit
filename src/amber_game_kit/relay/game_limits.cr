@@ -32,6 +32,12 @@ module AmberGameKit::Relay
     # written to disk: past this the room is gone, and the host phone reopens
     # it from its own save with its reopen token.
     getter room_grace_period_minutes : Int32 = 15
+    # How long the host role waits for a host whose socket dropped while
+    # another phone is seated (a page reload or a Wi-Fi blip). The host phone
+    # that comes back inside it with its seat token keeps the role and nobody
+    # hears of the gap; past it the next seated phone takes the role. 0 hands
+    # the role over the moment the socket drops.
+    getter host_handoff_grace_seconds : Int32 = 8
     # How long a host's reopen token stays good, and how often the relay hands
     # the current host a fresh one while the room is open.
     getter reopen_token_lifetime_hours : Int32 = 12
@@ -58,11 +64,16 @@ module AmberGameKit::Relay
                    @reopen_token_lifetime_hours = 12, @reopen_token_reissue_minutes = 60,
                    @seat_token_lifetime_hours = 24 * 7, @max_connections_per_network = 32,
                    @max_new_rooms_per_network_per_hour = 30, @max_wrong_join_codes_per_network_per_hour = 20,
-                   @message_kind_overrides = {} of String => MessageKindOverride, @max_wrong_join_codes_per_hour = 200)
+                   @message_kind_overrides = {} of String => MessageKindOverride, @max_wrong_join_codes_per_hour = 200,
+                   @host_handoff_grace_seconds = 8)
     end
 
     def room_grace_period : Time::Span
       room_grace_period_minutes.minutes
+    end
+
+    def host_handoff_grace : Time::Span
+      host_handoff_grace_seconds.seconds
     end
 
     def reopen_token_lifetime : Time::Span
