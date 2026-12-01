@@ -13,8 +13,10 @@ class MemorySysrootDownloader
     @list_of_urls = []
   end
 
+  # A URL with no bytes answers like a 404: SysrootDownloader raises Refusal.
   def download(url, path)
     @list_of_urls << url
+    raise AmberGameKit::Tooling::Refusal, "download failed: #{url}" unless @bytes_by_url.key?(url)
     File.binwrite(path, @bytes_by_url.fetch(url))
   end
 end
@@ -47,17 +49,23 @@ end
 describe "the Linux relay sysroot" do
   include ToolingSpecHelper
 
+  SYSROOT_SPEC_RELEASE = "https://github.test/amberframework/amber_game_kit/releases/download/toolchain-linux-sysroot-1".freeze
   SYSROOT_SPEC_MIRROR = "https://mirror.test/alpine/v3.22/main/x86_64".freeze
   SYSROOT_SPEC_GCC_DIR = "usr/lib/gcc/x86_64-alpine-linux-musl/14.2.0".freeze
 
   before do
     @dir = Dir.mktmpdir
     @game = File.join(@dir, "game")
-    @musl = fake_apk("musl", "usr/lib/crt1.o" => "crt1", "usr/lib/libc.a" => "libc")
-    @gcc = fake_apk("gcc", "#{SYSROOT_SPEC_GCC_DIR}/crtbeginT.o" => "crtbegin", "#{SYSROOT_SPEC_GCC_DIR}/libgcc.a" => "libgcc")
+    musl_files = { "usr/lib/crt1.o" => "crt1", "usr/lib/libc.a" => "libc" }
+    gcc_files = { "#{SYSROOT_SPEC_GCC_DIR}/crtbeginT.o" => "crtbegin", "#{SYSROOT_SPEC_GCC_DIR}/libgcc.a" => "libgcc" }
+    @musl = fake_apk("musl", musl_files)
+    @gcc = fake_apk("gcc", gcc_files)
+    expected_tree = File.join(@dir, "expected-sysroot")
+    musl_files.merge(gcc_files).each { |path, content| write_file(File.join(expected_tree, path), content) }
     @lock = {
       "linux_sysroot" => {
-        "mirror" => SYSROOT_SPEC_MIRROR,
+        "list_of_sources" => [SYSROOT_SPEC_RELEASE, SYSROOT_SPEC_MIRROR],
+        "tree_sha256" => AmberGameKit::Tooling.tree_sha256(expected_tree),
         "list_of_packages" => [
           { "file" => "musl-dev-1.2.5-r13.apk", "sha256" => Digest::SHA256.hexdigest(@musl) },
           { "file" => "gcc-14.2.0-r6.apk", "sha256" => Digest::SHA256.hexdigest(@gcc) },
@@ -67,7 +75,8 @@ describe "the Linux relay sysroot" do
       },
       "list_of_homebrew_dependencies" => [{ "formula" => "lld@21", "pkg_version" => "21.1.8_1" }],
     }
-    @downloader = MemorySysrootDownloader.new("#{SYSROOT_SPEC_MIRROR}/musl-dev-1.2.5-r13.apk" => @musl, "#{SYSROOT_SPEC_MIRROR}/gcc-14.2.0-r6.apk" => @gcc)
+    @downloader = MemorySysrootDownloader.new("#{SYSROOT_SPEC_RELEASE}/musl-dev-1.2.5-r13.apk" => @musl, "#{SYSROOT_SPEC_RELEASE}/gcc-14.2.0-r6.apk" => @gcc,
+                                              "#{SYSROOT_SPEC_MIRROR}/musl-dev-1.2.5-r13.apk" => @musl, "#{SYSROOT_SPEC_MIRROR}/gcc-14.2.0-r6.apk" => @gcc)
     @lld_keg = File.join(@dir, "Cellar", "lld@21", "21.1.8_1")
     write_script(File.join(@lld_keg, "bin"), "ld.lld", "unused")
     @runner = FakeLinkerRunner.new("Homebrew LLD 21.1.8 (pinned)", "lld@21" => @lld_keg)
@@ -105,19 +114,61 @@ describe "the Linux relay sysroot" do
     AmberGameKit::Tooling::LinkLinuxRelay.new(game_root: @game, lock: @lock, runner: @runner).perform
   end
 
-  it "fetches each locked .apk by its exact name, checks its sha256 and unpacks it" do
+  it "fetches each locked .apk by its exact name from the kit's release, checks its sha256 and unpacks it" do
     fetch
-    assert_equal ["#{SYSROOT_SPEC_MIRROR}/musl-dev-1.2.5-r13.apk", "#{SYSROOT_SPEC_MIRROR}/gcc-14.2.0-r6.apk"], @downloader.list_of_urls
+    assert_equal ["#{SYSROOT_SPEC_RELEASE}/musl-dev-1.2.5-r13.apk", "#{SYSROOT_SPEC_RELEASE}/gcc-14.2.0-r6.apk"], @downloader.list_of_urls
     assert_equal "libgcc", File.read(File.join(@game, "build", "sysroot", SYSROOT_SPEC_GCC_DIR, "libgcc.a"))
     assert AmberGameKit::Tooling.sysroot_matches_lock?(File.join(@game, "build", "sysroot"), @lock)
     fetch
     assert_equal 2, @downloader.list_of_urls.size, "a sysroot that matches the lock is kept"
   end
 
-  it "deletes a download whose sha256 differs from the lock and builds no sysroot" do
+  it "falls back to Alpine's mirror when the release does not serve a package, checked by the same sha256" do
+    @downloader.bytes_by_url.delete("#{SYSROOT_SPEC_RELEASE}/gcc-14.2.0-r6.apk")
+    fetch
+    assert_equal ["#{SYSROOT_SPEC_RELEASE}/gcc-14.2.0-r6.apk", "#{SYSROOT_SPEC_MIRROR}/gcc-14.2.0-r6.apk"], @downloader.list_of_urls.last(2)
+    assert AmberGameKit::Tooling.sysroot_matches_lock?(File.join(@game, "build", "sysroot"), @lock)
+  end
+
+  it "falls back past a source that serves other bytes, deleting them" do
+    @downloader.bytes_by_url["#{SYSROOT_SPEC_RELEASE}/musl-dev-1.2.5-r13.apk"] = "tampered"
+    fetch
+    assert_includes @downloader.list_of_urls, "#{SYSROOT_SPEC_MIRROR}/musl-dev-1.2.5-r13.apk"
+    assert_equal @lock["linux_sysroot"]["list_of_packages"][0]["sha256"], Digest::SHA256.file(File.join(@game, "build", "apk", "musl-dev-1.2.5-r13.apk")).hexdigest
+  end
+
+  it "refuses a source that is not https" do
+    @lock["linux_sysroot"]["list_of_sources"] << "http://mirror.test/alpine"
+    assert_match(%r{source "http://mirror.test/alpine" is not an https URL}, assert_raises(AmberGameKit::Tooling::Refusal) { fetch }.message)
+    assert_empty @downloader.list_of_urls
+  end
+
+  it "refuses an unpacked sysroot whose tree differs from the lock and keeps none" do
+    @lock["linux_sysroot"]["tree_sha256"] = "0" * 64
+    assert_match(/the unpacked sysroot hashes to tree sha256 \h{64}, toolchain.lock.json linux_sysroot.tree_sha256 is "0{64}"/,
+                 assert_raises(AmberGameKit::Tooling::Refusal) { fetch }.message)
+    refute File.exist?(File.join(@game, "build", "sysroot"))
+    refute File.exist?(File.join(@game, "build", "sysroot.staging"))
+  end
+
+  it "refuses to link against a sysroot changed after the fetch although its receipt matches, and the next fetch rebuilds it" do
+    fetch
+    write_file(File.join(@game, "build", "sysroot", SYSROOT_SPEC_GCC_DIR, "libgcc.a"), "swapped libgcc")
+    message = assert_raises(AmberGameKit::Tooling::Refusal) { link }.message
+    assert_match(/hashes to tree sha256 \h{64}, lock says \h{64} \(changed after it was fetched\)/, message)
+    assert_empty @runner.list_of_links
+    fetch
+    assert_equal "libgcc", File.read(File.join(@game, "build", "sysroot", SYSROOT_SPEC_GCC_DIR, "libgcc.a"))
+    link
+    assert_equal 1, @runner.list_of_links.size
+  end
+
+  it "deletes a download whose sha256 differs from the lock at every source and builds no sysroot" do
+    @downloader.bytes_by_url["#{SYSROOT_SPEC_RELEASE}/gcc-14.2.0-r6.apk"] = fake_apk("gcc", "#{SYSROOT_SPEC_GCC_DIR}/libgcc.a" => "a newer libgcc")
     @downloader.bytes_by_url["#{SYSROOT_SPEC_MIRROR}/gcc-14.2.0-r6.apk"] = fake_apk("gcc", "#{SYSROOT_SPEC_GCC_DIR}/libgcc.a" => "a newer libgcc")
     message = assert_raises(AmberGameKit::Tooling::Refusal) { fetch }.message
-    assert_match(/gcc-14.2.0-r6.apk sha256 "\h{64}" does not match the lock's \h{64}; the download was deleted/, message)
+    assert_match(/no source served gcc-14.2.0-r6.apk at the locked sha256/, message)
+    assert_match(/gcc-14.2.0-r6.apk sha256 "\h{64}" does not match the lock's \h{64}; the download was deleted \(#{Regexp.escape(SYSROOT_SPEC_MIRROR)}/, message)
     refute File.exist?(File.join(@game, "build", "apk", "gcc-14.2.0-r6.apk"))
     refute File.exist?(File.join(@game, "build", "sysroot"))
   end
@@ -125,7 +176,7 @@ describe "the Linux relay sysroot" do
   it "fetches again over a cached .apk that no longer matches" do
     write_file(File.join(@game, "build", "apk", "musl-dev-1.2.5-r13.apk"), "changed on disk")
     fetch
-    assert_includes @downloader.list_of_urls, "#{SYSROOT_SPEC_MIRROR}/musl-dev-1.2.5-r13.apk"
+    assert_includes @downloader.list_of_urls, "#{SYSROOT_SPEC_RELEASE}/musl-dev-1.2.5-r13.apk"
   end
 
   it "refuses a lock entry that is not an exact versioned .apk" do
@@ -136,6 +187,10 @@ describe "the Linux relay sysroot" do
   it "rebuilds a sysroot whose receipt names other packages" do
     fetch
     @lock["linux_sysroot"]["list_of_packages"].pop
+    musl_only_tree = File.join(@dir, "musl-only-sysroot")
+    write_file(File.join(musl_only_tree, "usr/lib/crt1.o"), "crt1")
+    write_file(File.join(musl_only_tree, "usr/lib/libc.a"), "libc")
+    @lock["linux_sysroot"]["tree_sha256"] = AmberGameKit::Tooling.tree_sha256(musl_only_tree)
     fetch
     refute File.exist?(File.join(@game, "build", "sysroot", SYSROOT_SPEC_GCC_DIR, "libgcc.a"))
   end
@@ -171,6 +226,9 @@ describe "the Linux relay sysroot" do
     lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))["linux_sysroot"]
     assert_equal %w[musl-dev gc-dev gc-static gcc], lock["list_of_packages"].map { |package| package["file"][/\A(.+?)-\d/, 1] }
     lock["list_of_packages"].each { |package| assert_match(/\A\h{64}\z/, package["sha256"]) }
+    assert_equal ["https://github.com/amberframework/amber_game_kit/releases/download/toolchain-linux-sysroot-1",
+                  "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64"], lock["list_of_sources"]
+    assert_match(/\A\h{64}\z/, lock["tree_sha256"])
     assert_equal "lld@21", lock["linker"]["formula"]
     whole_lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     assert(whole_lock["list_of_homebrew_dependencies"].any? { |dependency| dependency["formula"] == "lld@21" })

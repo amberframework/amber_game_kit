@@ -3,7 +3,8 @@
 # --target x86_64-linux-musl --static) into a static Linux binary against the
 # verified Alpine libraries in build/sysroot, with the linker
 # toolchain.lock.json pins (ld.lld from the locked lld@21 keg, checked by its
-# version line). It refuses a sysroot whose receipt does not match the lock.
+# version line). Before linking it hashes the sysroot's files again and
+# refuses a sysroot whose tree sha256 or receipt does not match the lock.
 #
 #   /usr/bin/ruby lib/amber_game_kit/tooling/link_linux_relay.rb [--game-root DIR]
 require_relative "kit_tooling"
@@ -58,8 +59,8 @@ module AmberGameKit
 
       def perform
         sysroot = File.join(@game_root, "build", "sysroot")
-        unless Tooling.sysroot_matches_lock?(sysroot, @lock)
-          raise Refusal, "#{sysroot} does not match toolchain.lock.json linux_sysroot (run fetch_linux_sysroot.rb)"
+        if (mismatch = Tooling.sysroot_mismatch(sysroot, @lock))
+          raise Refusal, "#{sysroot} does not match toolchain.lock.json linux_sysroot: #{mismatch} (run fetch_linux_sysroot.rb)"
         end
         object = File.join(@game_root, "build", "relay-linux-amd64.o")
         raise Refusal, "missing #{object} (run build_linux_relay.rb)" unless File.exist?(object)
