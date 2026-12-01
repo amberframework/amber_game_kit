@@ -13,8 +13,8 @@
 # A tree with uncommitted changes is refused: the receipt names one commit.
 # AMBER_GAME_KIT_CHROME (another Chrome binary for the playtests) is refused
 # unless --allow-chrome-override is given; either way the receipt records it
-# under "chrome_override" (null when unset), so deploy.rb's reader can see
-# which browser measured the commit.
+# under "chrome_override" (null when unset), and deploy.rb refuses a receipt
+# with a non-null chrome_override unless it too is given --allow-chrome-override.
 require_relative "kit_tooling"
 require "fileutils"
 require "time"

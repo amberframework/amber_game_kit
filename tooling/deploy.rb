@@ -8,6 +8,7 @@
 #   /usr/bin/ruby lib/amber_game_kit/tooling/deploy.rb --preflight   read-only checks on the host
 #   /usr/bin/ruby lib/amber_game_kit/tooling/deploy.rb --dry-run     local refusals, tarball, prints the remote script, sends nothing
 #   /usr/bin/ruby lib/amber_game_kit/tooling/deploy.rb               deploys; rolls back on its own when a health check fails
+#   ... [--allow-chrome-override]                                    accepts a merge-gate receipt measured with AMBER_GAME_KIT_CHROME
 #
 # Before anything is packed, the deploy refuses:
 # - a missing or empty wasm (a refused build leaves none);
@@ -15,6 +16,9 @@
 #   locked kit's own web/kit, or whose KIT_VERSION names another kit commit;
 # - root and relay/ shard.lock files that pin different kit commits;
 # - a commit with no passing merge-gate receipt (build/merge_gate/<commit>.json);
+# - a receipt the merge gate passed under a Chrome override (a non-null
+#   chrome_override: it measured with AMBER_GAME_KIT_CHROME instead of the
+#   pinned Chrome for Testing), unless deploy is given --allow-chrome-override;
 # - a missing relay binary (except --dry-run).
 # On the host it writes the rollback target (<srv>/previous) before it
 # switches <srv>/current, and after the switch it verifies the sha256 of the
@@ -37,12 +41,13 @@ module AmberGameKit
     # The local refusals, in the order they are checked. perform raises the
     # first group of problems as one Refusal.
     class RefuseUnsafeRelease
-      def initialize(game_root:, config:, kit_root:, commit:, is_dry_run: false)
+      def initialize(game_root:, config:, kit_root:, commit:, is_dry_run: false, is_chrome_override_allowed: false)
         @game_root = game_root
         @config = config
         @kit_root = kit_root
         @commit = commit
         @is_dry_run = is_dry_run
+        @is_chrome_override_allowed = is_chrome_override_allowed
       end
 
       def perform
@@ -92,7 +97,11 @@ module AmberGameKit
         return ["no merge-gate receipt for #{@commit} (run merge_gate.rb)"] unless File.exist?(path)
         receipt = JSON.parse(File.read(path)) rescue {}
         return ["the merge-gate receipt #{path} names commit #{receipt["commit"].inspect}"] unless receipt["commit"] == @commit
-        receipt["passed"] == true ? [] : ["the merge gate did not pass for #{@commit} (#{path})"]
+        return ["the merge gate did not pass for #{@commit} (#{path})"] unless receipt["passed"] == true
+        chrome_override = receipt["chrome_override"]
+        return [] if chrome_override.nil? || @is_chrome_override_allowed
+        ["the merge gate passed #{@commit} measured with AMBER_GAME_KIT_CHROME=#{chrome_override}, not the pinned Chrome for Testing; " \
+         "deploy it only with --allow-chrome-override (#{path})"]
       end
     end
 
@@ -277,10 +286,12 @@ if $PROGRAM_NAME == __FILE__
       exec(*ssh, "bash", "-c", checks.shellescape)
     end
     is_dry_run = AmberGameKit::Tooling.take_flag?(arguments, "--dry-run")
+    is_chrome_override_allowed = AmberGameKit::Tooling.take_flag?(arguments, "--allow-chrome-override")
     system("/usr/bin/ruby", File.join(__dir__, "verify_toolchain.rb"), "--game-root", game_root, "--linux-relay") or raise AmberGameKit::Tooling::Refusal, "toolchain check failed"
     commit = AmberGameKit::Tooling.git_head(game_root)
     AmberGameKit::Tooling::RefuseUnsafeRelease.new(game_root: game_root, config: config, kit_root: AmberGameKit::Tooling::KIT_ROOT,
-                                                   commit: commit, is_dry_run: is_dry_run).perform
+                                                   commit: commit, is_dry_run: is_dry_run,
+                                                   is_chrome_override_allowed: is_chrome_override_allowed).perform
     list_of_ranges = []
     if config["tls_port"]
       list_of_ranges = File.readlines(File.join(game_root, config.fetch("cloudflare_list"))).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }

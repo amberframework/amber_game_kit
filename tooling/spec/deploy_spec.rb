@@ -89,6 +89,18 @@ describe "deploy refusals" do
     assert_match(/no merge-gate receipt/, refusal_message)
   end
 
+  # Review 3 (R3-n2): a receipt the merge gate wrote under
+  # --allow-chrome-override deploys only when deploy is given the same flag.
+  it "refuses a receipt passed with a Chrome override unless deploy is given --allow-chrome-override" do
+    write_json(File.join(@game, "build", "merge_gate", "#{COMMIT}.json"), "commit" => COMMIT, "passed" => true,
+                                                                       "chrome_override" => "/Applications/Other Chrome.app")
+    assert_match(%r{measured with AMBER_GAME_KIT_CHROME=/Applications/Other Chrome.app.*--allow-chrome-override}, refusal_message)
+    AmberGameKit::Tooling::RefuseUnsafeRelease.new(game_root: @game, config: config, kit_root: @kit, commit: COMMIT,
+                                                   is_chrome_override_allowed: true).perform
+    write_json(File.join(@game, "build", "merge_gate", "#{COMMIT}.json"), "commit" => COMMIT, "passed" => true, "chrome_override" => nil)
+    refuse
+  end
+
   it "refuses a missing relay binary except on a dry run" do
     File.delete(File.join(@game, "build", "relay-linux-amd64"))
     assert_match(/missing .*relay-linux-amd64/, refusal_message)
