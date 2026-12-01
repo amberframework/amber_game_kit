@@ -45,6 +45,16 @@ describe "deploy refusals" do
     refuse
   end
 
+  it "refuses a working tree with uncommitted changes to tracked files" do
+    system("git", "-C", @game, "init", "-q") or raise "git init failed"
+    system("git", "-C", @game, "-c", "user.email=spec@example.test", "-c", "user.name=spec", "add", "-A") or raise "git add failed"
+    system("git", "-C", @game, "-c", "user.email=spec@example.test", "-c", "user.name=spec", "commit", "-qm", "release") or raise "git commit failed"
+    refuse
+    File.write(File.join(@game, "web", "wasm", "sample.wasm"), "\0asm edited")
+    assert_match(/has uncommitted changes; commit first/, refusal_message)
+    assert_match(/has uncommitted changes/, assert_raises(AmberGameKit::Tooling::Refusal) { refuse(is_dry_run: true) }.message)
+  end
+
   it "refuses a missing wasm" do
     File.delete(File.join(@game, "web", "wasm", "sample.wasm"))
     assert_match(/missing or empty .*sample.wasm/, refusal_message)

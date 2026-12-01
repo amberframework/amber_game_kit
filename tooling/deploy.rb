@@ -47,6 +47,9 @@ module AmberGameKit
 
       def perform
         list_of_problems = []
+        if Tooling.git_dirty?(@game_root)
+          list_of_problems << "#{@game_root} has uncommitted changes; commit first so the release is the commit its merge-gate receipt names"
+        end
         wasm = File.join(@game_root, @config.fetch("wasm"))
         list_of_problems << "missing or empty #{wasm} (run build_wasm.rb)" unless File.size?(wasm)
         binary = File.join(@game_root, @config.fetch("binary"))
@@ -286,8 +289,7 @@ if $PROGRAM_NAME == __FILE__
       ca_root = File.join(game_root, config.fetch("origin_ca_root"))
       raise AmberGameKit::Tooling::Refusal, "#{ca_root} does not match its pinned sha256" unless Digest::SHA256.file(ca_root).hexdigest == config.fetch("origin_ca_root_sha256")
     end
-    dirty = AmberGameKit::Tooling.git_dirty?(game_root) ? "-dirty" : ""
-    release = "#{Time.now.utc.strftime("%Y%m%d%H%M%S")}-#{commit[0, 7]}#{dirty}"
+    release = "#{Time.now.utc.strftime("%Y%m%d%H%M%S")}-#{commit[0, 7]}"
     stage = File.join(game_root, "build", "release")
     FileUtils.rm_rf(stage)
     FileUtils.mkdir_p([File.join(stage, "public"), File.join(stage, "deploy")])
