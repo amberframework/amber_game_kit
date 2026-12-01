@@ -35,6 +35,11 @@ module AmberGameKit::Relay
     BAD_WORLD_IDENTIFIER       = "bad_world_identifier"
     WORLD_TOO_LARGE            = "world_too_large"
     HOUSEKEEPING_EVERY         = 30.seconds
+    # The close code a socket gets after `seat_moved`: the same player sat
+    # down on a newer socket (another tab or window of the same phone).
+    SEAT_MOVED_CLOSE_CODE = 4001
+    # The most player ids a reopening `open` may name for the room to remember.
+    MAX_REMEMBERED_PLAYER_IDS = 64
     # The shortest `server.secret_key_base` the relay boots with; seat and
     # reopen tokens are keyed from it.
     MIN_SECRET_KEY_BASE_BYTES   =   32
@@ -289,6 +294,7 @@ module AmberGameKit::Relay
       code = is_reopening ? requested : fresh_code
       room = Room.new(code, world_identifier, now, network_key)
       room.latest_world = envelope.body
+      remember_players_of_the_save(room, envelope.list_of_player_ids) if is_reopening
       @room_by_code[code] = room
       @visitor_limits.note_room_opened(network_key, now)
       seat(room, player_id, socket, envelope, now, now_utc)
@@ -355,10 +361,13 @@ module AmberGameKit::Relay
       if seated = @seat_by_socket[socket.object_id]?
         unseat(socket, now, now_utc) unless seated[0] == room && seated[1].player_id == player_id
       end
-      # The same player on a new socket replaces its old one.
+      # The same player on a new socket replaces its old one, and the old
+      # socket hears why before it is closed, so that page stops instead of
+      # sitting in a room that no longer sends it anything.
       if previous = room.seat_for(player_id)
         @seat_by_socket.delete(previous.socket.object_id)
         room.list_of_seats.delete(previous)
+        tell_replaced_socket(previous.socket, room, player_id) unless previous.socket == socket
       end
       was_host_connected = room.host_connected?
       is_hosting = was_host_connected ? room.host_player_id == player_id : may_take_host_role
@@ -389,6 +398,27 @@ module AmberGameKit::Relay
       else
         announce_arrival(room, new_seat)
         renew_credentials_past_half_life(room.host_seat, room, now)
+      end
+    end
+
+    # Sends `seat_moved` to a socket whose seat its player took on another
+    # socket, then closes it with `SEAT_MOVED_CLOSE_CODE`.
+    private def tell_replaced_socket(socket : HTTP::WebSocket, room : Room, player_id : String) : Nil
+      return if socket.closed?
+      send_to(socket, Envelope.new("seat_moved", room.code, player_id))
+      socket.close(HTTP::WebSocket::CloseCode.new(SEAT_MOVED_CLOSE_CODE), "seat moved to another socket")
+      Log.info { "moved a seat in #{room.code} to a newer socket of the same player" }
+    rescue ex : IO::Error
+      Log.debug { "the replaced socket in #{room.code} was already gone: #{ex.message}" }
+    end
+
+    # A token-proven reopen names the players its save holds; each goes back
+    # only to a phone that shows its seat token, as if the room had never
+    # left memory. Ids of the wrong shape are skipped, and at most
+    # `MAX_REMEMBERED_PLAYER_IDS` are kept.
+    private def remember_players_of_the_save(room : Room, list_of_player_ids : Array(String)) : Nil
+      list_of_player_ids.select { |player_id| player_id_acceptable?(player_id) }.first(MAX_REMEMBERED_PLAYER_IDS).each do |player_id|
+        room.remember_player_seated_under_a_host(player_id)
       end
     end
 

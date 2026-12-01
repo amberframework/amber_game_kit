@@ -24,6 +24,7 @@ def sent_envelopes(io : IO::Memory) : Array(AmberGameKit::Relay::Envelope)
   buffer = Bytes.new(262_144)
   loop do
     info = protocol.receive(buffer)
+    break if info.opcode.close?
     list_of_envelopes << AmberGameKit::Relay::Envelope.from_json(String.new(buffer[0, info.size]))
   rescue IO::EOFError
     break

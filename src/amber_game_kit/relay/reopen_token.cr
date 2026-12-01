@@ -13,6 +13,9 @@ module AmberGameKit::Relay
     # Keeps reopen tokens apart from any other use of the secret.
     PURPOSE = "amber_game_kit reopen token v1"
 
+    # The expiry as the relay writes it: Unix seconds, no sign or leading zero.
+    EXPIRY_PATTERN = /\A[1-9][0-9]{0,18}\z/
+
     getter secret : String
 
     def initialize(secret_key_base : String)
@@ -38,6 +41,8 @@ module AmberGameKit::Relay
       return false unless enabled?
       expiry_text, separator, signature_text = token.partition('.')
       return false if separator.empty?
+      # Plain digits only, so each token has exactly one spelling.
+      return false unless EXPIRY_PATTERN.matches?(expiry_text)
       expiry = expiry_text.to_i64?
       return false unless expiry && now.to_unix < expiry
       Crypto::Subtle.constant_time_compare(signature(code, world_identifier, expiry), signature_text)

@@ -18,8 +18,9 @@ module AmberGameKit::Relay
     # When the current host was last handed a reopen token.
     property reopen_token_issued_at : Time::Instant
     getter list_of_seats = [] of Seat
-    # Every player ever seated while the room has been in memory; one of
-    # these goes back only to a phone that proves its seat token.
+    # Every player ever seated while the room has been in memory, plus the
+    # players a token-proven reopen named from its save; one of these goes
+    # back only to a phone that proves its seat token.
     getter list_of_player_ids_ever_seated = Set(String).new
     # Players seated while a host was connected (the host itself included).
     # Only one of these may take the host role in a hostless room by showing
@@ -64,6 +65,14 @@ module AmberGameKit::Relay
       list_of_player_ids_ever_seated << seat.player_id
       list_of_player_ids_seated_under_a_host << seat.player_id if is_seated_under_a_host
       @emptied_at = nil
+    end
+
+    # Remembers *player_id* as seated here under a host without seating it:
+    # a reopen after a restart names the players its save holds, so each one
+    # goes back only to the phone that shows its seat token.
+    def remember_player_seated_under_a_host(player_id : String) : Nil
+      list_of_player_ids_ever_seated << player_id
+      list_of_player_ids_seated_under_a_host << player_id
     end
 
     def remove_seat(seat : Seat, now : Time::Instant) : Nil
