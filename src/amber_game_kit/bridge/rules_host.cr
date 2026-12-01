@@ -101,6 +101,33 @@ module AmberGameKit::Bridge
       Saves::LoadOutcome::Refused
     end
 
+    # This phone was promoted to host (the relay's `role` message): it takes
+    # over the room's world. The world comes from the relay's latest
+    # snapshot; the world id, change count and hosting stints from the party
+    # copy when it is a readable copy of the same world (`LoadSave` checks
+    # it), else the room's world id from 0 changes. Either way a new hosting
+    # stint begins, so this phone's saves are copies of the room's world.
+    def adopt_room_world(length : Int32) : AdoptionOutcome
+      adoption = RoomWorldAdoption.from_json(input_buffer.text(length))
+      return AdoptionOutcome::Refused unless world_identifier_readable?(adoption.world_identifier)
+      adopted_world = W.from_json(adoption.world_json)
+      adopted_history = Saves::WorldHistory.new(adoption.world_identifier, 0_i64, [Saves::HostingStint.begin_at(0_i64)])
+      outcome = AdoptionOutcome::FromRoomWorldOnly
+      party_copy = adoption.party_copy
+      if party_copy && party_copy.world_identifier == adoption.world_identifier
+        loaded = Saves::LoadSave.new(party_copy.to_json, game_identifier, W.save_format_migration).perform
+        if envelope = loaded.envelope
+          adopted_history = Saves::WorldHistory.continue_from(envelope)
+          outcome = AdoptionOutcome::FromPartyCopy
+        end
+      end
+      @world = adopted_world
+      @history = adopted_history
+      outcome
+    rescue Exception
+      AdoptionOutcome::Refused
+    end
+
     # Slides the feet along the walls of place *place_index*. When the place
     # or the numbers make game code raise, the feet stay where they were, on
     # column and row -1, with no doorway.
@@ -131,6 +158,13 @@ module AmberGameKit::Bridge
       CopyComparison.new(true, Saves::CompareCopies.new(pair.first_envelope, pair.second_envelope).perform).to_json
     rescue Exception
       CopyComparison.new(false, Saves::CopyRelation::DifferentWorld).to_json
+    end
+
+    # The relay's world id shape: 1 to 64 letters, digits, '_' or '-'. Checked
+    # by hand, since a Regex would link PCRE2 into every game's wasm.
+    private def world_identifier_readable?(world_identifier : String) : Bool
+      (1..64).includes?(world_identifier.bytesize) &&
+        world_identifier.each_char.all? { |letter| letter.ascii_alphanumeric? || letter == '_' || letter == '-' }
     end
 
     # The game's own refusal for an action it could not read, or the kit's

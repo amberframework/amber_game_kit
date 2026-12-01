@@ -6,7 +6,7 @@
 // the host. Every input goes through the kit's ActionInput, which stamps the
 // performance probe; the frame loop answers the stamps after it draws.
 import { GAME_CONFIG } from "../game_config.js";
-import { loadRules, SAVE_LOADED } from "../kit/rules_loader.js";
+import { loadRules, SAVE_LOADED, ADOPTION_REFUSED, ADOPTED_FROM_PARTY_COPY } from "../kit/rules_loader.js";
 import { installPerformanceProbe } from "../kit/performance_probe.js";
 import { ActionInput } from "../kit/input/action_input.js";
 import { KeyboardDevice, defaultKeyboardBindings } from "../kit/input/keyboard.js";
@@ -38,6 +38,9 @@ const PIXELS_PER_WORLD_PIXEL = 2;
 const PLACE_INDEX = 0;
 const ROUTE_ARRIVED_WORLD = 1.5;
 const TAP_MARKER_MS = 400;
+// The host shares its save with the guests this often (design 5.4), and once
+// whenever a phone joins, so a promoted guest continues the same world.
+const PARTY_COPY_EVERY_MS = 30_000;
 
 // The probe goes in first, so the harness finds it while the rules load.
 let rules = null;
@@ -106,6 +109,11 @@ const state = {
   tiltAnswer: "off",
   invite: null,
   welcomeCount: 0,
+  // The last party_copy envelope of this room's world (guests), and what
+  // adopting the room's world answered when this phone was promoted.
+  partyCopy: null,
+  lastPartyCopyAt: -Infinity,
+  adoption: null,
 };
 
 let input = null;
@@ -171,6 +179,47 @@ function snapshotNow() {
   state.lastSnapshotAt = performance.now();
 }
 
+function sendPartyCopy() {
+  if (state.role !== "host" || !link || !state.code) return;
+  link.send("party_copy", { body: JSON.stringify(rules.saveEnvelope(state.code)) });
+  state.lastPartyCopyAt = performance.now();
+}
+
+// A guest keeps the newest party copy of the room's world, in memory and in
+// the party_copies store.
+function keepPartyCopy(body) {
+  let envelope = null;
+  try { envelope = JSON.parse(body); } catch { return; }
+  if (!envelope || envelope.world_identifier !== state.worldIdentifier) return;
+  state.partyCopy = envelope;
+  if (deviceSaves) {
+    deviceSaves.putPartyCopy({ save_id: `party-${envelope.world_identifier}`, room_code: state.code, list_of_former_room_codes: [], save_envelope: envelope })
+      .catch((error) => console.warn("party copy not stored", error));
+  }
+}
+
+// The relay made this phone the host: take over the room's world (its id
+// and history from the party copy when there is one), start a save of it on
+// this phone, and write from then on like any host.
+async function becomeHost(envelope) {
+  state.role = "host";
+  state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
+  if (state.adoption !== ADOPTION_REFUSED) {
+    readWorld();
+    state.worldIdentifier = envelope.world_identifier;
+    state.saveId = newSaveId();
+    storeValue(GAME_CONFIG.saveKeys.saveId, state.saveId);
+    if (saveWriter) saveWriter.stop();
+    saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
+    saveWriter.changed();
+    element("save-note").textContent = state.adoption === ADOPTED_FROM_PARTY_COPY ? "Continuing from the last shared save" : "";
+  }
+  await keepTokens({ reopenToken: envelope.reopen_token });
+  state.isWorldDrawPending = true;
+  showRoomStatus();
+  snapshotNow();
+}
+
 function sendHello() {
   if (state.role === "guest") {
     link.send("join", { code: state.code, player_id: state.playerId, seat_token: state.seatToken });
@@ -211,6 +260,7 @@ function connectRelay() {
   link.on("welcome", async (envelope) => {
     state.welcomeCount += 1;
     state.role = envelope.role === "host" ? "host" : "guest";
+    if (state.role === "guest") state.worldIdentifier = envelope.world_identifier || state.worldIdentifier;
     if (state.role === "guest" && envelope.body) {
       rules.loadWorld(envelope.body);
       readWorld();
@@ -223,15 +273,10 @@ function connectRelay() {
     showRoomStatus();
     if (state.role === "host") snapshotNow();
   });
-  link.on("role", async (envelope) => {
-    state.role = "host";
-    if (envelope.body && rules.loadWorld(envelope.body)) readWorld();
-    await keepTokens({ reopenToken: envelope.reopen_token });
-    state.isWorldDrawPending = true;
-    showRoomStatus();
-  });
+  link.on("role", (envelope) => becomeHost(envelope));
+  link.on("party_copy", (envelope) => { if (state.role === "guest") keepPartyCopy(envelope.body); });
   link.on("reopen_token", (envelope) => keepTokens({ reopenToken: envelope.reopen_token }));
-  link.on("peer_joined", () => snapshotNow());
+  link.on("peer_joined", () => { snapshotNow(); sendPartyCopy(); });
   link.on("snapshot", (envelope) => {
     if (state.role !== "guest" || !rules.loadWorld(envelope.body)) return;
     readWorld();
@@ -348,6 +393,21 @@ async function checkSaveRoundTrip() {
   return { ok: imported.outcome === "already_have", detail: `import answered ${imported.outcome}, room ${record.room_code}` };
 }
 
+// A check for the playtest after a handoff: this promoted phone saves the
+// room's world (same world id) with the earlier hosting stints plus its own.
+async function checkPromotedSave() {
+  if (!saveWriter) return { ok: false, detail: "no save writer" };
+  await saveWriter.flush();
+  const record = await deviceSaves.getSave(state.saveId);
+  if (!record) return { ok: false, detail: "no device save" };
+  const envelope = record.save_envelope;
+  const stintCount = envelope.list_of_hosting_stints.length;
+  return {
+    ok: envelope.world_identifier === state.worldIdentifier && stintCount >= 2 && state.adoption === ADOPTED_FROM_PARTY_COPY,
+    detail: `adoption ${state.adoption}, world ${envelope.world_identifier} (room ${state.worldIdentifier}), ${stintCount} stints, ${envelope.change_count} changes`,
+  };
+}
+
 // --- Input ---
 
 function wireInput(manifest) {
@@ -454,6 +514,7 @@ function frame(now) {
     state.isSnapshotOwed = state.role === "host";
   }
   if (state.isSnapshotOwed && now - state.lastSnapshotAt >= GAME_CONFIG.snapshotEveryMs) { snapshotNow(); state.isSnapshotOwed = false; }
+  if (state.role === "host" && state.world.list_of_walkers.length > 1 && now - state.lastPartyCopyAt >= PARTY_COPY_EVERY_MS) sendPartyCopy();
   if (state.isFeetUnsent) sendFeet();
   if (state.tapMarker && state.tapMarker.until <= now) { state.tapMarker = null; state.isDrawNeeded = true; }
   if (state.isDrawNeeded) { draw(now); state.isDrawNeeded = false; }
@@ -501,11 +562,15 @@ window.sampleGame = {
   get welcomeCount() { return state.welcomeCount; },
   get tiltAnswer() { return state.tiltAnswer; },
   get saveId() { return state.saveId; },
+  get worldIdentifier() { return state.worldIdentifier; },
+  get hasPartyCopy() { return Boolean(state.partyCopy); },
+  get adoption() { return state.adoption; },
   get inviteUrl() { return state.invite ? state.invite.url : null; },
   inviteQrModules() { return state.invite ? makeQr(state.invite.url).length : 0; },
   worldToPage(x, y) { return view.worldToPage(x, y); },
   flushSave() { return saveWriter ? saveWriter.flush().then(() => true) : Promise.resolve(false); },
   checkSaveRoundTrip,
+  checkPromotedSave,
 };
 
 start().catch((error) => {

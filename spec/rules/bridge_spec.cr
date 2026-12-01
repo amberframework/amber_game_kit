@@ -91,7 +91,7 @@ describe AmberGameKit::Bridge do
   describe "LIST_OF_EXPORT_NAMES" do
     it "lists every shared export and the game's own, prefixed" do
       expected = %w(input_buffer output_size world_json load_world new_world advance apply save_json load_save
-        step route action_manifest compare_copies score_with_bonus).map { |suffix| "bridgespec_#{suffix}" }
+        step route action_manifest compare_copies adopt_room_world score_with_bonus).map { |suffix| "bridgespec_#{suffix}" }
       AmberGameKit::Bridge::LIST_OF_EXPORT_NAMES.select(&.starts_with?("bridgespec_")).should eq(expected)
       AmberGameKit::Bridge.list_of_export_names.should eq(AmberGameKit::Bridge::LIST_OF_EXPORT_NAMES)
     end
@@ -195,6 +195,44 @@ describe AmberGameKit::Bridge::AnswerHolder do
       holder.answer("second answer")
       holder.last_output.should eq("second answer")
       holder.output_size.should eq(13)
+    end
+  end
+end
+
+describe AmberGameKit::Bridge::RulesHost do
+  describe "#adopt_room_world" do
+    before_each { host.new_world }
+
+    it "takes the room's world id and history from a party copy of the same world, with a new stint" do
+      host.apply(write_input(%({"points":5})))
+      party_copy = AmberGameKit::Saves::SaveEnvelope.from_json(host.save_json(write_input("BCDF")))
+      host.new_world
+      adoption = {world_identifier: party_copy.world_identifier, world_json: %({"score":9,"elapsed_ms":0.0}), party_copy: party_copy}.to_json
+      host.adopt_room_world(write_input(adoption)).should eq(AmberGameKit::Bridge::AdoptionOutcome::FromPartyCopy)
+      host.world.score.should eq(9)
+      host.history.world_identifier.should eq(party_copy.world_identifier)
+      host.history.change_count.should eq(party_copy.change_count)
+      host.history.list_of_hosting_stints.size.should eq(party_copy.list_of_hosting_stints.size + 1)
+      AmberGameKit::Saves::SaveEnvelope.from_json(host.save_json(write_input("BCDF"))).world_identifier.should eq(party_copy.world_identifier)
+    end
+
+    it "takes only the room's world id when it has no party copy of that world" do
+      party_copy = AmberGameKit::Saves::SaveEnvelope.from_json(host.save_json(write_input("BCDF")))
+      host.new_world
+      adoption = {world_identifier: "room-world", world_json: %({"score":2,"elapsed_ms":0.0}), party_copy: party_copy}.to_json
+      host.adopt_room_world(write_input(adoption)).should eq(AmberGameKit::Bridge::AdoptionOutcome::FromRoomWorldOnly)
+      host.history.world_identifier.should eq("room-world")
+      host.history.change_count.should eq(0)
+      host.history.list_of_hosting_stints.size.should eq(1)
+    end
+
+    it "refuses an unreadable world or world id and keeps the world it had" do
+      host.apply(write_input(%({"points":4})))
+      world_identifier = host.history.world_identifier
+      host.adopt_room_world(write_input({world_identifier: "bad id!", world_json: "{}"}.to_json)).should eq(AmberGameKit::Bridge::AdoptionOutcome::Refused)
+      host.adopt_room_world(write_input({world_identifier: "room-world", world_json: "[]"}.to_json)).should eq(AmberGameKit::Bridge::AdoptionOutcome::Refused)
+      host.world.score.should eq(4)
+      host.history.world_identifier.should eq(world_identifier)
     end
   end
 end

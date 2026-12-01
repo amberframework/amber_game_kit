@@ -78,6 +78,11 @@ export const SAVE_LOADED = "loaded";
 export const SAVE_REFUSED = "refused";
 export const SAVE_NEWER_THAN_THIS_BUILD = "newer_than_this_build";
 
+// The `_adopt_room_world` answers (AmberGameKit::Bridge::AdoptionOutcome).
+export const ADOPTION_REFUSED = "refused";
+export const ADOPTED_FROM_PARTY_COPY = "from_party_copy";
+export const ADOPTED_FROM_ROOM_WORLD_ONLY = "from_room_world_only";
+
 // CopyRelation names as the page uses them.
 export const LIST_OF_COPY_RELATIONS = Object.freeze(["same", "ancestor", "descendant", "branch", "different_world"]);
 
@@ -157,6 +162,18 @@ export class Rules {
     if (answer === 1) return SAVE_LOADED;
     if (answer === -1) return SAVE_NEWER_THAN_THIS_BUILD;
     return SAVE_REFUSED;
+  }
+
+  // This phone was promoted to host: take over the room's world. worldJson is
+  // the relay's latest world (the `role` body), worldIdentifier the room's,
+  // partyCopy the last party_copy envelope this phone got (or null). Answers
+  // ADOPTED_FROM_PARTY_COPY, ADOPTED_FROM_ROOM_WORLD_ONLY or ADOPTION_REFUSED.
+  adoptRoomWorld({ worldIdentifier, worldJson, partyCopy = null }) {
+    const text = JSON.stringify({ world_identifier: worldIdentifier, world_json: worldJson, party_copy: partyCopy });
+    const answer = this.call("adopt_room_world", this.writeInput(text));
+    if (answer === 1) return ADOPTED_FROM_PARTY_COPY;
+    if (answer === 2) return ADOPTED_FROM_ROOM_WORLD_ONLY;
+    return ADOPTION_REFUSED;
   }
 
   // StepResult: 8 Float64 slots [x, y, column, row, on_doorway, destination, arrival_x, arrival_y].

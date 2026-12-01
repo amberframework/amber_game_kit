@@ -7,8 +7,10 @@
 # finger on the Use button in turn (button) and a finger tap on the floor
 # (tap_target), so a 3-minute run gathers well over 30 samples of each. The
 # steps also check the invite link and its QR code, a guest joining through
-# that link, the device save round trip, and that the host keeps its room and
-# its save after a dropped socket and after a reload.
+# that link, a host handoff (in a second room: the guest is promoted when its
+# host leaves and continues the same world from the party copy), the device
+# save round trip, and that the host keeps its room and its save after a
+# dropped socket and after a reload.
 class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
   LIST_OF_ARROWS = [%w[ArrowRight ArrowRight], %w[ArrowDown ArrowDown], %w[ArrowLeft ArrowLeft], %w[ArrowUp ArrowUp]].freeze
   # Open floor tiles (column, row) the finger taps, away from the inner wall.
@@ -29,6 +31,7 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     playtest.eventually("tilt steering starts from the sensor", timeout: 5) { phone.eval("sampleGame.tiltAnswer") == "tilt" }
     check_invite(phone)
     check_guest_joins_by_the_invite_link(phone)
+    check_host_handoff
   end
 
   def play(phone, seconds)
@@ -122,5 +125,36 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     guest.tap_element("#use-button")
     playtest.eventually("the guest's Use reaches the host's world", timeout: 10) { phone.eval("sampleGame.useCount") == before + 1 }
     guest.close
+  end
+
+  # Design 5.4 handoff, in a room of its own so the measured host plays on:
+  # a guest holding the party copy is promoted when its host leaves, adopts
+  # the room's world id and history, and saves that world under its own save.
+  def check_host_handoff
+    game_url = @invite_link.sub(/\?join=.*\z/, "")
+    leaving_host = playtest.open_phone("handoff-host")
+    leaving_host.navigate(game_url)
+    playtest.eventually("a second host opens its own room for the handoff", timeout: 30) do
+      leaving_host.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code.length === 4")
+    end
+    handoff_code = leaving_host.eval("sampleGame.code")
+    world_identifier = leaving_host.eval("sampleGame.worldIdentifier")
+    staying_guest = playtest.open_phone("handoff-guest")
+    staying_guest.navigate("#{game_url}?join=#{handoff_code}")
+    playtest.eventually("the handoff guest joins room #{handoff_code} and holds a party copy", timeout: 20) do
+      staying_guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.hasPartyCopy")
+    end
+    leaving_host.tap_element("#use-button")
+    playtest.eventually("the handoff guest sees the host's Use", timeout: 10) { staying_guest.eval("sampleGame.useCount") == 1 }
+    leaving_host.close
+    playtest.eventually("the guest takes the host role when its host leaves, adopting world #{world_identifier}", timeout: 20) do
+      staying_guest.eval("sampleGame.role === 'host' && sampleGame.adoption === 'from_party_copy' && sampleGame.worldIdentifier === #{world_identifier.to_json}")
+    end
+    playtest.check("the promoted host keeps the world it was shown", "use_count #{staying_guest.eval("sampleGame.useCount")}") do
+      staying_guest.eval("sampleGame.useCount") == 1
+    end
+    promoted_save = staying_guest.eval("sampleGame.checkPromotedSave()")
+    playtest.check("the promoted host saves the room's world with its own hosting stint", promoted_save["detail"]) { promoted_save["ok"] }
+    staying_guest.close
   end
 end

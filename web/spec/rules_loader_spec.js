@@ -1,5 +1,6 @@
 import { describe, it, expect } from "./support/runner.js";
-import { Rules, wasiShim, normalizeCopyRelation, normalizeActionManifest, SAVE_LOADED, SAVE_REFUSED, SAVE_NEWER_THAN_THIS_BUILD } from "../kit/rules_loader.js";
+import { Rules, wasiShim, normalizeCopyRelation, normalizeActionManifest, SAVE_LOADED, SAVE_REFUSED, SAVE_NEWER_THAN_THIS_BUILD,
+  ADOPTION_REFUSED, ADOPTED_FROM_PARTY_COPY, ADOPTED_FROM_ROOM_WORLD_ONLY } from "../kit/rules_loader.js";
 
 // Stand-in exports with the shape AmberGameKit::Bridge.export_rules emits:
 // one input buffer at INPUT, answers written at OUTPUT.
@@ -22,6 +23,7 @@ function fakeExports(prefix, answers) {
   exports[`${prefix}_world_json`] = () => answer('{"gold":1}');
   exports[`${prefix}_save_json`] = (length) => { state.lastInput = readInput(length); return answer(JSON.stringify({ room_code: state.lastInput })); };
   exports[`${prefix}_load_save`] = (length) => { state.lastInput = readInput(length); return answers.loadSave; };
+  exports[`${prefix}_adopt_room_world`] = (length) => { state.lastInput = readInput(length); return answers.adopt; };
   exports[`${prefix}_compare_copies`] = (length) => { state.lastInput = readInput(length); return answer(answers.compare); };
   exports[`${prefix}_action_manifest`] = () => answer(answers.manifest);
   exports[`${prefix}_prompt`] = (place, x, y, length) => { state.lastInput = readInput(length); return answer(JSON.stringify({ place, x, y })); };
@@ -54,6 +56,15 @@ describe("rules_loader", () => {
       const { exports, state } = fakeExports("quest", { loadSave: code });
       expect(new Rules(exports, "quest").loadSave({ world_json: "{}" })).toBe(expected);
       expect(state.lastInput).toBe('{"world_json":"{}"}');
+    }
+  });
+
+  it("sends the room's world and the party copy to _adopt_room_world and maps its answers 1 / 2 / 0", () => {
+    for (const [code, expected] of [[1, ADOPTED_FROM_PARTY_COPY], [2, ADOPTED_FROM_ROOM_WORLD_ONLY], [0, ADOPTION_REFUSED]]) {
+      const { exports, state } = fakeExports("quest", { adopt: code });
+      const answer = new Rules(exports, "quest").adoptRoomWorld({ worldIdentifier: "w-1", worldJson: "{}", partyCopy: { world_identifier: "w-1" } });
+      expect(answer).toBe(expected);
+      expect(JSON.parse(state.lastInput)).toEqual({ world_identifier: "w-1", world_json: "{}", party_copy: { world_identifier: "w-1" } });
     }
   });
 

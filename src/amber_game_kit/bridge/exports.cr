@@ -5,7 +5,7 @@ module AmberGameKit::Bridge
   EXPORT_NAME_ACCUMULATOR = [] of String
 
   SHARED_EXPORT_SUFFIXES = %w(input_buffer output_size world_json load_world new_world advance apply
-    save_json load_save step route action_manifest compare_copies)
+    save_json load_save step route action_manifest compare_copies adopt_room_world)
 
   # Emits the `fun` exports every game shares, named `<prefix>_<name>`, over
   # a `RulesHost` kept in `AmberGameKit::Bridge::<PREFIX>_RULES_HOST`. Call it
@@ -73,6 +73,10 @@ module AmberGameKit::Bridge
 
     fun {{prefix.id}}_compare_copies(length : Int32) : UInt8*
       {{host}}.answer({{host}}.compare_copies(length))
+    end
+
+    fun {{prefix.id}}_adopt_room_world(length : Int32) : Int32
+      {{host}}.adopt_room_world(length).value
     end
   end
 
