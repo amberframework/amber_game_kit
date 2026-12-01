@@ -51,6 +51,22 @@ describe "build_web" do
     assert_equal "b" * 40, AmberGameKit::Tooling.kit_commit_for(@game, @kit)
   end
 
+  it "reads the kit commit from the shard.lock beside lib/ when minecart installed the kit, not the app's HEAD" do
+    app = File.join(@dir, "app")
+    installed_kit = File.join(app, "lib", "amber_game_kit")
+    game = File.join(app, "games", "quest")
+    write_file(File.join(installed_kit, "tooling", "playtest.rb"), "# installed\n")
+    write_file(File.join(game, "config", "tooling.json"), "{}\n")
+    write_file(File.join(app, "shard.lock"), "version: 2.0\nshards:\n  amber_game_kit:\n    git: https://github.com/amberframework/amber_game_kit.git\n    version: 0.1.0+git.commit.#{"c" * 40}\n")
+    system("git", "-C", app, "init", "-q") && system("git", "-C", app, "-c", "user.email=spec@example.invalid", "-c", "user.name=spec", "commit", "-q", "--allow-empty", "-m", "app")
+    assert_equal "c" * 40, AmberGameKit::Tooling.kit_commit_for(game, installed_kit)
+  end
+
+  it "reads a kit checkout's own HEAD for the kit's sample game" do
+    system("git", "-C", @kit, "init", "-q") && system("git", "-C", @kit, "-c", "user.email=spec@example.invalid", "-c", "user.name=spec", "commit", "-q", "--allow-empty", "-m", "kit")
+    assert_equal AmberGameKit::Tooling.git_head(@kit), AmberGameKit::Tooling.kit_commit_for(@game, @kit)
+  end
+
   it "refuses without a kit commit" do
     assert_raises(AmberGameKit::Tooling::Refusal) { copy("") }
   end

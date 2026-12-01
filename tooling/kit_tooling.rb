@@ -98,10 +98,16 @@ module AmberGameKit
       entry["commit"] || entry["version"].to_s[/git\.commit\.([0-9a-f]{7,40})/, 1]
     end
 
-    # The kit commit a game builds with: the game's root shard.lock pin, or,
-    # for the kit's own sample game, the kit checkout's HEAD.
+    # The kit commit a game builds with: the game's root shard.lock pin; else
+    # the HEAD of a kit checkout that is its own git repository (the kit's
+    # own sample game); else, for a kit minecart installed into a lib/ folder
+    # (no .git there, so git would answer the enclosing repository's HEAD),
+    # the pin in the shard.lock beside that lib/ folder.
     def self.kit_commit_for(game_root, kit_root = KIT_ROOT)
-      locked_kit_commit(File.join(game_root, "shard.lock")) || git_head(kit_root)
+      pinned = locked_kit_commit(File.join(game_root, "shard.lock"))
+      return pinned if pinned
+      return git_head(kit_root) if File.exist?(File.join(kit_root, ".git"))
+      locked_kit_commit(File.join(File.dirname(File.dirname(File.expand_path(kit_root))), "shard.lock"))
     end
 
     def self.git_head(directory)
