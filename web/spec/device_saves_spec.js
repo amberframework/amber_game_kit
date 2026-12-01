@@ -67,7 +67,7 @@ describe("device_saves", () => {
     expect(await saves.getTokens(save.save_id)).toBeNull();
     saves.close();
   });
-  
+
   it("keeps the player id a save's seat token belongs to, and finds a player's own save of a room (R5-1)", async () => {
     const { saves } = await openFresh();
     const hosted = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope() };
@@ -84,7 +84,7 @@ describe("device_saves", () => {
     expect(await saves.findSaveOfPlayerInRoom("BCDF", "p-stranger")).toBeNull();
     saves.close();
   });
-  
+
   it("keeps every player id the room seated with the save, for the reopen after a relay restart (R4-m1)", async () => {
     const { saves } = await openFresh();
     const save = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope() };
@@ -94,7 +94,7 @@ describe("device_saves", () => {
     expect((await saves.getTokens(save.save_id)).list_of_seated_player_ids).toEqual(["p-host", "p-guest-a", "p-guest-b"]);
     saves.close();
   });
-  
+
   it("names the walkers and every id seen seated in a reopen, once each, at most 64 (R4-m1)", () => {
     expect(listOfPlayerIdsToReseat(["p-host"], ["p-host", "p-just-seated"], [7, "Bad Id!"])).toEqual(["p-host", "p-just-seated"]);
     const many = Array.from({ length: 80 }, (_, index) => `p-${index}`);
@@ -282,6 +282,162 @@ describe("device_saves", () => {
     expect(branch.record.save_id === first.record.save_id).toBeFalsy();
     expect((await saves.storeEnvelope(await envelope({ worldIdentifier: "w-other" }))).outcome).toBe("stored");
     expect((await saves.listOfSaves()).length).toBe(3);
+    saves.close();
+  });
+
+  // Every write and every adoption into a stored save goes through the copy
+  // comparison (design 5.4 "Copies never replace each other without a tap";
+  // review 7, R7-1): only `same` or a `descendant` overwrites a record.
+  async function writeThroughWriter(saves, saveId, saveEnvelope, roomCode = "BCDF") {
+    const { doc, win } = fakePage();
+    const listOfKeptApart = [];
+    const writer = saves.writerFor(saveId, () => ({ room_code: roomCode, save_envelope: saveEnvelope }),
+      { intervalMs: 0, doc, win, onKeptApart: (record, formerSaveId) => listOfKeptApart.push([record.save_id, formerSaveId]) });
+    writer.changed();
+    await writer.flush();
+    writer.stop();
+    return { writer, listOfKeptApart };
+  }
+
+  async function storedSave(saves, saveEnvelope) {
+    const record = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: saveEnvelope };
+    await saves.putSave(record);
+    return record;
+  }
+
+  it("writes the same copy over its stored record", async () => {
+    const { saves } = await openFresh();
+    const stored = await storedSave(saves, await envelope({ changeCount: 5 }));
+    const { listOfKeptApart } = await writeThroughWriter(saves, stored.save_id, await envelope({ changeCount: 5 }));
+    expect(listOfKeptApart).toEqual([]);
+    expect((await saves.listOfSaves()).length).toBe(1);
+    saves.close();
+  });
+
+  it("writes a descendant over its stored record", async () => {
+    const { saves } = await openFresh();
+    const stored = await storedSave(saves, await envelope({ changeCount: 5 }));
+    const { listOfKeptApart } = await writeThroughWriter(saves, stored.save_id, await envelope({ changeCount: 9, stints: [["s1", 0], ["s2", 5]] }));
+    expect(listOfKeptApart).toEqual([]);
+    expect((await saves.getSave(stored.save_id)).save_envelope.change_count).toBe(9);
+    expect((await saves.listOfSaves()).length).toBe(1);
+    saves.close();
+  });
+
+  it("keeps an ancestor apart as an other-branch entry and leaves the newer record as it was", async () => {
+    const { saves } = await openFresh();
+    const newer = await envelope({ changeCount: 9, stints: [["s1", 0], ["s2", 5]] });
+    const stored = await storedSave(saves, newer);
+    const { writer, listOfKeptApart } = await writeThroughWriter(saves, stored.save_id, await envelope({ changeCount: 3 }));
+    expect((await saves.getSave(stored.save_id)).save_envelope).toEqual(newer);
+    expect(listOfKeptApart.length).toBe(1);
+    expect(listOfKeptApart[0][1]).toBe(stored.save_id);
+    expect(writer.saveId).toBe(listOfKeptApart[0][0]);
+    const listOfBranches = await saves.listOfOtherBranches();
+    expect(listOfBranches.map((record) => [record.save_id, record.save_envelope.change_count])).toEqual([[writer.saveId, 3]]);
+    saves.close();
+  });
+
+  it("keeps a branch apart as an other-branch entry, and later writes of it go to that entry", async () => {
+    const { saves } = await openFresh();
+    const mine = await envelope({ changeCount: 8, stints: [["s1", 0], ["s2", 5]] });
+    const stored = await storedSave(saves, mine);
+    const { doc, win } = fakePage();
+    let count = 7;
+    const otherStints = [{ stint_identifier: "s1", first_change_count: 0 }, { stint_identifier: "s3", first_change_count: 5 }];
+    const writer = saves.writerFor(stored.save_id, () => ({ room_code: "BCDF", save_envelope: { ...mine, change_count: count, list_of_hosting_stints: otherStints } }), { intervalMs: 0, doc, win });
+    writer.changed();
+    await writer.flush();
+    count = 10;
+    writer.changed();
+    await writer.flush();
+    writer.stop();
+    expect((await saves.getSave(stored.save_id)).save_envelope).toEqual(mine);
+    expect(writer.saveId === stored.save_id).toBeFalsy();
+    expect((await saves.getSave(writer.saveId)).save_envelope.change_count).toBe(10);
+    expect((await saves.listOfSaves()).length).toBe(2);
+    saves.close();
+  });
+
+  it("keeps a different world apart rather than writing it over a stored save", async () => {
+    const { saves } = await openFresh();
+    const stored = await storedSave(saves, await envelope());
+    const { writer } = await writeThroughWriter(saves, stored.save_id, await envelope({ worldIdentifier: "w-2" }));
+    expect((await saves.getSave(stored.save_id)).save_envelope.world_identifier).toBe("w-1");
+    expect((await saves.getSave(writer.saveId)).save_envelope.world_identifier).toBe("w-2");
+    saves.close();
+  });
+
+  it("R7-1: a room's older world adopted by a promoted phone leaves its newer save S2 intact and reachable", async () => {
+    const { saves } = await openFresh();
+    // S2: the promoted phone played the friend's world two Uses further (stints a, b).
+    const s2 = await storedSave(saves, await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] }));
+    await saves.putTokens(s2.save_id, { playerId: "p-phone", reopenToken: "9999999999.reopen", seatToken: "seat" });
+    // The friend reopened from its own save, an hour behind (stints a, c), and the phone is promoted again.
+    const roomWorld = await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] });
+    const choice = await saves.chooseSaveForAdoptedWorld({ code: "BCDF", playerId: "p-phone", envelope: roomWorld });
+    expect(choice.outcome).toBe("kept_apart");
+    expect(choice.saveId === s2.save_id).toBeFalsy();
+    await writeThroughWriter(saves, choice.saveId, roomWorld);
+    // Even a writer pointed at S2 itself cannot write the older world over it.
+    await writeThroughWriter(saves, s2.save_id, roomWorld);
+    expect((await saves.getSave(s2.save_id)).save_envelope.change_count).toBe(3);
+    expect((await saves.listOfOtherBranches()).some((record) => record.save_id === s2.save_id)).toBeTruthy();
+    // S2 no longer reopens the room: the adopted save holds the room now.
+    expect((await saves.getTokens(s2.save_id)).reopen_token).toBe("");
+    expect(await saves.findSaveOfPlayerInRoom("BCDF", "p-phone")).toBeNull();
+    saves.close();
+  });
+
+  it("continues the kept save when the room's world descends from it", async () => {
+    const { saves } = await openFresh();
+    const s2 = await storedSave(saves, await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] }));
+    await saves.putTokens(s2.save_id, { playerId: "p-phone" });
+    const choice = await saves.chooseSaveForAdoptedWorld({ code: "BCDF", playerId: "p-phone", envelope: await envelope({ changeCount: 5, stints: [["a", 0], ["b", 1], ["d", 3]] }) });
+    expect([choice.outcome, choice.saveId]).toEqual(["continued", s2.save_id]);
+    const fresh = await saves.chooseSaveForAdoptedWorld({ code: "GHJK", playerId: "p-phone", envelope: await envelope() });
+    expect(fresh.outcome).toBe("new");
+    expect(fresh.saveId === s2.save_id).toBeFalsy();
+    saves.close();
+  });
+
+  it("finds a player's save under a former room code too, and never an other-branch entry (R7-m2)", async () => {
+    const { saves } = await openFresh();
+    const moved = await storedSave(saves, await envelope());
+    await saves.putTokens(moved.save_id, { playerId: "p-phone" });
+    await saves.moveToRoomCode(moved.save_id, "MNPQ");
+    expect((await saves.findSaveOfPlayerInRoom("BCDF", "p-phone")).save_id).toBe(moved.save_id);
+    expect((await saves.findSaveOfPlayerInRoom("MNPQ", "p-phone")).save_id).toBe(moved.save_id);
+    await saves.keepAsOtherBranch(moved.save_id);
+    expect(await saves.findSaveOfPlayerInRoom("MNPQ", "p-phone")).toBeNull();
+    saves.close();
+  });
+
+  it("starts from an offered copy in a new save, keeping the host's own copy as an other-branch entry with no reopen token", async () => {
+    const { saves } = await openFresh();
+    const own = await storedSave(saves, await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }));
+    await saves.putTokens(own.save_id, { playerId: "p-friend", reopenToken: "9999999999.reopen", seatToken: "seat-f", listOfSeatedPlayerIds: ["p-friend", "p-phone"] });
+    const offered = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1], ["e", 3]] });
+    const record = await saves.startFromOfferedCopy({ ownSaveId: own.save_id, envelope: offered, roomCode: "BCDF" });
+    expect(record.save_id === own.save_id).toBeFalsy();
+    expect((await saves.getSave(record.save_id)).save_envelope).toEqual(offered);
+    expect((await saves.getSave(own.save_id)).save_envelope.change_count).toBe(1);
+    expect((await saves.getSave(own.save_id)).is_other_branch).toBe(true);
+    const tokens = await saves.getTokens(record.save_id);
+    expect([tokens.player_id, tokens.reopen_token, tokens.seat_token, tokens.list_of_seated_player_ids]).toEqual(["p-friend", "9999999999.reopen", "seat-f", ["p-friend", "p-phone"]]);
+    expect((await saves.getTokens(own.save_id)).reopen_token).toBe("");
+    saves.close();
+  });
+
+  it("finds the newest save of a world for a copy report, leaving other branches out", async () => {
+    const { saves } = await openFresh();
+    await storedSave(saves, await envelope({ changeCount: 2 }));
+    const newest = await storedSave(saves, await envelope({ changeCount: 6, stints: [["s1", 0], ["s2", 3]] }));
+    const branch = await storedSave(saves, await envelope({ changeCount: 40, stints: [["s1", 0], ["s9", 1]] }));
+    await saves.keepAsOtherBranch(branch.save_id);
+    await storedSave(saves, await envelope({ changeCount: 99, worldIdentifier: "w-other" }));
+    expect((await saves.findNewestSaveOfWorld("w-1")).save_id).toBe(newest.save_id);
+    expect(await saves.findNewestSaveOfWorld("w-none")).toBeNull();
     saves.close();
   });
 

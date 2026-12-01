@@ -1,0 +1,203 @@
+import { describe, it, expect } from "./support/runner.js";
+import { DeviceSaves, newSaveId, sha256Hex } from "../kit/device_saves.js";
+import {
+  CopyExchange, copyReportFor, readCopyReport, copyQuestion, COPY_REPORT, COPY_REQUEST, COPY_OFFER, SEND_YOUR_COPY, KEEP_YOUR_COPY,
+} from "../kit/copy_exchange.js";
+import { compareCopiesForSpecs } from "./support/compare_copies.js";
+
+let databaseCounter = 0;
+
+async function openSaves() {
+  databaseCounter += 1;
+  return DeviceSaves.open({
+    game: "quest", compareCopies: compareCopiesForSpecs, databaseName: `amber_game_kit_copy_spec_${Date.now()}_${databaseCounter}`,
+    storage: { persist: () => Promise.resolve(true) },
+  });
+}
+
+async function envelope({ worldIdentifier = "w-1", changeCount = 1, stints = [["a", 0], ["c", 1]], world = { use_count: 1 } } = {}) {
+  const worldJson = JSON.stringify(world);
+  return {
+    kit_format_version: 1, game_identifier: "quest", game_format_version: 1, room_code: "BCDF",
+    world_identifier: worldIdentifier, change_count: changeCount,
+    list_of_hosting_stints: stints.map(([stintIdentifier, firstChangeCount]) => ({ stint_identifier: stintIdentifier, first_change_count: firstChangeCount })),
+    written_at_unix_ms: Date.UTC(2026, 11, 1, 9, 30), world_sha256: await sha256Hex(worldJson), world_json: worldJson,
+  };
+}
+
+// A stand-in for RelayLink: records what the page sends, and plays the relay's
+// delivery (the sender's player id) into the handlers a CopyExchange attached.
+function fakeLink() {
+  const link = {
+    listOfSent: [],
+    handlers: new Map(),
+    on(kind, handler) { this.handlers.set(kind, handler); },
+    send(kind, fields = {}) { this.listOfSent.push({ kind, ...fields }); },
+    deliver(kind, fields) { return this.handlers.get(kind)({ kind, ...fields }); },
+    sentOf(kind) { return this.listOfSent.filter((message) => message.kind === kind); },
+  };
+  return link;
+}
+
+async function phone({ role, hostEnvelope = null }) {
+  const deviceSaves = await openSaves();
+  const link = fakeLink();
+  const heard = { listOfQuestions: [], listOfOffers: [], listOfKept: [], listOfNewerCopies: [] };
+  const exchange = new CopyExchange({
+    link, deviceSaves,
+    isHost: () => role === "host",
+    hostEnvelope: () => hostEnvelope,
+    onAsk: (question) => heard.listOfQuestions.push(question),
+    onOffer: (offered, details) => heard.listOfOffers.push([offered, details]),
+    onCopyKept: (record) => heard.listOfKept.push(record),
+    onNewerCopy: (record) => heard.listOfNewerCopies.push(record),
+    playerLabel: (playerId) => `Player ${playerId}`,
+    formatDate: (ms) => new Date(ms).toISOString().slice(0, 10),
+  });
+  exchange.attach();
+  return { deviceSaves, link, heard, exchange };
+}
+
+async function keepSave(deviceSaves, saveEnvelope) {
+  const record = { save_id: newSaveId(), room_code: "BCDF", list_of_former_room_codes: [], save_envelope: saveEnvelope };
+  await deviceSaves.putSave(record);
+  return record;
+}
+
+describe("copy_exchange", () => {
+  it("reports a joining phone's newest copy of the room's world: world id, change count, stints and date", async () => {
+    const guest = await phone({ role: "guest" });
+    const newer = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] });
+    await keepSave(guest.deviceSaves, newer);
+    await guest.exchange.reportCopy("w-1");
+    const [report] = guest.link.sentOf(COPY_REPORT);
+    expect(JSON.parse(report.body)).toEqual(copyReportFor(newer));
+    expect(Object.keys(JSON.parse(report.body)).sort()).toEqual(["change_count", "list_of_hosting_stints", "world_identifier", "written_at_unix_ms"]);
+    guest.deviceSaves.close();
+  });
+
+  it("sends no report for a world the phone keeps no save of", async () => {
+    const guest = await phone({ role: "guest" });
+    await keepSave(guest.deviceSaves, await envelope({ worldIdentifier: "w-other" }));
+    expect(await guest.exchange.reportCopy("w-1")).toBeNull();
+    expect(guest.link.listOfSent).toEqual([]);
+    guest.deviceSaves.close();
+  });
+
+  it("reads only well-formed reports", () => {
+    expect(readCopyReport("not json")).toBeNull();
+    expect(readCopyReport(JSON.stringify({ world_identifier: "w-1", change_count: -1, list_of_hosting_stints: [], written_at_unix_ms: 1 }))).toBeNull();
+    expect(readCopyReport(JSON.stringify({ world_identifier: "w-1", change_count: 2, list_of_hosting_stints: [{ stint_identifier: 7 }], written_at_unix_ms: 1 }))).toBeNull();
+    expect(readCopyReport(JSON.stringify({ world_identifier: "w-1", change_count: 2, list_of_hosting_stints: [{ stint_identifier: "a", first_change_count: 0 }], written_at_unix_ms: 1 })).change_count).toBe(2);
+  });
+
+  it("asks the host when a guest's copy is a descendant of the room's world", async () => {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0]] }) });
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: JSON.stringify(copyReportFor(await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] }))) });
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions.length).toBe(1);
+    const [question] = host.heard.listOfQuestions;
+    expect([question.playerId, question.relation, question.changesAhead]).toEqual(["p-phone", "descendant", 2]);
+    expect(question.text).toBe("Player p-phone has a save of this adventure from 2026-12-01 with 2 more changes. Play from theirs?");
+    host.deviceSaves.close();
+  });
+
+  it("asks the host for a branch too (the R7-1 case: the host reopened from an older save)", async () => {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }) });
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: JSON.stringify(copyReportFor(await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] }))) });
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions.map((question) => question.relation)).toEqual(["branch"]);
+    host.deviceSaves.close();
+  });
+
+  it("asks nothing for the same copy, an older one, another world, or on a guest's page", async () => {
+    const hostEnvelope = await envelope({ changeCount: 5, stints: [["a", 0], ["c", 1]] });
+    const host = await phone({ role: "host", hostEnvelope });
+    for (const report of [hostEnvelope, await envelope({ changeCount: 3, stints: [["a", 0], ["c", 1]] }), await envelope({ worldIdentifier: "w-2", changeCount: 9 })]) {
+      host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: JSON.stringify(copyReportFor(report)) });
+    }
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions).toEqual([]);
+    const guest = await phone({ role: "guest", hostEnvelope });
+    guest.link.deliver(COPY_REPORT, { player_id: "p-other", body: JSON.stringify(copyReportFor(await envelope({ changeCount: 9, stints: [["a", 0], ["c", 1], ["d", 6]] }))) });
+    await guest.exchange.settled();
+    expect(guest.heard.listOfQuestions).toEqual([]);
+    host.deviceSaves.close();
+    guest.deviceSaves.close();
+  });
+
+  it("on the host's tap, asks that guest alone for its copy and loads the offer it sends", async () => {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }) });
+    const guest = await phone({ role: "guest" });
+    const newer = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]], world: { use_count: 3 } });
+    await keepSave(guest.deviceSaves, newer);
+    await guest.exchange.reportCopy("w-1");
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: guest.link.sentOf(COPY_REPORT)[0].body });
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions[0].accept()).toBe(true);
+    const [request] = host.link.sentOf(COPY_REQUEST);
+    expect([request.to_player_id, JSON.parse(request.body).answer]).toEqual(["p-phone", SEND_YOUR_COPY]);
+    guest.link.deliver(COPY_REQUEST, { player_id: "p-host", body: request.body });
+    await guest.exchange.settled();
+    const [offer] = guest.link.sentOf(COPY_OFFER);
+    expect(JSON.parse(offer.body)).toEqual(newer);
+    expect(await host.exchange.offerArrived({ player_id: "p-phone", body: offer.body })).toBe("loaded");
+    expect(host.heard.listOfOffers.length).toBe(1);
+    expect(host.heard.listOfOffers[0][0]).toEqual(newer);
+    expect(host.heard.listOfOffers[0][1].playerId).toBe("p-phone");
+    // One offer per tap: a second one is not loaded.
+    expect(await host.exchange.offerArrived({ player_id: "p-phone", body: offer.body })).toBe("not_asked_for");
+    host.deviceSaves.close();
+    guest.deviceSaves.close();
+  });
+
+  it("loads no offer the host never tapped for, and none whose world does not match its sha256", async () => {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }) });
+    const newer = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] });
+    expect(await host.exchange.offerArrived({ player_id: "p-phone", body: JSON.stringify(newer) })).toBe("not_asked_for");
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: JSON.stringify(copyReportFor(newer)) });
+    await host.exchange.settled();
+    host.heard.listOfQuestions[0].accept();
+    const tampered = { ...newer, world_json: JSON.stringify({ use_count: 999 }) };
+    expect(await host.exchange.offerArrived({ player_id: "p-phone", body: JSON.stringify(tampered) })).toBe("refused_sha_mismatch");
+    expect(host.heard.listOfOffers).toEqual([]);
+    host.deviceSaves.close();
+  });
+
+  it("on the host's decline, the guest keeps its copy as an other-branch entry and the host receives nothing", async () => {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }) });
+    const guest = await phone({ role: "guest" });
+    const kept = await keepSave(guest.deviceSaves, await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] }));
+    await guest.exchange.reportCopy("w-1");
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: guest.link.sentOf(COPY_REPORT)[0].body });
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions[0].decline()).toBe(true);
+    const [request] = host.link.sentOf(COPY_REQUEST);
+    expect(JSON.parse(request.body).answer).toBe(KEEP_YOUR_COPY);
+    guest.link.deliver(COPY_REQUEST, { player_id: "p-host", body: request.body });
+    await guest.exchange.settled();
+    expect(guest.link.sentOf(COPY_OFFER)).toEqual([]);
+    expect(guest.heard.listOfKept.map((record) => record.save_id)).toEqual([kept.save_id]);
+    const listOfBranches = await guest.deviceSaves.listOfOtherBranches();
+    expect(listOfBranches.map((record) => [record.save_id, record.save_envelope.change_count])).toEqual([[kept.save_id, 3]]);
+    expect(host.heard.listOfQuestions[0].accept()).toBe(false);
+    host.deviceSaves.close();
+    guest.deviceSaves.close();
+  });
+
+  it("tells a guest page when it keeps a newer copy than the room's, and when it no longer does", async () => {
+    const guest = await phone({ role: "guest" });
+    const kept = await keepSave(guest.deviceSaves, await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] }));
+    await guest.exchange.partyCopyArrived(await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }));
+    await guest.exchange.partyCopyArrived(await envelope({ changeCount: 4, stints: [["a", 0], ["b", 1], ["e", 3]] }));
+    expect(guest.heard.listOfNewerCopies.map((record) => record && record.save_id)).toEqual([kept.save_id, null]);
+    guest.deviceSaves.close();
+  });
+
+  it("words the question for a branch with no more changes", () => {
+    expect(copyQuestion({ playerLabel: "Player p-1", date: "2026-12-01", changesAhead: 0 }))
+      .toBe("Player p-1 has a different save of this adventure from 2026-12-01. Play from theirs?");
+    expect(copyQuestion({ playerLabel: "Player p-1", date: "2026-12-01", changesAhead: 1 }))
+      .toBe("Player p-1 has a save of this adventure from 2026-12-01 with 1 more change. Play from theirs?");
+  });
+});

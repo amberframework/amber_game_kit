@@ -114,3 +114,11 @@ body {
 .save-row { width: min(100%, 480px); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding-bottom: 16px; }
 .file-label input { display: none; }
 .save-note { margin: 0; color: var(--muted); width: 100%; }
+
+.copy-prompt { position: absolute; left: 16px; right: 16px; bottom: 16px; padding: 16px; border-radius: 12px; background: var(--panel); color: var(--text); display: grid; gap: 12px; }
+.copy-prompt[hidden] { display: none; }
+.copy-question { margin: 0; }
+.copy-buttons { display: flex; gap: 12px; }
+.other-branches { width: 100%; color: var(--muted); }
+.other-branch-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.other-branch-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

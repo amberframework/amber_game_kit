@@ -85,7 +85,7 @@ describe("guest_seat (review 4, R4-1)", () => {
     storage.setItem(guestSeatKey("sample_game", "GHJK"), JSON.stringify({ player_id: "p-phone", seat_token: "" }));
     expect(readGuestSeat("sample_game", "GHJK", storage)).toBeNull();
   });
-  
+
   it("keeps a seat until the expiry its token carries, past the default lifetime (R6-m1)", () => {
     const storage = memoryStorage();
     const keptAt = Date.UTC(2026, 10, 1);

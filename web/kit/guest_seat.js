@@ -28,13 +28,18 @@ const CODE_PATTERN = /^[A-Z]{4}$/;
 const TOKEN_EXPIRY_PATTERN = /^[1-9][0-9]{0,18}$/;
 export const GUEST_SEAT_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 
-// When *seatToken* stops being good, in milliseconds since the epoch, or null
-// when it names no expiry spelled the way the relay writes one.
-export function seatTokenExpiresAtMs(seatToken) {
-  if (typeof seatToken !== "string") return null;
-  const dot = seatToken.indexOf(".");
-  const expiryText = dot < 0 ? "" : seatToken.slice(0, dot);
+// When a relay token (a seat token or a reopen token, both written
+// "<expiry unix seconds>.<signature>") stops being good, in milliseconds since
+// the epoch, or null when it names no expiry spelled the way the relay writes one.
+export function tokenExpiresAtMs(token) {
+  if (typeof token !== "string") return null;
+  const dot = token.indexOf(".");
+  const expiryText = dot < 0 ? "" : token.slice(0, dot);
   return TOKEN_EXPIRY_PATTERN.test(expiryText) ? Number(expiryText) * 1000 : null;
+}
+
+export function seatTokenExpiresAtMs(seatToken) {
+  return tokenExpiresAtMs(seatToken);
 }
 
 function isKeptSeatLive(seat, now) {

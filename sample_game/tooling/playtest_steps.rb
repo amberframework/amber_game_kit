@@ -21,8 +21,12 @@
 # reopened tab gets its seat back, proven), a phone that keeps its own world
 # after being promoted in a friend's room, and a relay restart with
 # every phone connected, where a guest reaches the new relay before its host
-# and waits for it (design 5.4), and a phone promoted in a friend's room that
-# reopens that room from the invite link after the relay forgot it.
+# and waits for it (design 5.4), a phone promoted in a friend's room that
+# reopens that room from the invite link after the relay forgot it, and the
+# copy exchange (design 5.4 "Copies never replace each other without a tap";
+# review 7, R7-1): the friend reopens first from an older save, the phone
+# that played further joins as a guest, and the friend is asked whether to
+# play from the phone's save, once accepting and once declining.
 class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
   LIST_OF_ARROWS = [%w[ArrowRight ArrowRight], %w[ArrowDown ArrowDown], %w[ArrowLeft ArrowLeft], %w[ArrowUp ArrowUp]].freeze
   # Open floor tiles (column, row) the finger taps, away from the inner wall.
@@ -56,6 +60,8 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     check_guest_tabs_share_one_seat
     check_relay_restart_with_a_guest_back_first(phone)
     check_promoted_join_page_reopens_its_room_after_a_relay_restart
+    check_host_plays_from_a_guests_newer_save_on_a_tap
+    check_declined_newer_save_stays_as_an_other_branch
   end
 
   def play(phone, seconds)
@@ -471,5 +477,113 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
       promoted.eval("sampleGame.isLinkOpen && sampleGame.welcomeCount > 0 && sampleGame.role === 'host' && sampleGame.code === #{code.to_json} && sampleGame.worldIdentifier === #{world_identifier.to_json} && sampleGame.useCount === #{use_count.to_i}") rescue false
     end
     promoted.close
+  end
+
+  # R7-1, accepted: the friend's page is asked about the phone's newer save
+  # and, on the tap, the room continues from the phone's use count; the
+  # friend's own copy stays as an other-branch entry.
+  def check_host_plays_from_a_guests_newer_save_on_a_tap
+    setting = promoted_phone_ahead_of_a_friend_who_reopens_first("copy-accept")
+    return unless setting
+    friend, phone, code = setting
+    friend.tap_element("#copy-accept")
+    playtest.eventually("on the tap, room #{code} continues from the phone's newer save at use count 2", timeout: 20) do
+      friend.eval("sampleGame.role === 'host' && sampleGame.useCount === 2 && sampleGame.copyQuestion === null") &&
+        phone.eval("sampleGame.role === 'guest' && sampleGame.useCount === 2")
+    end
+    friend.tap_element("#use-button")
+    playtest.eventually("the room plays on from the newer count (use count 3 on both phones)", timeout: 10) do
+      friend.eval("sampleGame.useCount") == 3 && phone.eval("sampleGame.useCount") == 3
+    end
+    friend.eval("sampleGame.flushSave()")
+    branches = friend.eval("sampleGame.otherBranchUseCounts()")
+    playtest.check("the friend's own older copy is kept as an other-branch entry", "other branches at use counts #{branches.inspect}") { branches == [0] }
+    playtest.eventually("the phone's newer-save line goes away once the room descends from its save", timeout: 40) { !phone.eval("sampleGame.hasNewerCopyNote") }
+    friend.close
+    phone.close
+  end
+
+  # R7-1, declined: the room stays on the friend's copy, the phone keeps its
+  # newer save as an other-branch entry it lists, and when the friend leaves
+  # and the phone is promoted in the room again, that save still holds use
+  # count 2 (before this fix the promotion wrote the room's older world over it).
+  def check_declined_newer_save_stays_as_an_other_branch
+    setting = promoted_phone_ahead_of_a_friend_who_reopens_first("copy-decline")
+    return unless setting
+    friend, phone, code = setting
+    friend.tap_element("#copy-decline")
+    playtest.eventually("on the decline, the phone keeps its newer save as an other branch it lists", timeout: 20) do
+      phone.eval("sampleGame.otherBranchUseCounts()") == [2] && phone.eval("sampleGame.otherBranchesShown()").length == 1
+    end
+    playtest.check("the room stays on the friend's copy", "use counts #{friend.eval("sampleGame.useCount")} / #{phone.eval("sampleGame.useCount")}") do
+      friend.eval("sampleGame.useCount") == 0 && phone.eval("sampleGame.useCount") == 0
+    end
+    friend.close
+    playtest.eventually("the phone is promoted in room #{code} again", timeout: 30) do
+      phone.eval("sampleGame.role === 'host' && sampleGame.isSaveWriting")
+    end
+    phone.tap_element("#use-button")
+    playtest.eventually("the promoted phone plays the room's world", timeout: 10) { phone.eval("sampleGame.useCount") == 1 }
+    phone.eval("sampleGame.flushSave()")
+    branches = phone.eval("sampleGame.otherBranchUseCounts()")
+    playtest.check("after the promotion the phone's newer save still holds use count 2", "other branches at use counts #{branches.inspect}") { branches.include?(2) }
+    phone.close
+  end
+
+  # A friend hosts a room from a tab of its browser and a phone joins it from
+  # the invite link. The friend's tab closes (its browser storage stays); the
+  # phone is promoted, plays to use count 2 and closes its page. The relay
+  # restarts, so the room leaves its memory; the friend's plain page reopens
+  # the room first from its own save, two Uses behind, and the phone opens the
+  # invite link again and is seated as a guest. Answers [friend, phone, code]
+  # once the friend's page asks about the phone's save, or nil without --serve.
+  def promoted_phone_ahead_of_a_friend_who_reopens_first(label)
+    unless playtest.serving?
+      playtest.check("the #{label} step runs (it needs --serve)") { false }
+      return nil
+    end
+    game_url = @invite_link.sub(/\?join=.*\z/, "")
+    friend = playtest.open_phone("#{label}-friend")
+    friend_tab = friend.open_tab(label: "#{label}-friend-tab")
+    friend_tab.navigate(game_url)
+    playtest.eventually("a friend opens a room for the #{label} step", timeout: 30) do
+      friend_tab.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code.length === 4")
+    end
+    code = friend_tab.eval("sampleGame.code")
+    join_url = "#{game_url}?join=#{code}"
+    phone = playtest.open_phone("#{label}-phone")
+    phone.navigate(join_url)
+    playtest.eventually("a phone joins room #{code} from the invite link and holds a party copy", timeout: 20) do
+      phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{code.to_json} && sampleGame.hasPartyCopy")
+    end
+    friend_tab.eval("sampleGame.flushSave()")
+    friend_tab.close
+    playtest.eventually("the phone is promoted in room #{code} and saves", timeout: 30) do
+      phone.eval("sampleGame.role === 'host' && sampleGame.isSaveWriting")
+    end
+    2.times do
+      phone.tap_element("#use-button")
+      sleep 0.3
+    end
+    playtest.eventually("the promoted phone plays ahead to use count 2", timeout: 10) { phone.eval("sampleGame.useCount") == 2 }
+    phone.eval("sampleGame.flushSave()")
+    phone.navigate("about:blank")
+    playtest.restart_server
+    friend.navigate(game_url)
+    playtest.eventually("the friend reopens room #{code} first, from its own save at use count 0", timeout: 20) do
+      friend.eval("sampleGame.isLinkOpen && sampleGame.welcomeCount > 0 && sampleGame.role === 'host' && sampleGame.code === #{code.to_json} && sampleGame.useCount === 0") rescue false
+    end
+    phone.navigate(join_url)
+    playtest.eventually("the phone opens the invite link again and is seated as a guest in the older world", timeout: 20) do
+      phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{code.to_json} && sampleGame.useCount === 0") rescue false
+    end
+    # The change count counts every applied action (each step a walker takes
+    # too), so the check reads the question's shape, not a number of changes.
+    playtest.eventually("the friend is asked whether to play from the phone's save", timeout: 15) do
+      question = friend.eval("sampleGame.copyQuestion") || ""
+      question.start_with?("Player ") && question.include?(" has a ") && question.end_with?("Play from theirs?")
+    end
+    playtest.eventually("the phone says it has a newer save of this game, with Save to file", timeout: 40) { phone.eval("sampleGame.hasNewerCopyNote") }
+    [friend, phone, code]
   end
 end
