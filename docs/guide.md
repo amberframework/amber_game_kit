@@ -7,14 +7,16 @@ From an empty folder to a game you and a friend play in the same room, using the
 
 ## 1. Get the kit at its release commit
 
-Every new game starts from the kit's `v0.1.0` release commit, written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
+Every new game starts from the kit's `v0.1.0` release. A tag can be moved, so check out the tag, then check that its commit is the one the [v0.1.0 release notes](https://github.com/amberframework/amber_game_kit/releases/tag/v0.1.0) publish on their `Commit:` line, and stop if it is not. The commit is written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
 
 ```sh
 mkdir my_game
 cd my_game
-kit_commit=V0_1_0_RELEASE_COMMIT # the v0.1.0 release fills in its full 40-character commit here
 git clone https://github.com/amberframework/amber_game_kit.git ../amber_game_kit
-git -C ../amber_game_kit checkout --quiet "$kit_commit"
+git -C ../amber_game_kit checkout --quiet v0.1.0
+kit_commit="$(git -C ../amber_game_kit rev-parse HEAD)"
+release_commit="$(curl -fsSL https://api.github.com/repos/amberframework/amber_game_kit/releases/tags/v0.1.0 | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["body"].to_s[/^Commit: (\h{40})\s*$/, 1]')"
+if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo "v0.1.0 is $kit_commit, as the release notes publish"; else echo "STOP: v0.1.0 checked out $kit_commit, the release notes publish '$release_commit'"; fi
 ```
 
 ## 2. Install the pinned toolchain
@@ -59,7 +61,6 @@ Both `shard.lock` files now pin the same kit commit with its checksum. Commit th
 ## 4. Build
 
 ```sh
-/usr/bin/ruby lib/amber_game_kit/tooling/fetch_wasm_toolchain.rb --chrome
 /usr/bin/ruby lib/amber_game_kit/tooling/build_wasm.rb
 /usr/bin/ruby lib/amber_game_kit/tooling/build_web.rb
 cd relay

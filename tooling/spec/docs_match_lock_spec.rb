@@ -37,11 +37,20 @@ describe "the README and the guide" do
     end
   end
 
-  it "start new games from the release commit, not a fixed earlier commit" do
-    kit_commit = @guide[/^kit_commit=(\S+)/, 1]
-    assert_match(/\AV0_1_0_RELEASE_COMMIT\z|\A\h{40}\z/, kit_commit)
-    assert_includes @guide, 'checkout --quiet "$kit_commit"'
+  it "start new games from the release tag, verified against the commit its release notes publish" do
+    version = File.read(File.join(kit_root, "shard.yml"))[/^version: (\S+)/, 1]
+    tag = "v#{version}"
+    assert_includes @guide, "git -C ../amber_game_kit checkout --quiet #{tag}\n"
+    assert_includes @guide, 'kit_commit="$(git -C ../amber_game_kit rev-parse HEAD)"'
+    assert_includes @guide, "https://api.github.com/repos/amberframework/amber_game_kit/releases/tags/#{tag}"
+    assert_includes @guide, '[/^Commit: (\h{40})\s*$/, 1]'
+    assert_includes @guide, '[ "$kit_commit" = "$release_commit" ]'
     assert_includes @guide, 'KIT_COMMIT="$kit_commit"'
-    refute_match(/4483ed1/, @guide)
+    refute_match(/RELEASE_COMMIT|4483ed1/, @guide)
+    refute_match(/^kit_commit=[^"]/, @guide)
+  end
+
+  it "fetch the wasm toolchain once, in step 2" do
+    assert_equal 1, @guide.scan("fetch_wasm_toolchain.rb --chrome").size
   end
 end
