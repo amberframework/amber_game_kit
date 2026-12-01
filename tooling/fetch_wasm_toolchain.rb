@@ -24,7 +24,7 @@ module AmberGameKit
     class HttpsDownloader
       def download(url, path)
         raise Refusal, "#{url} is not an https URL" unless url.start_with?("https://")
-        is_ok = system("curl", "-fsSL", "--proto", "=https", "--retry", "3", "-A", PUBLIC_USER_AGENT, "-o", path, url)
+        is_ok = system("curl", "-fsSL", "--proto", "=https", "--retry", "5", "--retry-all-errors", "--retry-delay", "5", "-A", PUBLIC_USER_AGENT, "-o", path, url)
         raise Refusal, "download failed: #{url}" unless is_ok
       end
     end

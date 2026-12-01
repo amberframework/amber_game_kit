@@ -27,7 +27,7 @@ module AmberGameKit
     # through one), with the public contact in the User-Agent.
     class SysrootDownloader
       def download(url, path)
-        is_ok = system("curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "-A", PUBLIC_USER_AGENT, "-o", path, url)
+        is_ok = system("curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "5", "--retry-all-errors", "--retry-delay", "5", "-A", PUBLIC_USER_AGENT, "-o", path, url)
         raise Refusal, "download failed: #{url}" unless is_ok
       end
     end

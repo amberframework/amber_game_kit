@@ -75,7 +75,7 @@ module AmberGameKit
       end
 
       def download_bottle(url, path)
-        is_ok = system("curl", "-fsSL", "--proto", "=https", "--retry", "3", "-A", PUBLIC_USER_AGENT,
+        is_ok = system("curl", "-fsSL", "--proto", "=https", "--retry", "5", "--retry-all-errors", "--retry-delay", "5", "-A", PUBLIC_USER_AGENT,
                        "-H", "Authorization: Bearer #{GHCR_ANONYMOUS_TOKEN}", "-o", path, url)
         raise Refusal, "download failed: #{url}" unless is_ok
       end
