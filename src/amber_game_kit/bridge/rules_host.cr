@@ -6,7 +6,20 @@ module AmberGameKit::Bridge
   #
   # *W* includes `AmberGameKit::Rules::World`, *A* is the action JSON type,
   # and *P* answers `P.place(index : Int32) : AmberGameKit::Movement::TileGrid`.
+  #
+  # Every method here sits under a wasm `fun`: an exception that escaped one
+  # would trap the instance and end play on that phone. So each answers a
+  # refusal for any error the game's code raises (its rules, its places, its
+  # save migrations): 0 or `LoadOutcome::Refused` for a number, the game's
+  # unreadable-action refusal for `apply`, `NO_ANSWER` ("null") for JSON, an
+  # empty route, an unreadable comparison, and a step that stays put.
   class RulesHost(W, A, P)
+    # The JSON a string export answers when game code raised.
+    NO_ANSWER = "null"
+    # The longest frame `advance` passes on; a larger, negative or non-finite
+    # elapsed time is clamped so game code never sees it.
+    MAX_ELAPSED_MS = 1_000.0
+
     getter game_identifier : String
     getter input_buffer : InputBuffer
     getter answer_holder : AnswerHolder = AnswerHolder.new
@@ -26,25 +39,34 @@ module AmberGameKit::Bridge
 
     def world_json : String
       world.to_json
+    rescue Exception
+      NO_ANSWER
     end
 
     # Replaces the world from plain world JSON (a snapshot); the history stays.
     def load_world(length : Int32) : Int32
       @world = W.from_json(input_buffer.text(length))
       1
-    rescue JSON::ParseException | JSON::SerializableError
+    rescue Exception
       0
     end
 
     def new_world : Int32
-      @world = W.new
+      fresh_world = W.new
+      @world = fresh_world
       @history = Saves::WorldHistory.begin_new_world
       1
+    rescue Exception
+      0
     end
 
+    # Moves the world on by *elapsed_ms*, clamped to 0..`MAX_ELAPSED_MS` (0
+    # for NaN or an infinity).
     def advance(elapsed_ms : Float64) : Int32
-      world.advance(elapsed_ms)
+      world.advance(elapsed_ms.finite? ? elapsed_ms.clamp(0.0, MAX_ELAPSED_MS) : 0.0)
       1
+    rescue Exception
+      0
     end
 
     def apply(length : Int32) : String
@@ -52,14 +74,16 @@ module AmberGameKit::Bridge
       result = world.apply(action)
       @history = history.after_one_change if result.accepted?
       result.to_json
-    rescue JSON::ParseException | JSON::SerializableError
-      world.refusal_for_an_unreadable_action.to_json
+    rescue Exception
+      refusal_for_an_unreadable_action
     end
 
     # The world in a `SaveEnvelope`; the input buffer holds the room code.
     def save_json(length : Int32) : String
       Saves::SaveEnvelope.new(game_identifier, W.save_format_migration.current_version, input_buffer.text(length),
         history.world_identifier, history.change_count, history.list_of_hosting_stints, Time.utc.to_unix_ms, world.to_json).to_json
+    rescue Exception
+      NO_ANSWER
     end
 
     # Loads a save from the input buffer, running format migrations; this
@@ -69,34 +93,52 @@ module AmberGameKit::Bridge
       envelope = result.envelope
       return result.outcome unless envelope
 
-      @world = W.from_json(envelope.world_json)
+      loaded_world = W.from_json(envelope.world_json)
+      @world = loaded_world
       @history = Saves::WorldHistory.continue_from(envelope)
       Saves::LoadOutcome::Loaded
-    rescue JSON::ParseException | JSON::SerializableError
+    rescue Exception
       Saves::LoadOutcome::Refused
     end
 
+    # Slides the feet along the walls of place *place_index*. When the place
+    # or the numbers make game code raise, the feet stay where they were, on
+    # column and row -1, with no doorway.
     def step(place_index : Int32, feet_x : Float64, feet_y : Float64, delta_x : Float64, delta_y : Float64) : StepResult
       grid = P.place(place_index)
       feet = Movement::SlideAlongWalls.new(grid, feet_x, feet_y, delta_x, delta_y).perform
       column = grid.column_at(feet.x)
       row = grid.row_at(feet.y)
       step_result.record(feet, column, row, grid.doorway_at(column, row))
+    rescue Exception
+      step_result.record(Movement::Point.new(feet_x, feet_y), -1, -1, nil)
     end
 
     def route(place_index : Int32, feet_x : Float64, feet_y : Float64, goal_column : Int32, goal_row : Int32) : String
       Movement::FindRouteToTile.new(P.place(place_index), feet_x, feet_y, goal_column, goal_row).perform.to_json
+    rescue Exception
+      "[]"
     end
 
     def action_manifest : String
       W.action_set.manifest.to_json
+    rescue Exception
+      NO_ANSWER
     end
 
     def compare_copies(length : Int32) : String
       pair = CopyPair.from_json(input_buffer.text(length))
       CopyComparison.new(true, Saves::CompareCopies.new(pair.first_envelope, pair.second_envelope).perform).to_json
-    rescue JSON::ParseException | JSON::SerializableError
+    rescue Exception
       CopyComparison.new(false, Saves::CopyRelation::DifferentWorld).to_json
+    end
+
+    # The game's own refusal for an action it could not read, or the kit's
+    # plain one when the game's raises too.
+    private def refusal_for_an_unreadable_action : String
+      world.refusal_for_an_unreadable_action.to_json
+    rescue Exception
+      %({"accepted":false})
     end
   end
 end

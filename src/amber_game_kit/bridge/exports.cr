@@ -79,6 +79,8 @@ module AmberGameKit::Bridge
   # Emits one game-specific export that answers a `String` through the same
   # answer holder. The block may take the game's `RulesHost` (for the world
   # and the input buffer); `export_rules` must be called for the same prefix.
+  # When the block raises, the export answers `RulesHost::NO_ANSWER` ("null")
+  # instead of trapping the wasm instance.
   #
   # ```
   # AmberGameKit::Bridge.export_json("quest", "prompt", place_index : Int32, length : Int32) do |rules|
@@ -95,6 +97,8 @@ module AmberGameKit::Bridge
       {% end %}
       %answer = begin
         {{block.body}}
+      rescue Exception
+        ::AmberGameKit::Bridge::RulesHost::NO_ANSWER
       end
       {{host}}.answer(%answer)
     end
