@@ -248,11 +248,11 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
       second_tab.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.isSeatProven && sampleGame.playerId === #{guest_player_id.to_json}")
     end
     playtest.eventually("the first tab says the game is open in another tab", timeout: 10) do
-      guest.eval("!sampleGame.isLinkOpen && sampleGame.statusText === 'This game is open in another tab'")
+      guest.eval("!sampleGame.isLinkOpen && document.getElementById('status-line').textContent === 'This game is open in another tab'")
     end
     sleep 2
-    playtest.check("the first tab stays stopped (no reconnect loop)", guest.eval("sampleGame.statusText")) do
-      guest.eval("!sampleGame.isLinkOpen && sampleGame.statusText === 'This game is open in another tab'")
+    playtest.check("the first tab stays stopped (no reconnect loop)", guest.eval("document.getElementById('status-line').textContent")) do
+      guest.eval("!sampleGame.isLinkOpen && document.getElementById('status-line').textContent === 'This game is open in another tab'")
     end
     guest.navigate("about:blank")
     second_tab.close
@@ -292,15 +292,16 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     phone.emulate_network("offline")
     playtest.restart_server
     playtest.eventually("the guest reaches the restarted relay first and waits for the host", timeout: 20) do
-      guest.eval("sampleGame.statusText") == "Waiting for the host to come back"
+      guest.eval("document.getElementById('status-line').textContent") == "Waiting for the host to come back"
     end
     phone.emulate_network("fast_4g")
     host_back_at = nil
     guest_back_at = nil
     deadline = Time.now + 30
     until (host_back_at && guest_back_at) || Time.now > deadline
-      host_back_at ||= Time.now if phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{@room_code.to_json}")
-      guest_back_at ||= Time.now if guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{@room_code.to_json} && sampleGame.useCount === #{use_count.to_i} && sampleGame.statusText.startsWith('Room ')")
+      # A page between loads cannot answer; that poll counts as not back yet.
+      host_back_at ||= Time.now if (phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{@room_code.to_json}") rescue false)
+      guest_back_at ||= Time.now if (guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{@room_code.to_json} && sampleGame.useCount === #{use_count.to_i} && document.getElementById('status-line').textContent.startsWith('Room ')") rescue false)
       sleep 0.1
     end
     playtest.check("the host reopens room #{@room_code} after the relay restart") { host_back_at }
