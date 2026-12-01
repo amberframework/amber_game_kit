@@ -105,12 +105,13 @@ describe "verify_toolchain" do
     File.realpath(File.join(@dir, "Cellar", "agent-crystal", @lock["crystal_alpha"]["pkg_version"]))
   end
 
-  def verify
-    AmberGameKit::Tooling::VerifyPinnedToolchain.new(lock: @lock, machine: @machine, toolchain_dir: @toolchain, game_root: @game).perform
+  def verify(is_linux_relay_checked: false)
+    AmberGameKit::Tooling::VerifyPinnedToolchain.new(lock: @lock, machine: @machine, toolchain_dir: @toolchain, game_root: @game,
+                                                     is_linux_relay_checked: is_linux_relay_checked).perform
   end
 
-  def refusal
-    assert_raises(AmberGameKit::Tooling::Refusal) { verify }.message
+  def refusal(is_linux_relay_checked: false)
+    assert_raises(AmberGameKit::Tooling::Refusal) { verify(is_linux_relay_checked: is_linux_relay_checked) }.message
   end
 
   it "passes a machine that matches the lock" do
@@ -243,9 +244,24 @@ describe "verify_toolchain" do
     assert_match(/chrome_for_testing is missing: .* \(run fetch_wasm_toolchain.rb --chrome\)/, refusal)
   end
 
-  it "refuses a Linux relay linker that prints another version" do
+  it "refuses a Linux relay linker that prints another version when the Linux relay is checked" do
     write_script(@linker_bin, "ld.lld", "Homebrew LLD 23.1.2 (compatible with GNU linkers)")
-    assert_match(%r{lld@21/21.1.8_1/bin/ld.lld --version printed "Homebrew LLD 23.1.2 .*", lock says "Homebrew LLD 21.1.8}, refusal)
+    assert_match(%r{lld@21/21.1.8_1/bin/ld.lld --version printed "Homebrew LLD 23.1.2 .*", lock says "Homebrew LLD 21.1.8}, refusal(is_linux_relay_checked: true))
+  end
+
+  it "passes a wasm-only machine without lld@21, and refuses it when the Linux relay is checked" do
+    @machine.opt_keg_by_name.delete("lld@21")
+    result = verify
+    refute(result.list_of_passes.any? { |line| line.include?("lld@21") || line.include?("Linux relay linker") })
+    message = refusal(is_linux_relay_checked: true)
+    assert_match(/Homebrew dependency lld@21 is not installed/, message)
+    assert_match(/the Linux relay linker lld@21 is not installed/, message)
+  end
+
+  it "checks lld@21 and the Linux relay linker under --linux-relay" do
+    result = verify(is_linux_relay_checked: true)
+    assert_includes result.list_of_passes, "lld@21 21.1.8_1 (#{@machine.opt_keg_by_name["lld@21"]})"
+    assert(result.list_of_passes.any? { |line| line.start_with?("Linux relay linker: Homebrew LLD 21.1.8") })
   end
 
   it "refuses a missing toolchain tree and a missing receipt" do

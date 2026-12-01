@@ -277,7 +277,7 @@ if $PROGRAM_NAME == __FILE__
       exec(*ssh, "bash", "-c", checks.shellescape)
     end
     is_dry_run = AmberGameKit::Tooling.take_flag?(arguments, "--dry-run")
-    system("/usr/bin/ruby", File.join(__dir__, "verify_toolchain.rb"), "--game-root", game_root) or raise AmberGameKit::Tooling::Refusal, "toolchain check failed"
+    system("/usr/bin/ruby", File.join(__dir__, "verify_toolchain.rb"), "--game-root", game_root, "--linux-relay") or raise AmberGameKit::Tooling::Refusal, "toolchain check failed"
     commit = AmberGameKit::Tooling.git_head(game_root)
     AmberGameKit::Tooling::RefuseUnsafeRelease.new(game_root: game_root, config: config, kit_root: AmberGameKit::Tooling::KIT_ROOT,
                                                    commit: commit, is_dry_run: is_dry_run).perform

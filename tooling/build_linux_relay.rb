@@ -13,7 +13,7 @@ AmberGameKit::Tooling.run_command_line do
   game_root = AmberGameKit::Tooling.take_game_root(arguments)
   entry = File.expand_path(AmberGameKit::Tooling.take_option(arguments, "--entry", "relay/src/relay.cr"), game_root)
   raise AmberGameKit::Tooling::Refusal, "missing relay entry #{entry}" unless File.exist?(entry)
-  system("/usr/bin/ruby", File.join(__dir__, "verify_toolchain.rb"), "--game-root", game_root) or raise AmberGameKit::Tooling::Refusal, "toolchain check failed"
+  system("/usr/bin/ruby", File.join(__dir__, "verify_toolchain.rb"), "--game-root", game_root, "--linux-relay") or raise AmberGameKit::Tooling::Refusal, "toolchain check failed"
   out = File.join(game_root, "build", "relay-linux-amd64")
   FileUtils.mkdir_p(File.dirname(out))
   Dir.chdir(File.join(game_root, "relay")) do

@@ -2,7 +2,7 @@
 # Checks every pinned tool against toolchain.lock.json and stops on the first
 # run with any mismatch. Every build, playtest, soak, deploy and CI job runs it first.
 #
-#   /usr/bin/ruby lib/amber_game_kit/tooling/verify_toolchain.rb [--toolchain-dir DIR] [--game-root DIR]
+#   /usr/bin/ruby lib/amber_game_kit/tooling/verify_toolchain.rb [--toolchain-dir DIR] [--game-root DIR] [--linux-relay]
 #
 # Checks:
 # - crystal-alpha comes from the pinned agent-crystal formula at the pinned
@@ -23,8 +23,10 @@
 #   toolchain's binaryen/bin first) is the toolchain's own when it has one,
 #   and prints the pinned version.
 # - wasm-ld: the first wasm-ld on the build PATH is the WASI SDK's own.
-# - the Linux relay's linker (ld.lld from the locked lld@21 keg) prints the
-#   locked version line.
+# - with --linux-relay only (build_linux_relay.rb and deploy.rb pass it): the
+#   Linux relay's linker, ld.lld from the locked lld@21 keg, is installed
+#   from its bottle and prints the locked version line. A wasm-only build
+#   never needs it.
 # - the WASI SDK, wasm32 library, binaryen and Chrome for Testing trees exist
 #   in the toolchain directory, the fetch receipt names each locked archive
 #   sha256, and each tree still hashes to the tree sha256 the receipt
@@ -147,12 +149,13 @@ module AmberGameKit
     class VerifyPinnedToolchain
       attr_reader :list_of_problems, :list_of_notes, :list_of_passes
 
-      def initialize(lock:, machine:, toolchain_dir:, game_root:, is_override_dir: false)
+      def initialize(lock:, machine:, toolchain_dir:, game_root:, is_override_dir: false, is_linux_relay_checked: false)
         @lock = lock
         @machine = machine
         @toolchain_dir = toolchain_dir
         @game_root = game_root
         @is_override_dir = is_override_dir
+        @is_linux_relay_checked = is_linux_relay_checked
       end
 
       def perform
@@ -164,7 +167,7 @@ module AmberGameKit
         check_homebrew_dependencies
         check_wasm_opt
         check_wasm_ld
-        check_linux_linker
+        check_linux_linker if @is_linux_relay_checked
         check_toolchain_trees
         check_chrome
         check_ruby
@@ -252,6 +255,8 @@ module AmberGameKit
       # the same version.
       def check_homebrew_dependencies
         list_of_dependencies = @lock.fetch("list_of_homebrew_dependencies")
+        linker_formula = @lock.fetch("linux_sysroot").fetch("linker").fetch("formula")
+        list_of_dependencies = list_of_dependencies.reject { |pin| pin["formula"] == linker_formula } unless @is_linux_relay_checked
         host_tag = @machine.bottle_platform
         crystal_receipt = crystal_alpha_receipt
         list_of_dependencies.each do |pin|
@@ -396,8 +401,10 @@ module AmberGameKit
       game_root = take_game_root(arguments)
       lock = toolchain_lock(kit_root)
       override = take_option(arguments, "--toolchain-dir")
+      is_linux_relay_checked = take_flag?(arguments, "--linux-relay")
       toolchain_dir = override ? File.expand_path(override) : default_toolchain_dir(lock)
-      verify = VerifyPinnedToolchain.new(lock: lock, machine: machine, toolchain_dir: toolchain_dir, game_root: game_root, is_override_dir: !override.nil?)
+      verify = VerifyPinnedToolchain.new(lock: lock, machine: machine, toolchain_dir: toolchain_dir, game_root: game_root, is_override_dir: !override.nil?,
+                                           is_linux_relay_checked: is_linux_relay_checked)
       begin
         verify.perform
       ensure

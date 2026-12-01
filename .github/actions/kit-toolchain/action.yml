@@ -45,4 +45,4 @@ runs:
       run: /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome --github-env "$GITHUB_ENV"
     - name: Verify the toolchain against toolchain.lock.json
       shell: bash
-      run: /usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game
+      run: /usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game --linux-relay
