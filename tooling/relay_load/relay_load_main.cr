@@ -4,7 +4,7 @@
 # relay_load.cr, which specs require without starting a run.
 #
 #   crystal-alpha build --release -Dpreview_mt -Dexecution_context lib/amber_game_kit/tooling/relay_load/relay_load_main.cr -o build/relay_load
-#   build/relay_load --url ws://127.0.0.1:3917/my_game/ws --relay-pid 1234 --form legacy
+#   build/relay_load --url ws://127.0.0.1:4232/sample_game/ws --relay-pid 1234 --form keyed
 require "option_parser"
 require "./relay_load"
 
@@ -26,7 +26,10 @@ OptionParser.parse do |parser|
     settings.tcp_nodelay = value == "on"
   end
   parser.on("--place NAME", "the place name simulated phones walk in (default start)") { |value| settings.place_name = value }
-  parser.on("--form FORM", "legacy or compact positions") { |value| settings.position_form = value }
+  parser.on("--form FORM", "keyed (a JSON object, the default) or compact (a JSON array) position bodies") do |value|
+    abort "--form takes #{RelayLoad::LIST_OF_POSITION_FORMS.join(" or ")}" unless RelayLoad::LIST_OF_POSITION_FORMS.includes?(value)
+    settings.position_form = value
+  end
   parser.on("--positions-per-second N", "each phone's position rate while walking") { |value| settings.positions_per_second = value.to_f }
   parser.on("--snapshots-per-second N", "each host's world rate while any screen is relay-fed (default #{RelayLoad::DEFAULT_SNAPSHOTS_PER_SECOND}, measured active play)") do |value|
     settings.snapshots_per_second = value.to_f
@@ -56,8 +59,7 @@ OptionParser.parse do |parser|
     has_given_turn = true
   end
   parser.on("--relay-only-share F", "share of p2p GAMES in which no link opens (0 to 1)") { |value| settings.relay_only_share = value.to_f }
-  parser.on("--relay-only-screen-share F", "share of p2p SCREENS (guests and TVs) whose link never opens (0 to 1)") { |value| settings.relay_only_screen_share = value.to_f }
-  parser.on("--relay-only-tv", "the screen share counts TVs only, and a failing TV declines its offer") { settings.is_tv_the_failing_screen = true }
+  parser.on("--relay-only-screen-share F", "share of p2p GUESTS whose link never opens (0 to 1)") { |value| settings.relay_only_screen_share = value.to_f }
   parser.on("--game-offset N", "added to every game number (one range per generator process)") { |value| settings.game_offset = value.to_i }
   parser.on("--generator-cpu-limit N", "stop when the generator uses this much CPU (percent of one core)") { |value| settings.generator_cpu_limit_percent = value.to_f }
 end

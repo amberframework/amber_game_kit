@@ -12,15 +12,21 @@
 #
 #   /usr/bin/ruby lib/amber_game_kit/tooling/relay_load/run_capacity.rb [--modes direct,caddy,beryl] [--generators N] [--beryl-relay PATH] RELAY_BINARY RELAY_DIR CADDY_BINARY GENERATOR OUT_DIR LABEL WS_PATH [generator args...]
 #
-# The relay runs with production settings except the game cap, which is lifted
-# (AMBER_GAME_LIMITS_MAX_ACTIVE_GAMES) so the ramp measures the relay, not the cap.
+# The relay runs with production settings except the caps that would turn the
+# ramp's games away before the relay strains, so the ramp measures the relay,
+# not the caps: every generator socket comes from one loopback address, so the
+# per-network caps (connections, rooms opened an hour) are lifted, and so are
+# the game cap, the rooms held in memory and the game_cost budget (its game
+# counts are lists, which an AMBER_* variable cannot set). The runner writes
+# them into <out_dir>/relay_home-<label>/config/environments/production.yml
+# beside links to everything else in RELAY_DIR, and starts the relay there.
 # Every process it starts is stopped by its own pid when the run ends.
 #
 # Each loopback connection takes an ephemeral port (macOS: 49152-65535, about
-# 16,000 per local address). Behind Caddy every game holds ten (five sockets to
-# Caddy, five from Caddy to the relay), so in caddy mode the relay listens on
+# 16,000 per local address). Behind Caddy every game holds eight (four sockets
+# to Caddy, four from Caddy to the relay), so in caddy mode the relay listens on
 # ::1 and Caddy dials it there; the two legs then draw on separate port pools
-# and the ramp reaches about 3,200 games instead of 1,600. Between modes the
+# and the ramp reaches about 4,000 games instead of 2,000. Between modes the
 # runner waits out TIME_WAIT (CADDY_MODE_PAUSE) so one mode's closed sockets do
 # not hold the next one's ports.
 #
@@ -51,6 +57,7 @@
 #   crystal-alpha build --release -Dpreview_mt -Dexecution_context lib/amber_game_kit/tooling/relay_load/relay_load_main.cr -o build/relay_load
 require "fileutils"
 require "json"
+require "yaml"
 require_relative "generator_reports"
 
 list_of_modes = %w[direct caddy beryl]
@@ -86,7 +93,7 @@ CADDY_PORT = 8443
 BERYL_PORT = 8444
 health_path = ws_path.sub(%r{/ws\z}, "/health")
 
-# Each game holds five sockets on both ends; the default 256 open files runs
+# Each game holds four sockets on both ends; the default 256 open files runs
 # out at about 50 games.
 [65_536, 32_768, 16_384, 10_240].each do |limit|
   begin
@@ -106,12 +113,47 @@ def wait_for(url, ca_file = nil)
   abort "no answer from #{url}"
 end
 
+# The caps lifted for a capacity run (see the top of this file).
+LIFTED_CAP = 1_000_000
+LIST_OF_LIFTED_GAME_LIMITS = %w[max_active_games max_rooms_in_memory max_connections_per_network
+                                max_new_rooms_per_network_per_hour].freeze
+
+# A directory the relay runs in: RELAY_DIR's entries linked, except
+# config/environments/production.yml, written with the caps lifted.
+def prepare_relay_home(relay_dir, out_dir, label)
+  relay_home = File.join(out_dir, "relay_home-#{label}")
+  FileUtils.rm_rf(relay_home)
+  environments = File.join(relay_home, "config", "environments")
+  FileUtils.mkdir_p(environments)
+  link_entries(relay_dir, relay_home, %w[config])
+  link_entries(File.join(relay_dir, "config"), File.join(relay_home, "config"), %w[environments])
+  link_entries(File.join(relay_dir, "config", "environments"), environments, %w[production.yml])
+  production = File.join(relay_dir, "config", "environments", "production.yml")
+  settings = File.exist?(production) ? (YAML.safe_load(File.read(production)) || {}) : {}
+  game_limits = settings["game_limits"] || {}
+  LIST_OF_LIFTED_GAME_LIMITS.each { |key| game_limits[key] = LIFTED_CAP }
+  settings["game_limits"] = game_limits
+  shares = [0.10, 0.25, 0.50, 1.0]
+  settings["game_cost"] = { "list_of_relay_only_shares" => shares,
+                            "list_of_games_on_tls_listener" => shares.map { LIFTED_CAP.to_f },
+                            "list_of_games_through_proxy" => shares.map { LIFTED_CAP.to_f } }
+  File.write(File.join(environments, "production.yml"), settings.to_yaml)
+  relay_home
+end
+
+def link_entries(from_dir, to_dir, list_of_skipped)
+  return unless Dir.exist?(from_dir)
+  Dir.children(from_dir).each do |name|
+    next if list_of_skipped.include?(name)
+    File.symlink(File.join(from_dir, name), File.join(to_dir, name))
+  end
+end
+
 def start_relay(relay_binary, relay_dir, out_dir, label, health_url, extra_env = {}, ca_file = nil)
   env = { "AMBER_ENV" => "production", "AMBER_SERVER_HOST" => "127.0.0.1", "AMBER_SERVER_PORT" => RELAY_PORT.to_s,
           "AMBER_SERVER_SECRET_KEY_BASE" => "0" * 64, "AMBER_LOGGING_COLORIZE" => "false",
-          "AMBER_LOGGING_SEVERITY" => "warn", "AMBER_GAME_LIMITS_MAX_ACTIVE_GAMES" => "1000000",
-          "QUEST_SAVE_DIR" => File.join(out_dir, "saves-#{label}") }.merge(extra_env)
-  pid = Process.spawn(env, relay_binary, chdir: relay_dir, out: [File.join(out_dir, "#{label}-relay.log"), "a"], err: [:child, :out])
+          "AMBER_LOGGING_SEVERITY" => "warn" }.merge(extra_env)
+  pid = Process.spawn(env, relay_binary, chdir: prepare_relay_home(relay_dir, out_dir, label), out: [File.join(out_dir, "#{label}-relay.log"), "a"], err: [:child, :out])
   is_ready = false
   begin
     wait_for(health_url, ca_file)

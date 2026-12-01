@@ -1,10 +1,13 @@
-# Opens simulated co-op games against a running relay and adds more until the
-# relay strains: p95 delivery latency past its limit, or the relay (plus Caddy
-# when there is one) using 80% of one core. Each game is a host phone, three
-# guest phones and one TV, speaking the relay's real protocol (start, join, watch, me, snapshot).
+# Opens simulated co-op games against a running kit relay and adds more until
+# the relay strains: p95 delivery latency past its limit, or the relay (plus
+# Caddy when there is one) using 80% of one core. Each game is a host phone
+# and three guest phones (a kit room seats four), speaking the kit relay's
+# protocol: the host sends `open` with its world id and world, each guest
+# sends `join` with the welcome's code, then the host sends `snapshot` and
+# every phone sends `position`.
 #
 #   crystal-alpha build --release -Dpreview_mt -Dexecution_context lib/amber_game_kit/tooling/relay_load/relay_load_main.cr -o build/relay_load
-#   build/relay_load --url ws://127.0.0.1:3917/my_game/ws --relay-pid 1234 --form legacy
+#   build/relay_load --url ws://127.0.0.1:4232/sample_game/ws --relay-pid 1234 --form keyed
 #
 # Every position, world and signal carries the generator's send time (`t`, in
 # ms on one monotonic clock), so a receiving socket measures delivery latency
@@ -17,35 +20,37 @@
 # browsers set it on their WebSockets (`--tcp-nodelay on`, the default);
 # `--tcp-nodelay off` leaves Nagle on, as `HTTP::WebSocket.new(host, ...)` does.
 #
-# `--p2p direct` (or `turn`) plays phones whose direct links open: the host
-# offers each screen a link when the relay introduces it (`peer_joined`,
-# `watcher_joined`), both ends trade an answer and candidate batches through
-# the relay, the screen reports `rtc_status`, and from then on positions go
-# over the (simulated) channel instead of the relay. World snapshots still go
-# to the relay, paced by channel state (see Snapshots below), as `web/js/main.js`
-# on gr1/snapshot-rate does.
+# Tokens: every phone keeps the `seat_token` its `welcome` carried, and the
+# host keeps the `reopen_token` from `welcome`, `role` and `reopen_token`. A
+# phone whose socket closes while the run goes on comes back as
+# web/kit/relay_link.js does: a guest `join`s with its seat token, a host
+# `open`s its code with its reopen token (and is seated as a guest when the
+# relay handed the host role on meanwhile). A phone answers `role` by taking
+# up the host's sending. Kinds the generator has no use for are ignored.
 #
-# Failed links, as web/js/direct_links.js plays them:
-# - `--relay-only-screen-share F` counts screens: each guest or TV stays
-#   relay-fed with probability F (spread evenly through the ramp).
-#   `--relay-only-tv` puts every failure on the TVs (the share then counts
-#   TVs), and a failing TV declines the offer, as a screen that does not want
-#   a link does (direct_links.js receiveOffer).
-# - `--relay-only-share F` counts games: no screen in the game opens a link.
+# `--p2p direct` (or `turn`) plays phones whose direct links open: the host
+# offers each guest a link when the relay introduces it (`peer_joined`), both
+# ends trade an answer and candidate batches as `direct_link_signal`
+# envelopes (body `{signal, data}`, as web/kit/direct_links.js sends them),
+# the guest reports `rtc_status` and `rtc_open_time`, and from then on its
+# positions go over the (simulated) channel instead of the relay, which stops
+# sending it `snapshot` and `position`. World snapshots still go to the
+# relay, paced by channel state (see Snapshots below).
+#
+# Failed links, as web/kit/direct_links.js plays them:
+# - `--relay-only-screen-share F` counts guests: each stays relay-fed with
+#   probability F (spread evenly through the ramp).
+# - `--relay-only-share F` counts games: no guest in the game opens a link.
 # A failing guest trades the offer, answer and candidates; after 4 s the host
 # sends a closed offer and, only with `--turn on`, retries through TURN once.
-# While any screen in a game is relay-fed the host sends its own `me` and,
-# every 100 ms, a `relayed_me` with the positions its channel guests sent
-# since the last one (main.js `fanOutPositions`).
+# While any guest in a game is relay-fed the host sends its own position.
 #
 # `--turn off` (the production setting: no STUN or TURN server) means host
 # (mDNS) candidates only and no TURN retry.
 #
-# Snapshots: `--snapshots-per-second` while any screen in the game is
-# relay-fed, `--snapshots-per-second-all-channel` while every screen is on a
-# channel. This is the pacing of the gr1/snapshot-rate client (a backup
-# snapshot at most once a second while every screen is on a channel, planter
-# growth in 24ths); the main.js before that branch sends every change.
+# Snapshots: `--snapshots-per-second` while any guest in the game is
+# relay-fed, `--snapshots-per-second-all-channel` while every guest is on a
+# channel (a backup snapshot at most once a second, planter growth in 24ths).
 require "http/web_socket"
 require "json"
 
@@ -140,10 +145,12 @@ module RelayLoad
   DEFAULT_SNAPSHOTS_PER_SECOND             = 2.61
   DEFAULT_SNAPSHOTS_PER_SECOND_ALL_CHANNEL = 0.86
   DEFAULT_SNAPSHOT_RATES_SOURCE            = "defaults: rates.md, gr1/snapshot-rate client (planter growth in 24ths, commit 07c064b), active play"
+  # The position bodies `--form` names.
+  LIST_OF_POSITION_FORMS = %w[keyed compact]
 
   # What one run is asked to do.
   class RunSettings
-    property relay_url : String = "ws://127.0.0.1:3917/my_game/ws"
+    property relay_url : String = "ws://127.0.0.1:4232/sample_game/ws"
     # The place every simulated phone walks in (the game's own place name).
     property place_name : String = "start"
     property relay_pid : Int64 = 0
@@ -153,12 +160,12 @@ module RelayLoad
     # Whether each generator socket sets TCP_NODELAY, as browsers do on
     # their WebSockets (`--tcp-nodelay on`, the default).
     property? tcp_nodelay : Bool = true
-    # legacy: keyed JSON `me` at 12.5 a second, one `peer` per position.
-    # compact: array `me` at 6 a second, combined `peers` per tick.
-    property position_form : String = "legacy"
+    # keyed: a JSON object `position` body at 12.5 a second.
+    # compact: a JSON array `position` body at 6 a second.
+    property position_form : String = "keyed"
     property positions_per_second : Float64 = 12.5
-    # The host's world rate to the relay while any screen in its game is
-    # relay-fed, and while every screen is on a channel: active play as
+    # The host's world rate to the relay while any guest in its game is
+    # relay-fed, and while every guest is on a channel: active play as
     # measured in headless Chrome (GR1 p2p-load client-rate/rates.md, planter growth in 24ths).
     property snapshots_per_second : Float64 = DEFAULT_SNAPSHOTS_PER_SECOND
     property snapshots_per_second_all_channel : Float64 = DEFAULT_SNAPSHOTS_PER_SECOND_ALL_CHANNEL
@@ -179,8 +186,10 @@ module RelayLoad
     property list_of_game_steps : Array(Int32) = [5, 10, 20, 40, 60, 80, 100, 120, 160, 200, 240, 300, 360, 420, 500]
     property worker_count : Int32 = 6
     property report_path : String = ""
-    # off: every screen on the relay (no signaling). direct or turn: links
-    # open and the screens report that path in `rtc_status`.
+    # Whether each report line is echoed to standard output as well.
+    property? is_echoing_report_lines : Bool = true
+    # off: every guest on the relay (no signaling). direct or turn: links
+    # open and the guests report that path in `rtc_status`.
     property p2p_mode : P2pMode = P2pMode::Off
     # Whether the deployment hands out STUN and TURN servers (production:
     # none). Without them links gather host candidates only and a failed link
@@ -188,12 +197,10 @@ module RelayLoad
     property? has_turn_servers : Bool = false
     # The share of games, in p2p modes, in which no link opens.
     property relay_only_share : Float64 = 0.0
-    # The share of screens (guests and TVs), in p2p modes, whose link never
-    # opens; with `is_tv_the_failing_screen?`, the share of TVs.
+    # The share of guests, in p2p modes, whose link never opens.
     property relay_only_screen_share : Float64 = 0.0
-    property? is_tv_the_failing_screen : Bool = false
     # Added to every game number, so several generator processes against one
-    # relay use distinct player ids.
+    # relay use distinct player ids and world ids.
     property game_offset : Int32 = 0
 
     def compact? : Bool
@@ -206,7 +213,7 @@ module RelayLoad
 
     # What the screen share counts, for the report.
     def screen_share_unit : String
-      is_tv_the_failing_screen? ? "tvs" : "screens"
+      "screens"
     end
 
     def link_plan_for(game_number : Int32) : LinkPlan
@@ -215,17 +222,25 @@ module RelayLoad
       p2p_mode.turn? ? LinkPlan::Turn : LinkPlan::Direct
     end
 
-    # Whether screen `screen_index` (0-2 the guests, `TV_INDEX` the TV) of
-    # game `game_number` stays relay-fed whatever the game's plan.
-    def screen_stays_relay_fed?(game_number : Int32, screen_index : Int32) : Bool
-      if is_tv_the_failing_screen?
-        screen_index == TV_INDEX && RunSettings.spread_picks?(game_number, relay_only_screen_share)
-      else
-        # The screen order rotates from game to game, so a share such as 1/4
-        # lands on each guest and the TV in turn, not on the same seat.
-        rotated_index = (screen_index + game_number) % SCREENS_PER_GAME
-        RunSettings.spread_picks?(game_number * SCREENS_PER_GAME + rotated_index, relay_only_screen_share)
-      end
+    # Whether guest `guest_index` (0 to `GUEST_COUNT - 1`) of game
+    # `game_number` stays relay-fed whatever the game's plan.
+    def screen_stays_relay_fed?(game_number : Int32, guest_index : Int32) : Bool
+      # The guest order rotates from game to game, so a share such as 1/3
+      # lands on each guest in turn, not on the same seat.
+      rotated_index = (guest_index + game_number) % GUEST_COUNT
+      RunSettings.spread_picks?(game_number * GUEST_COUNT + rotated_index, relay_only_screen_share)
+    end
+
+    # The player id of seat *seat_index* (0 the host, then the guests) in
+    # game *game_number*: lowercase letters, digits and dashes, as the relay's
+    # `SCREEN_ID_PATTERN` asks.
+    def self.player_id_for(game_number : Int32, seat_index : Int32) : String
+      seat_index.zero? ? "load-#{game_number}-h" : "load-#{game_number}-g#{seat_index}"
+    end
+
+    # The world the host of game *game_number* opens its room with.
+    def self.world_identifier_for(game_number : Int32) : String
+      "load-world-#{game_number}"
     end
 
     # Spreads a share evenly through a numbered sequence: item n is picked
@@ -235,13 +250,13 @@ module RelayLoad
     end
   end
 
-  GUEST_COUNT      = 3
-  TV_INDEX         = GUEST_COUNT
-  SCREENS_PER_GAME = GUEST_COUNT + 1
+  # Guests in one game; with the host that is the four phones a kit room
+  # seats by default (`GameLimits#max_players_per_room`).
+  GUEST_COUNT = 3
 
-  # `--p2p`: whether screens open direct links, and through what.
+  # `--p2p`: whether guests open direct links, and through what.
   enum P2pMode
-    # Every screen on the relay; no signaling.
+    # Every guest on the relay; no signaling.
     Off
     # Links open over the candidates the deployment allows.
     Direct
@@ -249,19 +264,19 @@ module RelayLoad
     Turn
   end
 
-  # What one game's screens ended up on, for the per-game traffic counts.
+  # What one game's guests ended up on, for the per-game traffic counts.
   enum GameShape
     # `--p2p off`.
     Off
-    # Every screen's link opens.
+    # Every guest's link opens.
     AllChannel
-    # Some screens' links open and some stay relay-fed.
+    # Some guests' links open and some stay relay-fed.
     Mixed
-    # No screen's link opens.
+    # No guest's link opens.
     RelayOnly
   end
 
-  # How one simulated game's screens reach its host.
+  # How one simulated game's guests reach its host.
   enum LinkPlan
     # No signaling; everything through the relay (`--p2p off`).
     Off
@@ -270,7 +285,7 @@ module RelayLoad
     Direct
     # Links open through a TURN server (relay candidates only).
     Turn
-    # Signals traded, links never open, so every screen stays on the relay.
+    # Signals traded, links never open, so every guest stays on the relay.
     RelayOnly
 
     def opens_links? : Bool
@@ -292,11 +307,13 @@ module RelayLoad
     @messages_sent = 0_i64
     @bytes_sent = 0_i64
     @refused_games = 0
+    @rejoins_welcomed = 0
+    @rejoins_seat_proven = 0
+    @rejoins_turned_away = 0
     @list_of_signal_latencies = [] of Float64
     @list_of_handshake_latencies = [] of Float64
     # Relay messages (both ways) by the shape of the game they belong to.
     @messages_by_shape = Hash(GameShape, Int64).new(0_i64)
-    @relayed_position_messages = 0_i64
 
     def record_received(byte_count : Int32, shape : GameShape) : Nil
       @lock.synchronize do
@@ -312,11 +329,6 @@ module RelayLoad
         @bytes_sent += byte_count
         @messages_by_shape[shape] += 1
       end
-    end
-
-    # One `relayed_me` from a host (already counted as sent).
-    def record_relayed_positions : Nil
-      @lock.synchronize { @relayed_position_messages += 1 }
     end
 
     # One offer, answer or candidate batch, from send to arrival.
@@ -341,20 +353,33 @@ module RelayLoad
       @lock.synchronize { @refused_games += 1 }
     end
 
+    # A phone that came back after its socket closed: welcomed (and whether
+    # the relay took its seat token as proof), or turned away.
+    def record_rejoin(is_welcomed : Bool, is_seat_proven : Bool) : Nil
+      @lock.synchronize do
+        if is_welcomed
+          @rejoins_welcomed += 1
+          @rejoins_seat_proven += 1 if is_seat_proven
+        else
+          @rejoins_turned_away += 1
+        end
+      end
+    end
+
     # Hands back everything counted since the last call and starts again,
-    # except the refused games, which count from the start of the run: games
-    # are refused while they open, before a step's measurement begins.
+    # except the refused games and the rejoins, which count from the start of
+    # the run: games are refused while they open, before a step's
+    # measurement begins.
     def take_counts : TrafficCounts
       @lock.synchronize do
         counts = TrafficCounts.new(@list_of_position_latencies, @list_of_world_latencies, @list_of_signal_latencies,
           @list_of_handshake_latencies, @messages_received, @bytes_received, @messages_sent, @bytes_sent,
-          @refused_games, @messages_by_shape, @relayed_position_messages)
+          @refused_games, @messages_by_shape, @rejoins_welcomed, @rejoins_seat_proven, @rejoins_turned_away)
         @list_of_position_latencies = [] of Float64
         @list_of_world_latencies = [] of Float64
         @list_of_signal_latencies = [] of Float64
         @list_of_handshake_latencies = [] of Float64
         @messages_by_shape = Hash(GameShape, Int64).new(0_i64)
-        @relayed_position_messages = 0_i64
         @messages_received = @bytes_received = @messages_sent = @bytes_sent = 0_i64
         counts
       end
@@ -373,9 +398,11 @@ module RelayLoad
     bytes_sent : Int64,
     refused_games : Int32,
     messages_by_shape : Hash(GameShape, Int64),
-    relayed_position_messages : Int64
+    rejoins_welcomed : Int32,
+    rejoins_seat_proven : Int32,
+    rejoins_turned_away : Int32
 
-  # The body fields of an offer, answer or candidate batch the generator
+  # The data of an offer, answer or candidate batch the generator
   # sends. Sizes follow the browser's: a data-channel offer of about 1.5 to 3
   # KB, an answer a little smaller, candidates of about 200 bytes each.
   module SignalBodies
@@ -394,11 +421,6 @@ module RelayLoad
     # The host giving up on an attempt (direct_links.js gaveUpOn).
     def self.closed_offer(attempt : Int32) : String
       {attempt: attempt, closed: true, t: RelayLoad.milliseconds_since_start.round(1)}.to_json
-    end
-
-    # A screen that does not want a link (direct_links.js receiveOffer).
-    def self.declined_answer(attempt : Int32) : String
-      {attempt: attempt, declined: true, t: RelayLoad.milliseconds_since_start.round(1)}.to_json
     end
 
     # One 60 ms batch: `candidate_type` is host, srflx or relay.
@@ -435,17 +457,53 @@ module RelayLoad
     end
   end
 
-  # The fields of a relay envelope the generator reads.
+  # The fields of a relay envelope the generator reads (the kit relay's
+  # `AmberGameKit::Relay::Envelope`); fields it has no use for are skipped.
   struct Envelope
     include JSON::Serializable
     getter kind : String
     getter code : String = ""
-    # Who sent it: the other end of a signal, or the screen just introduced.
+    # Who sent it: the other end of a signal, or the phone just introduced.
     getter player_id : String = ""
+    getter role : String = ""
     getter body : String = ""
+    getter reopen_token : String = ""
+    getter seat_token : String = ""
+    @[JSON::Field(key: "seat_proven")]
+    getter? seat_proven : Bool = false
   end
 
-  # A keyed position, a world or a signal, as far as its send time.
+  # An envelope the generator sends; a field left nil stays off the wire.
+  struct OutgoingEnvelope
+    include JSON::Serializable
+    getter kind : String
+    getter code : String?
+    getter player_id : String?
+    getter to_player_id : String?
+    getter world_identifier : String?
+    getter reopen_token : String?
+    getter seat_token : String?
+    getter body : String?
+
+    def initialize(@kind, @code = nil, @player_id = nil, @to_player_id = nil, @world_identifier = nil,
+                   @reopen_token = nil, @seat_token = nil, @body = nil)
+    end
+  end
+
+  # The body of a `direct_link_signal` envelope: the step and its data (the
+  # offer, answer or candidates as JSON text), as web/kit/direct_links.js
+  # sends it.
+  struct LinkSignal
+    include JSON::Serializable
+    getter signal : String
+    @[JSON::Field(key: "data")]
+    getter signal_data : String = ""
+
+    def initialize(@signal, @signal_data)
+    end
+  end
+
+  # A keyed position, a world or a signal's data, as far as its send time.
   struct StampedBody
     include JSON::Serializable
     @[JSON::Field(key: "t")]
@@ -461,55 +519,129 @@ module RelayLoad
     getter? is_closed : Bool = false
   end
 
-  # One simulated phone or TV: a socket, its read loop, and what it sends.
+  # One simulated phone: a socket, its read loop, the tokens the relay gave
+  # it, and what it sends. A socket that closes while the phone is still in
+  # play is replaced, up to `MAX_REJOINS` times, and the phone says hello
+  # again with its tokens.
   class SimulatedScreen
-    getter socket : HTTP::WebSocket
+    MAX_REJOINS  = 3
+    REJOIN_DELAY = 1.second
+
     getter player_id : String
+    getter world_identifier : String
+    @socket : HTTP::WebSocket
     @send_lock = Mutex.new
     @welcome = Channel(String).new(1)
-    @signal_handler : Proc(Envelope, Float64, Nil)? = nil
-    # Set once this screen has reported an open link; from then on its
+    @handler : Proc(Envelope, Float64, Nil)? = nil
+    # Set once this phone has reported an open link; from then on its
     # positions travel over the channel, not the relay.
     @is_on_channel = Atomic(Bool).new(false)
+    @is_hosting : Atomic(Bool)
+    @is_stopped = Atomic(Bool).new(false)
+    @is_rejoining = Atomic(Bool).new(false)
+    # Set by the first welcome: a socket that closes before it was turned away.
+    @was_welcomed = Atomic(Bool).new(false)
+    @rejoin_count = Atomic(Int32).new(0)
+    @token_lock = Mutex.new
+    @code = ""
+    @seat_token = ""
+    @reopen_token = ""
 
-    def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @player_id : String, @game_shape : GameShape)
-      uri = URI.parse(@settings.relay_url)
-      @socket = RelayLoad.open_websocket(uri, @settings.ca_file, @settings.tcp_nodelay?)
-      @socket.on_message { |message| read_message(message) }
-      @socket.on_ping { |message| send_safely { @socket.pong(message) } }
+    # *world_body* makes the world a host opens (or reopens) its room with.
+    def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @player_id : String, @world_identifier : String,
+                   @game_shape : GameShape, is_host : Bool, @world_body : Proc(String))
+      @is_hosting = Atomic(Bool).new(is_host)
+      @socket = RelayLoad.open_websocket(URI.parse(@settings.relay_url), @settings.ca_file, @settings.tcp_nodelay?)
+      listen_to(@socket)
     end
 
     def listen : Nil
-      spawn { @socket.run rescue nil }
+      spawn { run_until_stopped }
     end
 
-    # Signals and introductions (`peer_joined`, `watcher_joined`) go to this
-    # handler, with the time they arrived. Set it before `listen`.
-    def on_signal(&handler : Envelope, Float64 -> Nil) : Nil
-      @signal_handler = handler
+    # Introductions, host changes and signals go to this handler, with the
+    # time they arrived. Set it before `listen`.
+    def on_relay_event(&handler : Envelope, Float64 -> Nil) : Nil
+      @handler = handler
     end
 
     def on_channel? : Bool
       @is_on_channel.get
     end
 
-    # What a guest or TV does once its link opens: tells the relay its path.
-    def report_link_open(path : String) : Nil
+    def hosting? : Bool
+      @is_hosting.get
+    end
+
+    def stopped? : Bool
+      @is_stopped.get
+    end
+
+    def rejoin_count : Int32
+      @rejoin_count.get
+    end
+
+    def code : String
+      @token_lock.synchronize { @code }
+    end
+
+    def seat_token : String
+      @token_lock.synchronize { @seat_token }
+    end
+
+    def reopen_token : String
+      @token_lock.synchronize { @reopen_token }
+    end
+
+    # Ends this phone for good: no rejoin follows.
+    def stop : Nil
+      @is_stopped.set(true)
+      @send_lock.synchronize { @socket.close rescue nil }
+    end
+
+    # Closes the socket as a dropped network would; the phone rejoins.
+    def drop_connection : Nil
+      @send_lock.synchronize { @socket.close rescue nil }
+    end
+
+    # What a guest does once its link opens: tells the relay its path and
+    # how long the link took.
+    def report_link_open(path : String, open_ms : Float64) : Nil
       say("rtc_status", body: path)
+      say("rtc_open_time", body: {path: path, ms: open_ms.round}.to_json)
       @is_on_channel.set(true)
     end
 
-    def say(kind : String, code : String = "", body : String = "", to_player_id : String = "") : Nil
-      message = if to_player_id.empty?
-                  {kind: kind, code: code, player_id: @player_id, body: body}.to_json
-                else
-                  {kind: kind, code: code, player_id: @player_id, to_player_id: to_player_id, body: body}.to_json
-                end
-      send_safely { @socket.send(message) }
-      @traffic_log.record_sent(message.bytesize, @game_shape)
+    # A guest's first hello: the code the host's welcome carried.
+    def join(code : String) : Nil
+      @token_lock.synchronize { @code = code }
+      say_hello
     end
 
-    # The code the relay gave this screen, or "" when it refused or timed out.
+    # `open` for a host (with its code and reopen token once it has them),
+    # `join` with the seat token for a guest.
+    def say_hello : Nil
+      code, seat_token, reopen_token = @token_lock.synchronize { {@code, @seat_token, @reopen_token} }
+      envelope = if hosting?
+                   OutgoingEnvelope.new("open", code: code.presence, player_id: @player_id, world_identifier: @world_identifier,
+                     reopen_token: reopen_token.presence, seat_token: seat_token.presence, body: @world_body.call)
+                 else
+                   OutgoingEnvelope.new("join", code: code, player_id: @player_id, seat_token: seat_token.presence)
+                 end
+      send_text(envelope.to_json)
+    end
+
+    def say(kind : String, body : String, to_player_id : String? = nil) : Nil
+      send_text(OutgoingEnvelope.new(kind, to_player_id: to_player_id, body: body).to_json)
+    end
+
+    # One `direct_link_signal`: *signal* is offer, answer or candidate.
+    def say_signal(to_player_id : String, signal : String, signal_data : String) : Nil
+      say("direct_link_signal", LinkSignal.new(signal, signal_data).to_json, to_player_id)
+    end
+
+    # The code the relay gave this phone, or "" when it turned the phone
+    # away or did not answer.
     def wait_for_welcome : String
       select
       when code = @welcome.receive
@@ -517,6 +649,53 @@ module RelayLoad
       when timeout(10.seconds)
         ""
       end
+    end
+
+    private def open_socket : HTTP::WebSocket
+      socket = RelayLoad.open_websocket(URI.parse(@settings.relay_url), @settings.ca_file, @settings.tcp_nodelay?)
+      listen_to(socket)
+      socket
+    end
+
+    private def listen_to(socket : HTTP::WebSocket) : Nil
+      socket.on_message { |message| read_message(message) }
+      socket.on_ping { |message| send_safely { socket.pong(message) } }
+    end
+
+    # Runs the socket; when it closes while the phone is in play, opens a
+    # new one and says hello again with the tokens it holds.
+    private def run_until_stopped : Nil
+      loop do
+        socket = @send_lock.synchronize { @socket }
+        socket.run rescue nil
+        # The relay closed the socket before seating the phone (its network
+        # holds its share of connections, say): the game is turned away now,
+        # not when the welcome wait runs out.
+        unless @was_welcomed.get
+          hand_welcome_on("")
+          return
+        end
+        return if stopped? || @rejoin_count.get >= MAX_REJOINS
+        sleep REJOIN_DELAY
+        return if stopped?
+        @rejoin_count.add(1)
+        begin
+          new_socket = open_socket
+        rescue IO::Error | Socket::Error | RelayLoad::TLSFailure
+          @traffic_log.record_rejoin(is_welcomed: false, is_seat_proven: false)
+          return
+        end
+        @send_lock.synchronize { @socket = new_socket }
+        # The relay feeds a new socket until it reports a link again.
+        @is_on_channel.set(false)
+        @is_rejoining.set(true)
+        say_hello
+      end
+    end
+
+    private def send_text(message : String) : Nil
+      send_safely { @socket.send(message) }
+      @traffic_log.record_sent(message.bytesize, @game_shape)
     end
 
     private def send_safely(&) : Nil
@@ -529,27 +708,78 @@ module RelayLoad
       @traffic_log.record_received(message.bytesize, @game_shape)
       envelope = Envelope.from_json(message)
       case envelope.kind
-      when "welcome" then @welcome.send(envelope.code) rescue nil
-      when "full"    then @welcome.send("") rescue nil
-      when "world"   then record_world(envelope.body, received_at)
-      when "peer"    then record_keyed_position(envelope.body, received_at)
-      when "peers"   then record_position_batch(envelope.body, received_at)
-      when "rtc_offer", "rtc_answer", "rtc_candidate"
+      when "welcome"                    then take_welcome(envelope)
+      when "role"                       then take_host_role(envelope)
+      when "reopen_token"               then keep_reopen_token(envelope.reopen_token)
+      when "refused", "full", "no_room" then take_refusal
+      when "snapshot"                   then record_world(envelope.body, received_at)
+      when "position"                   then record_position(envelope.body, received_at)
+      when "direct_link_signal"
         record_signal(envelope.body, received_at)
-        hand_to_signal_handler(envelope, received_at)
-      when "peer_joined", "watcher_joined"
-        hand_to_signal_handler(envelope, received_at)
+        hand_to_handler(envelope, received_at)
+      when "host_changed"
+        # The relay feeds every phone again until it reports a link to the
+        # new host.
+        @is_hosting.set(false)
+        @is_on_channel.set(false)
+        hand_to_handler(envelope, received_at)
+      when "peer_joined"
+        hand_to_handler(envelope, received_at)
       end
     rescue JSON::ParseException | JSON::SerializableError
     end
 
-    private def hand_to_signal_handler(envelope : Envelope, received_at : Float64) : Nil
-      handler = @signal_handler
+    private def take_welcome(envelope : Envelope) : Nil
+      @token_lock.synchronize do
+        @code = envelope.code
+        @seat_token = envelope.seat_token unless envelope.seat_token.empty?
+        @reopen_token = envelope.reopen_token unless envelope.reopen_token.empty?
+      end
+      @is_hosting.set(envelope.role == "host")
+      @was_welcomed.set(true)
+      if @is_rejoining.swap(false)
+        @traffic_log.record_rejoin(is_welcomed: true, is_seat_proven: envelope.seat_proven?)
+      else
+        hand_welcome_on(envelope.code)
+      end
+    end
+
+    # The relay handed this phone the host role: it sends the worlds now.
+    private def take_host_role(envelope : Envelope) : Nil
+      keep_reopen_token(envelope.reopen_token)
+      @is_hosting.set(true)
+      @is_on_channel.set(false)
+    end
+
+    private def keep_reopen_token(token : String) : Nil
+      return if token.empty?
+      @token_lock.synchronize { @reopen_token = token }
+    end
+
+    private def take_refusal : Nil
+      if @is_rejoining.swap(false)
+        @traffic_log.record_rejoin(is_welcomed: false, is_seat_proven: false)
+        stop
+      else
+        hand_welcome_on("")
+      end
+    end
+
+    # Never blocks: a welcome nobody waits for is dropped.
+    private def hand_welcome_on(code : String) : Nil
+      select
+      when @welcome.send(code)
+      else
+      end
+    end
+
+    private def hand_to_handler(envelope : Envelope, received_at : Float64) : Nil
+      handler = @handler
       handler.call(envelope, received_at) if handler
     end
 
     private def record_signal(body : String, received_at : Float64) : Nil
-      stamp = StampedBody.from_json(body).sent_at_ms
+      stamp = StampedBody.from_json(LinkSignal.from_json(body).signal_data).sent_at_ms
       @traffic_log.record_signal_latency(received_at - stamp) if stamp >= 0
     end
 
@@ -558,40 +788,28 @@ module RelayLoad
       @traffic_log.record_world_latency(received_at - stamp) if stamp >= 0
     end
 
-    private def record_keyed_position(body : String, received_at : Float64) : Nil
+    private def record_position(body : String, received_at : Float64) : Nil
       if body.starts_with?('[')
-        record_compact_position(Array(String | Float64 | Int64).from_json(body), received_at)
+        position = Array(String | Float64 | Int64).from_json(body)
+        stamp = position[5]?
+        @traffic_log.record_position_latency(received_at - stamp.to_f) if stamp.is_a?(Float64 | Int64)
       else
         stamp = StampedBody.from_json(body).sent_at_ms
         @traffic_log.record_position_latency(received_at - stamp) if stamp >= 0
       end
     end
-
-    private def record_position_batch(body : String, received_at : Float64) : Nil
-      Hash(String, Array(String | Float64 | Int64)).from_json(body).each_value do |position|
-        record_compact_position(position, received_at)
-      end
-    end
-
-    private def record_compact_position(position : Array(String | Float64 | Int64), received_at : Float64) : Nil
-      stamp = position[5]?
-      @traffic_log.record_position_latency(received_at - stamp.to_f) if stamp.is_a?(Float64 | Int64)
-    end
   end
 
-  # Opens one game (host, three guests, one TV) and keeps its phones walking
+  # Opens one game (a host and three guests) and keeps its phones walking
   # and its host sending worlds until the run ends. In p2p modes the host
-  # offers each screen a link as the relay introduces it; the screens whose
+  # offers each guest a link as the relay introduces it; the guests whose
   # links fail stay relay-fed.
   class SimulateOneGame
     # How long a browser waits for a link before it gives up on the attempt
-    # (`CONNECT_TIMEOUT_MS` in web/js/direct_links.js).
+    # (`CONNECT_TIMEOUT_MS` in web/kit/direct_links.js).
     LINK_TIMEOUT = 4.seconds
     # Candidates leave in batches this far apart (`CANDIDATE_BATCH_MS`).
     CANDIDATE_BATCH = 60.milliseconds
-    # How often the host passes channel positions on to the relay
-    # (`POSITION_FANOUT_MS` in web/js/main.js).
-    POSITION_FANOUT = 100.milliseconds
 
     # Set from the game's own execution context, read by the ramp's.
     @is_running = Atomic(Bool).new(false)
@@ -599,47 +817,41 @@ module RelayLoad
     # How many times `perform` has started: the ramp checks every game ran once.
     @perform_count = Atomic(Int32).new(0)
     getter game_shape : GameShape
+    getter world_identifier : String
 
-    @list_of_screens = [] of SimulatedScreen
-    # The screens (by player id; the TV's is the one the relay gave it) whose
-    # links never open.
-    @list_of_relay_fed_screen_ids = [] of String
-    @list_of_failing_screen_indexes : Array(Int32)
-    @does_tv_link_open : Bool
-    @does_tv_decline : Bool
-    @offer_sent_at_by_screen_id = {} of String => Float64
+    # Every phone, host first, once the whole game is seated.
+    getter list_of_phones = [] of SimulatedScreen
+    # The guests (by player id) whose links never open.
+    @list_of_relay_fed_player_ids : Array(String)
+    @offer_sent_at_by_player_id = {} of String => Float64
     @offer_lock = Mutex.new
-    # Positions the host heard over channels since its last `relayed_me`:
-    # the latest walk x and y by guest.
-    @unrelayed_walk_by_guest_id = {} of String => {Float64, Float64}
-    @position_hub_lock = Mutex.new
 
     def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @game_number : Int32)
       @link_plan = @settings.link_plan_for(@game_number)
-      @list_of_failing_screen_indexes = (0...SCREENS_PER_GAME).to_a.select do |screen_index|
-        @link_plan.relay_only? || @settings.screen_stays_relay_fed?(@game_number, screen_index)
+      @world_identifier = RunSettings.world_identifier_for(@game_number)
+      list_of_failing_guest_indexes = (0...GUEST_COUNT).to_a.select do |guest_index|
+        @link_plan.relay_only? || @settings.screen_stays_relay_fed?(@game_number, guest_index)
       end
+      @list_of_relay_fed_player_ids = list_of_failing_guest_indexes.map { |index| RunSettings.player_id_for(@game_number, index + 1) }
       @game_shape =
         if @link_plan.off?
           GameShape::Off
-        elsif @link_plan.relay_only? || @list_of_failing_screen_indexes.size == SCREENS_PER_GAME
+        elsif list_of_failing_guest_indexes.size == GUEST_COUNT
           GameShape::RelayOnly
-        elsif @list_of_failing_screen_indexes.empty?
+        elsif list_of_failing_guest_indexes.empty?
           GameShape::AllChannel
         else
           GameShape::Mixed
         end
-      @does_tv_link_open = !@list_of_failing_screen_indexes.includes?(TV_INDEX)
-      @does_tv_decline = !@does_tv_link_open && @settings.is_tv_the_failing_screen?
     end
 
-    # Guests and the TV that have reported an open link.
+    # Guests (phones not hosting) that have reported an open link.
     def screens_on_channel : Int32
-      @list_of_screens.count(&.on_channel?)
+      list_of_guests.count(&.on_channel?)
     end
 
     def screen_count : Int32
-      @list_of_screens.size
+      list_of_guests.size
     end
 
     def perform_count : Int32
@@ -652,210 +864,163 @@ module RelayLoad
 
     def perform : Nil
       @perform_count.add(1)
-      host = SimulatedScreen.new(@settings, @traffic_log, "p-load#{@game_number}h", @game_shape)
-      host.on_signal { |envelope, received_at| act_as_host(host, envelope, received_at) } if @settings.p2p?
-      host.listen
-      host.say("start", body: world_body)
+      list_of_seated = [] of SimulatedScreen
+      host = seat_phone(0, list_of_seated)
+      host.say_hello
       code = host.wait_for_welcome
-      if code.empty?
-        @traffic_log.record_refused_game
-        host.socket.close
-        return
+      return turn_game_away(list_of_seated) if code.empty?
+      GUEST_COUNT.times do |guest_index|
+        guest = seat_phone(guest_index + 1, list_of_seated)
+        guest.join(code)
+        return turn_game_away(list_of_seated) if guest.wait_for_welcome.empty?
       end
-      list_of_guests = (0...GUEST_COUNT).map do |screen_index|
-        guest = SimulatedScreen.new(@settings, @traffic_log, "p-load#{@game_number}g#{screen_index + 1}", @game_shape)
-        link_opens = !@list_of_failing_screen_indexes.includes?(screen_index)
-        @offer_lock.synchronize { @list_of_relay_fed_screen_ids << guest.player_id } unless link_opens
-        guest.on_signal { |envelope, _| act_as_screen(guest, envelope, link_opens, does_decline: false) } if @settings.p2p?
-        guest.listen
-        guest.say("join", code)
-        guest.wait_for_welcome
-        guest
-      end
-      tv = SimulatedScreen.new(@settings, @traffic_log, "", @game_shape)
-      tv.on_signal { |envelope, _| act_as_screen(tv, envelope, @does_tv_link_open, @does_tv_decline) } if @settings.p2p?
-      tv.listen
-      @list_of_screens = list_of_guests + [tv]
-      tv.say("watch", code)
+      @list_of_phones = list_of_seated
       @is_running.set(true)
-      spawn { walk(host, 0, is_host: true) }
-      list_of_guests.each_with_index { |guest, index| spawn { walk(guest, index + 1, is_host: false) } }
-      spawn { send_worlds(host) }
-      spawn { relay_channel_positions(host) } if @settings.p2p?
+      list_of_seated.each_with_index do |phone, seat_index|
+        spawn { walk(phone, seat_index) }
+        spawn { send_worlds(phone) }
+      end
     rescue ex : IO::Error | Socket::Error | RelayLoad::TLSFailure
-      @traffic_log.record_refused_game
+      turn_game_away(list_of_seated || [] of SimulatedScreen)
     end
 
-    # The host offers a link to each screen the relay introduces and times
-    # each answer.
-    private def act_as_host(host : SimulatedScreen, envelope : Envelope, received_at : Float64) : Nil
-      screen_id = envelope.player_id
-      return if screen_id.empty? || screen_id == host.player_id
+    private def seat_phone(seat_index : Int32, list_of_seated : Array(SimulatedScreen)) : SimulatedScreen
+      phone = SimulatedScreen.new(@settings, @traffic_log, RunSettings.player_id_for(@game_number, seat_index),
+        @world_identifier, @game_shape, seat_index.zero?, ->world_body)
+      list_of_seated << phone
+      phone.on_relay_event { |envelope, received_at| react(phone, envelope, received_at) }
+      phone.listen
+      phone
+    end
+
+    private def turn_game_away(list_of_seated : Array(SimulatedScreen)) : Nil
+      @traffic_log.record_refused_game
+      list_of_seated.each(&.stop)
+    end
+
+    private def list_of_guests : Array(SimulatedScreen)
+      @list_of_phones.reject(&.hosting?)
+    end
+
+    # Whatever phone hosts offers a link to each guest the relay introduces
+    # and times each answer; a guest answers each offer from its host.
+    private def react(phone : SimulatedScreen, envelope : Envelope, received_at : Float64) : Nil
+      return unless @settings.p2p?
+      other_id = envelope.player_id
+      return if other_id.empty? || other_id == phone.player_id
       case envelope.kind
       when "peer_joined"
-        spawn { offer_link(host, screen_id, link_opens: !relay_fed_screen?(screen_id), does_decline: false) }
-      when "watcher_joined"
-        # The relay names the TV, so its fate is looked up by role, not id.
-        spawn { offer_link(host, screen_id, link_opens: @does_tv_link_open, does_decline: @does_tv_decline) }
-      when "rtc_answer"
-        sent_at = @offer_lock.synchronize { @offer_sent_at_by_screen_id[screen_id]? }
-        @traffic_log.record_handshake_latency(received_at - sent_at) if sent_at
-      end
-    end
-
-    private def relay_fed_screen?(screen_id : String) : Bool
-      @offer_lock.synchronize { @list_of_relay_fed_screen_ids.includes?(screen_id) }
-    end
-
-    # A guest or TV answers each offer (or declines it), and reports the link
-    # once it opens. A closed offer only ends the attempt.
-    private def act_as_screen(screen : SimulatedScreen, envelope : Envelope, link_opens : Bool, does_decline : Bool) : Nil
-      return unless envelope.kind == "rtc_offer"
-      offer = OfferAttempt.from_json(envelope.body)
-      return if offer.is_closed?
-      host_id = envelope.player_id
-      if does_decline
-        screen.say("rtc_answer", body: SignalBodies.declined_answer(offer.attempt), to_player_id: host_id)
-      else
-        spawn { answer_link(screen, host_id, offer.attempt, link_opens) }
+        spawn { offer_link(phone, other_id) } if phone.hosting?
+      when "direct_link_signal"
+        link_signal = LinkSignal.from_json(envelope.body)
+        if phone.hosting?
+          return unless link_signal.signal == "answer"
+          sent_at = @offer_lock.synchronize { @offer_sent_at_by_player_id[other_id]? }
+          @traffic_log.record_handshake_latency(received_at - sent_at) if sent_at
+        elsif link_signal.signal == "offer"
+          offer = OfferAttempt.from_json(link_signal.signal_data)
+          return if offer.is_closed?
+          spawn { answer_link(phone, other_id, offer.attempt, received_at) }
+        end
       end
     rescue JSON::ParseException | JSON::SerializableError
     end
 
+    private def link_opens_for?(player_id : String) : Bool
+      !@list_of_relay_fed_player_ids.includes?(player_id)
+    end
+
     # One link from the host's side. A link that does not open is closed
     # after the timeout and, only when the deployment has TURN, retried
-    # through TURN once and closed again (direct_links.js gaveUpOn). A
-    # declined offer ends there, with no closed offer.
-    private def offer_link(host : SimulatedScreen, screen_id : String, link_opens : Bool, does_decline : Bool) : Nil
+    # through TURN once and closed again (direct_links.js gaveUpOn).
+    private def offer_link(host : SimulatedScreen, guest_id : String) : Nil
       first_policy = @link_plan.turn? ? "relay" : "all"
-      send_offer(host, screen_id, 1, first_policy)
-      return if link_opens || does_decline
+      send_offer(host, guest_id, 1, first_policy)
+      return if link_opens_for?(guest_id)
       sleep LINK_TIMEOUT
-      host.say("rtc_offer", body: SignalBodies.closed_offer(1), to_player_id: screen_id)
+      host.say_signal(guest_id, "offer", SignalBodies.closed_offer(1))
       return unless first_policy == "all" && @settings.has_turn_servers?
-      send_offer(host, screen_id, 2, "relay")
+      send_offer(host, guest_id, 2, "relay")
       sleep LINK_TIMEOUT
-      host.say("rtc_offer", body: SignalBodies.closed_offer(2), to_player_id: screen_id)
+      host.say_signal(guest_id, "offer", SignalBodies.closed_offer(2))
     end
 
-    private def send_offer(host : SimulatedScreen, screen_id : String, attempt : Int32, policy : String) : Nil
+    private def send_offer(host : SimulatedScreen, guest_id : String, attempt : Int32, policy : String) : Nil
       # createOffer and setLocalDescription
       sleep Random.rand(5..15).milliseconds
-      @offer_lock.synchronize { @offer_sent_at_by_screen_id[screen_id] = RelayLoad.milliseconds_since_start }
-      host.say("rtc_offer", body: SignalBodies.offer(policy, attempt), to_player_id: screen_id)
-      send_candidates(host, screen_id, attempt, is_turn_only: policy == "relay")
+      @offer_lock.synchronize { @offer_sent_at_by_player_id[guest_id] = RelayLoad.milliseconds_since_start }
+      host.say_signal(guest_id, "offer", SignalBodies.offer(policy, attempt))
+      send_candidates(host, guest_id, attempt, is_turn_only: policy == "relay")
     end
 
-    private def answer_link(screen : SimulatedScreen, host_id : String, attempt : Int32, link_opens : Bool) : Nil
+    private def answer_link(guest : SimulatedScreen, host_id : String, attempt : Int32, offer_received_at : Float64) : Nil
       sleep Random.rand(5..15).milliseconds
-      screen.say("rtc_answer", body: SignalBodies.answer(attempt), to_player_id: host_id)
+      guest.say_signal(host_id, "answer", SignalBodies.answer(attempt))
       is_turn_only = @link_plan.turn? || attempt > 1
-      send_candidates(screen, host_id, attempt, is_turn_only)
+      send_candidates(guest, host_id, attempt, is_turn_only)
       # A link that never opens never reports: the relay keeps feeding it.
-      return unless link_opens
+      return unless link_opens_for?(guest.player_id)
       # ICE checks, DTLS and SCTP before both channels open.
       sleep (is_turn_only ? Random.rand(300..800) : Random.rand(150..400)).milliseconds
-      screen.report_link_open(@link_plan.status_word)
+      guest.report_link_open(@link_plan.status_word, RelayLoad.milliseconds_since_start - offer_received_at)
     end
 
     # Host (mDNS) candidates, then a server-reflexive one once STUN answers
     # when the deployment has STUN; a TURN-only attempt gathers one relay
     # candidate after its allocation.
-    private def send_candidates(screen : SimulatedScreen, to_id : String, attempt : Int32, is_turn_only : Bool) : Nil
+    private def send_candidates(phone : SimulatedScreen, to_id : String, attempt : Int32, is_turn_only : Bool) : Nil
       if is_turn_only
         sleep CANDIDATE_BATCH + Random.rand(0..240).milliseconds
-        screen.say("rtc_candidate", body: SignalBodies.candidates("relay", 1, attempt), to_player_id: to_id)
+        phone.say_signal(to_id, "candidate", SignalBodies.candidates("relay", 1, attempt))
       else
         sleep CANDIDATE_BATCH
-        screen.say("rtc_candidate", body: SignalBodies.candidates("host", 2, attempt), to_player_id: to_id)
+        phone.say_signal(to_id, "candidate", SignalBodies.candidates("host", 2, attempt))
         return unless @settings.has_turn_servers?
         sleep CANDIDATE_BATCH + Random.rand(0..60).milliseconds
-        screen.say("rtc_candidate", body: SignalBodies.candidates("srflx", 1, attempt), to_player_id: to_id)
+        phone.say_signal(to_id, "candidate", SignalBodies.candidates("srflx", 1, attempt))
       end
     end
 
-    # Whether any guest or TV still depends on the relay (main.js
-    # `hasRelayFedScreens`).
-    private def has_relay_fed_screens? : Bool
-      !@list_of_screens.all?(&.on_channel?)
+    # Whether any guest still depends on the relay.
+    private def has_relay_fed_guests? : Bool
+      list_of_guests.any? { |guest| !guest.on_channel? }
     end
 
-    # The relay hears a position only from a screen it still feeds, and the
-    # host's own only while some screen is still relay-fed (main.js
-    # `sharePosition`).
-    private def relay_needs_position_from?(phone : SimulatedScreen, is_host : Bool) : Bool
-      return !phone.on_channel? unless is_host
-      has_relay_fed_screens?
+    # The relay hears a guest's position only while the relay feeds it, and
+    # the host's own only while some guest is still relay-fed.
+    private def relay_needs_position_from?(phone : SimulatedScreen) : Bool
+      phone.hosting? ? has_relay_fed_guests? : !phone.on_channel?
     end
 
-    private def walk(phone : SimulatedScreen, seat : Int32, is_host : Bool) : Nil
+    private def walk(phone : SimulatedScreen, seat : Int32) : Nil
       every = (1.0 / @settings.positions_per_second).seconds
       sleep (every.total_seconds * Random.rand).seconds
       step = 0
-      until phone.socket.closed?
+      until phone.stopped?
         step += 1
-        walk_x = (40.0 + (step % 120) * 1.2 + seat * 8).round(1)
-        walk_y = (60.0 + seat * 10).round(1)
-        if relay_needs_position_from?(phone, is_host)
+        if relay_needs_position_from?(phone)
+          walk_x = (40.0 + (step % 120) * 1.2 + seat * 8).round(1)
+          walk_y = (60.0 + seat * 10).round(1)
           stamp = RelayLoad.milliseconds_since_start.round(1)
           body = if @settings.compact?
                    %([#{@settings.place_name.to_json},#{walk_x},#{walk_y},"r",1,#{stamp}])
                  else
                    {place: @settings.place_name, x: walk_x, y: walk_y, facing: "right", moving: true, t: stamp}.to_json
                  end
-          phone.say("me", body: body)
-        elsif !is_host
-          # Over the channel to the host, which keeps it for its next fan-out.
-          @position_hub_lock.synchronize { @unrelayed_walk_by_guest_id[phone.player_id] = {walk_x, walk_y} }
+          phone.say("position", body)
         end
         sleep every
       end
     end
 
-    # Every 100 ms, while some screen is relay-fed, the host passes the
-    # positions its channel guests sent since the last pass to the relay as
-    # one `relayed_me` (always compact, as main.js keeps them). Each carries
-    # the host's send time, so a relay-fed screen's latency is the relay leg.
-    private def relay_channel_positions(host : SimulatedScreen) : Nil
-      until host.socket.closed?
-        sleep POSITION_FANOUT
-        next unless has_relay_fed_screens?
-        list_of_walks = @position_hub_lock.synchronize do
-          walks = @unrelayed_walk_by_guest_id.to_a
-          @unrelayed_walk_by_guest_id.clear
-          walks
-        end
-        next if list_of_walks.empty?
-        stamp = RelayLoad.milliseconds_since_start.round(1)
-        body = JSON.build do |json|
-          json.object do
-            list_of_walks.each do |guest_id, (walk_x, walk_y)|
-              json.field(guest_id) do
-                json.array do
-                  json.string @settings.place_name
-                  json.number walk_x
-                  json.number walk_y
-                  json.string "r"
-                  json.number 1
-                  json.number stamp
-                end
-              end
-            end
-          end
-        end
-        host.say("relayed_me", body: body)
-        @traffic_log.record_relayed_positions
-      end
-    end
-
-    # Every snapshot goes to the relay, links or not: it keeps the latest
-    # world for handoff and reconnects. The rate depends on whether every
-    # screen is on a channel right now.
-    private def send_worlds(host : SimulatedScreen) : Nil
-      until host.socket.closed?
-        rate = has_relay_fed_screens? ? @settings.snapshots_per_second : @settings.snapshots_per_second_all_channel
+    # Whichever phone hosts sends every snapshot to the relay, links or not:
+    # the relay keeps the latest world for handoff and reconnects. The rate
+    # depends on whether every guest is on a channel right now.
+    private def send_worlds(phone : SimulatedScreen) : Nil
+      until phone.stopped?
+        rate = has_relay_fed_guests? ? @settings.snapshots_per_second : @settings.snapshots_per_second_all_channel
         sleep (1.0 / rate).seconds
-        host.say("snapshot", body: world_body)
+        phone.say("snapshot", world_body) if phone.hosting?
       end
     end
 
@@ -972,8 +1137,10 @@ module RelayLoad
     end
 
     private def write_line(report : File?, line : String) : Nil
-      STDOUT.puts(line)
-      STDOUT.flush
+      if @settings.is_echoing_report_lines?
+        STDOUT.puts(line)
+        STDOUT.flush
+      end
       return unless report
       report.puts(line)
       report.flush
@@ -1031,6 +1198,7 @@ module RelayLoad
         "relay_in_kib_per_s"       => (counts.bytes_sent / elapsed / 1024).round(1),
         "position_p50_ms"          => percentile(counts.list_of_position_latencies, 0.50),
         "position_p95_ms"          => percentile(counts.list_of_position_latencies, 0.95),
+        "position_samples"         => counts.list_of_position_latencies.size,
         # Only relay-fed screens get worlds from the relay.
         "world_p50_ms"       => percentile(counts.list_of_world_latencies, 0.50),
         "world_p95_ms"       => percentile(counts.list_of_world_latencies, 0.95),
@@ -1041,12 +1209,16 @@ module RelayLoad
         "handshake_samples"  => list_of_handshake_latencies.size,
         "screens"            => @list_of_games.sum(&.screen_count),
         "screens_on_channel" => @list_of_games.sum(&.screens_on_channel),
-        # Host `relayed_me` messages a second, all games together.
-        "relayed_me_per_s"  => (counts.relayed_position_messages / elapsed).round(1),
-        "relay_cpu_percent" => ((relay_after.cpu_seconds - relay_before.cpu_seconds) / elapsed * 100).round(1),
-        "relay_rss_mib"     => (relay_after.resident_kib / 1024.0).round(1),
-        "caddy_cpu_percent" => ((caddy_after.cpu_seconds - caddy_before.cpu_seconds) / elapsed * 100).round(1),
-        "caddy_rss_mib"     => (caddy_after.resident_kib / 1024.0).round(1),
+        # Phones that came back after their socket closed, since the run
+        # began: welcomed (and of those, the relay took the seat token as
+        # proof), or turned away.
+        "rejoins_welcomed"    => counts.rejoins_welcomed,
+        "rejoins_seat_proven" => counts.rejoins_seat_proven,
+        "rejoins_turned_away" => counts.rejoins_turned_away,
+        "relay_cpu_percent"   => ((relay_after.cpu_seconds - relay_before.cpu_seconds) / elapsed * 100).round(1),
+        "relay_rss_mib"       => (relay_after.resident_kib / 1024.0).round(1),
+        "caddy_cpu_percent"   => ((caddy_after.cpu_seconds - caddy_before.cpu_seconds) / elapsed * 100).round(1),
+        "caddy_rss_mib"       => (caddy_after.resident_kib / 1024.0).round(1),
         # The generator's own CPU (all its threads): past a few cores it, not the
         # relay, is what delays deliveries.
         "generator_cpu_percent" => ((generator_after.cpu_seconds - generator_before.cpu_seconds) / elapsed * 100).round(1),
