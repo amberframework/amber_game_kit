@@ -4,7 +4,8 @@ require_relative "../verify_toolchain"
 # A machine built in a temporary folder: fake Homebrew kegs whose commands
 # print version lines, a fake brew JSON, and a PATH the spec controls.
 class FakeToolchainMachine < AmberGameKit::Tooling::ToolchainOnThisMachine
-  attr_accessor :env_path, :formula_by_name, :receipt_tap_by_keg, :ruby_description, :ruby_path, :tap_head_by_name
+  attr_accessor :env_path, :formula_by_name, :receipt_tap_by_keg, :ruby_description, :ruby_path, :tap_head_by_name,
+                :opt_keg_by_name, :receipt_by_keg_path, :bottle_platform
 
   def initialize
     @formula_by_name = {}
@@ -12,6 +13,13 @@ class FakeToolchainMachine < AmberGameKit::Tooling::ToolchainOnThisMachine
     @tap_head_by_name = {}
     @ruby_description = "ruby 2.6.10p210 (2022-04-12 revision 67958) [universal.arm64e-darwin25]"
     @ruby_path = "/usr/bin/ruby"
+    @opt_keg_by_name = {}
+    @receipt_by_keg_path = {}
+    @bottle_platform = "arm64_tahoe"
+  end
+
+  def opt_keg(formula_name)
+    @opt_keg_by_name[formula_name]
   end
 
   def brew_formula(name)
@@ -23,12 +31,9 @@ class FakeToolchainMachine < AmberGameKit::Tooling::ToolchainOnThisMachine
   end
 
   def install_receipt(cellar_version_dir)
+    return @receipt_by_keg_path[cellar_version_dir] if @receipt_by_keg_path.key?(cellar_version_dir)
     tap = @receipt_tap_by_keg[File.basename(File.dirname(cellar_version_dir))]
-    tap ? { "source" => { "tap" => tap } } : nil
-  end
-
-  def bottle_platform
-    "arm64_tahoe"
+    tap ? { "source" => { "tap" => tap }, "poured_from_bottle" => true } : nil
   end
 end
 
@@ -39,7 +44,7 @@ describe "verify_toolchain" do
     @dir = Dir.mktmpdir
     @lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     @machine = FakeToolchainMachine.new
-    crystal_bin = keg("agent-crystal", "1.22.3-incremental-8_1", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
+    crystal_bin = keg("agent-crystal", @lock["crystal_alpha"]["pkg_version"], "crystal-alpha", @lock["crystal_alpha"]["version_line"])
     minecart_bin = keg("minecart", "2025.11.25.10_4", "minecart", @lock["minecart"]["version_line"])
     write_script(minecart_bin, "shards-alpha", "Shards 0.0")
     binaryen_bin = keg("binaryen", "126", "wasm-opt", "wasm-opt version 126")
@@ -54,6 +59,12 @@ describe "verify_toolchain" do
       "amberframework/amber_cli/minecart" => formula("2025.11.25.10", @lock["minecart"]["bottle_sha256"]["arm64_tahoe"]),
     }
     @machine.receipt_tap_by_keg = { "agent-crystal" => "crimson-knight/agent-crystal", "minecart" => "amberframework/amber_cli" }
+    @lock["list_of_homebrew_dependencies"].each do |pin|
+      keg_dir = File.join(@dir, "Cellar", pin["formula"], pin["pkg_version"])
+      FileUtils.mkdir_p(keg_dir)
+      @machine.opt_keg_by_name[pin["formula"]] = keg_dir
+      @machine.receipt_by_keg_path[keg_dir] = { "poured_from_bottle" => true }
+    end
     @machine.tap_head_by_name = { "crimson-knight/agent-crystal" => @lock["crystal_alpha"]["tap_commit"], "amberframework/amber_cli" => @lock["minecart"]["tap_commit"] }
     @toolchain = File.join(@dir, "toolchain")
     %w[wasi-sdk wasm32-wasi-libs].each { |name| FileUtils.mkdir_p(File.join(@toolchain, name)) }
@@ -72,8 +83,12 @@ describe "verify_toolchain" do
     bin
   end
 
-  def formula(version, sha)
-    { "versions" => { "stable" => version }, "bottle" => { "stable" => { "files" => { "arm64_tahoe" => { "sha256" => sha } } } } }
+  def formula(version, sha, tag = "arm64_tahoe")
+    { "versions" => { "stable" => version }, "bottle" => { "stable" => { "files" => { tag => { "sha256" => sha } } } } }
+  end
+
+  def crystal_keg_dir
+    File.realpath(File.join(@dir, "Cellar", "agent-crystal", @lock["crystal_alpha"]["pkg_version"]))
   end
 
   def verify
@@ -87,6 +102,43 @@ describe "verify_toolchain" do
   it "passes a machine that matches the lock" do
     result = verify
     assert_equal 6, result.list_of_passes.count { |line| line =~ /crystal-alpha|minecart|wasm-opt|wasm-ld|ruby|Amber/ }
+    assert_includes result.list_of_passes, "llvm@21 21.1.8_1 (#{@machine.opt_keg_by_name["llvm@21"]})"
+  end
+
+  it "passes a macOS newer than the newest crystal-alpha bottle when Homebrew poured the older-tag bottle" do
+    @machine.bottle_platform = "arm64_golden_gate"
+    result = verify
+    assert(result.list_of_notes.any? { |line| line.include?("arm64_golden_gate Mac runs the arm64_tahoe bottle") })
+  end
+
+  it "fails closed on a newer macOS when the older-tag bottle sha256 differs from the lock" do
+    @machine.bottle_platform = "arm64_golden_gate"
+    @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-8", "0" * 64)
+    assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}"/, refusal)
+  end
+
+  it "fails closed on a crystal-alpha keg at another revision" do
+    other = keg("agent-crystal", "1.22.3-incremental-8_1", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
+    File.delete(File.join(@link_bin, "crystal-alpha"))
+    File.symlink(File.join(other, "crystal-alpha"), File.join(@link_bin, "crystal-alpha"))
+    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-8_2 keg/, refusal)
+  end
+
+  it "fails closed on a Homebrew dependency at another version, missing, or built from source" do
+    @machine.opt_keg_by_name["llvm@21"] = File.join(@dir, "Cellar", "llvm@21", "21.1.9")
+    @machine.opt_keg_by_name.delete("pkgconf")
+    zstd_keg = @machine.opt_keg_by_name["zstd"]
+    @machine.receipt_by_keg_path[zstd_keg] = { "poured_from_bottle" => false }
+    message = refusal
+    assert_match(%r{llvm@21 is .*/21\.1\.9, lock says 21\.1\.8_1}, message)
+    assert_match(/Homebrew dependency pkgconf is not installed/, message)
+    assert_match(/zstd at .* was not poured from a bottle/, message)
+  end
+
+  it "fails closed when crystal-alpha was installed against another llvm@21" do
+    @machine.receipt_by_keg_path[crystal_keg_dir] = { "source" => { "tap" => "crimson-knight/agent-crystal" }, "poured_from_bottle" => true,
+                                                      "runtime_dependencies" => [{ "full_name" => "llvm@21", "pkg_version" => "21.1.9" }] }
+    assert_match(/crystal-alpha was installed against llvm@21 21\.1\.9, lock says 21\.1\.8_1/, refusal)
   end
 
   it "refuses a build PATH whose wasm-ld is not the WASI SDK's" do
@@ -98,16 +150,17 @@ describe "verify_toolchain" do
 
   it "fails closed on a crystal-alpha bottle sha256 that differs from the lock" do
     @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-8", "0" * 64)
-    assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}", lock says 5d44c8/, refusal)
+    assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}", lock says d628c7fa/, refusal)
   end
 
   it "fails closed on a tap checked out at another commit" do
     @machine.tap_head_by_name["crimson-knight/agent-crystal"] = "f" * 40
-    assert_match(%r{the crimson-knight/agent-crystal tap is at "f{40}", lock says d886be7a}, refusal)
+    assert_match(%r{the crimson-knight/agent-crystal tap is at "f{40}", lock says 258b7e67}, refusal)
+
   end
 
   it "fails closed on a crystal-alpha version line that differs" do
-    write_script(File.join(@dir, "Cellar", "agent-crystal", "1.22.3-incremental-8_1", "bin"), "crystal-alpha", "Crystal 1.22.2 (2026-10-01)")
+    write_script(File.join(crystal_keg_dir, "bin"), "crystal-alpha", "Crystal 1.22.2 (2026-10-01)")
     assert_match(/crystal-alpha --version printed "Crystal 1.22.2/, refusal)
   end
 
@@ -115,10 +168,11 @@ describe "verify_toolchain" do
     other = keg("agent-crystal", "1.22.3-incremental-6", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
     File.delete(File.join(@link_bin, "crystal-alpha"))
     File.symlink(File.join(other, "crystal-alpha"), File.join(@link_bin, "crystal-alpha"))
-    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-8 keg/, refusal)
+    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-8_2 keg/, refusal)
   end
 
-  it "refuses the crimson-knight/homebrew-tap shards-alpha" do
+  it "refuses
+ the crimson-knight/homebrew-tap shards-alpha" do
     refused_bin = keg("shards-alpha", "0.20.0", "shards-alpha", "Shards 0.20.0")
     File.delete(File.join(@link_bin, "shards-alpha"))
     File.symlink(File.join(refused_bin, "shards-alpha"), File.join(@link_bin, "shards-alpha"))

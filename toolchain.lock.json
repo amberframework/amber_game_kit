@@ -4,17 +4,21 @@
   "toolchain_home": "~/.amber_game_kit/toolchain",
   "crystal_alpha": {
     "formula": "crimson-knight/agent-crystal/agent-crystal",
-    "tap_commit": "d886be7a864a2df3532d31a0beb167257881e605",
+    "tap_commit": "258b7e679d4beecb534816941f8f2b2ead291db0",
     "version": "1.22.3-incremental-8",
+    "pkg_version": "1.22.3-incremental-8_2",
     "version_line": "Crystal 1.22.3 (2026-11-13)",
     "bottle_sha256": {
-      "arm64_tahoe": "5d44c8da0270f1111987651388c3c3943ca5fd4e5e6eca2ca267274aa08a3626"
+      "arm64_tahoe": "d628c7fa7411288bfda74ebcf0334a5ca176a9a881e02dde3285a94ad8122222",
+      "arm64_linux": "b1259853ce0e83e36a060dd72a78f151e6079f4884a1dc624a7886aa5bab8c37",
+      "x86_64_linux": "5130ffa29d413538ea0017a54c062040027fa8e343ae0fa1a550f74dd9f5ac00"
     }
   },
   "minecart": {
     "formula": "amberframework/amber_cli/minecart",
     "tap_commit": "6beaf1c891f36d7da83cf6f59536df9af36b6a05",
     "version": "2025.11.25.10",
+    "pkg_version": "2025.11.25.10_4",
     "version_line": "Minecart 2025.11.25.10 (2026-11-25)",
     "bottle_sha256": {
       "arm64_tahoe": "00925831801ebe56ba10a3c4b1c347d45d387fd9563fb26854dd11b988077e79",
@@ -23,6 +27,59 @@
     },
     "refused_formula": "crimson-knight/tap/shards-alpha"
   },
+  "list_of_homebrew_dependencies": [
+    {
+      "formula": "lz4",
+      "pkg_version": "1.11.1",
+      "ghcr_repository": "homebrew/core/lz4",
+      "bottle_sha256": {
+        "arm64_golden_gate": "b2422bda202e4a59007a9189493902ac7a75423640081da43de9281a89770d5c",
+        "arm64_tahoe": "9ab0175d769ca830f573defafb22b020f3e9b4e0862ee6ee9f47e0b46a29468d",
+        "arm64_sequoia": "69c0c38e660f81b36bbd165a77d7619d2b8b6b175bf670a4840aaaaddd86a520"
+      }
+    },
+    {
+      "formula": "xz",
+      "pkg_version": "5.8.4",
+      "ghcr_repository": "homebrew/core/xz",
+      "bottle_sha256": {
+        "arm64_golden_gate": "b2b5d6523153be05c20bcc51cd358ea3dd1f4bf893748fdedb779ab508ea63ce",
+        "arm64_tahoe": "d291ad2277682238329b0e4d249e5e2c948c4b10cd64dba1963d897330ad88dd",
+        "arm64_sequoia": "c2724c0db0398134694b8366d30d14f4de376115fb54c559c331d5fd0474af76"
+      }
+    },
+    {
+      "formula": "zstd",
+      "pkg_version": "1.6.0",
+      "ghcr_repository": "homebrew/core/zstd",
+      "bottle_sha256": {
+        "arm64_golden_gate": "78df508100eba34ed911f4e3ced121d5d001f1a340ae800f38f2325df56bfe2a",
+        "arm64_tahoe": "406c93bb4ed7d09e857ba4d00e30fb72c2f6e7d610bd5e888a498b9269c957c4",
+        "arm64_sequoia": "7c49194de54641895c5c965446472552d4619e30170eb8fd9d10eef223919730"
+      }
+    },
+    {
+      "formula": "pkgconf",
+      "pkg_version": "3.0.11",
+      "ghcr_repository": "homebrew/core/pkgconf",
+      "bottle_sha256": {
+        "arm64_golden_gate": "f5da9ea7e060cd8a7d06e31bdb76dbf74e5d46d77b6657d0573ba1d548216d33",
+        "arm64_tahoe": "84d9b76f2382bca438590bb86a0e1d464147ec70d0bc9a20c25b665c29535aa3",
+        "arm64_sequoia": "984325551072d74b5c32e4c0a48464250612eaf835c39f8b23425fbaf7d3cbc1"
+      }
+    },
+    {
+      "formula": "llvm@21",
+      "pkg_version": "21.1.8_1",
+      "ghcr_repository": "homebrew/core/llvm/21",
+      "bottle_sha256": {
+        "arm64_golden_gate": "47ec474083c17dcd646723068669418c4cc2acc31162b16eebcf5cab47dbc055",
+        "arm64_tahoe": "aef68da81e94be677a2260d4901f156b54e70fbde69a92c0b47d28573eca0f8e",
+        "arm64_sequoia": "63d776e3c1865f647b9c3df8dba8ef2ab024f6f045a07b7f1cdf5af6e0d0e9c3"
+      }
+    }
+  ],
+
   "list_of_archives": [
     {
       "name": "wasi_sdk",

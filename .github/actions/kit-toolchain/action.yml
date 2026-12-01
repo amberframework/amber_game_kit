@@ -1,13 +1,19 @@
 name: Kit toolchain
 description: >
-  Installs crystal-alpha and minecart from their Homebrew taps checked out at the
-  commits toolchain.lock.json pins (Homebrew checks each bottle against the sha256
+  Installs the Homebrew dependencies of crystal-alpha and minecart (llvm@21,
+  pkgconf and their own) from the exact bottles toolchain.lock.json names, each
+  sha256-checked, then crystal-alpha and minecart from their Homebrew taps checked
+  out at the commits the lock pins (Homebrew checks each bottle against the sha256
   in the pinned formula), fetches the pinned WASI SDK, wasm32 libraries, binaryen
   and Chrome for Testing with their sha256 checked, then runs verify_toolchain.rb.
 runs:
   using: composite
   steps:
+    - name: Install the locked Homebrew dependencies from their locked bottles
+      shell: bash
+      run: /usr/bin/ruby tooling/install_homebrew_dependencies.rb
     - name: Install crystal-alpha and minecart from the pinned taps
+
       shell: bash
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"

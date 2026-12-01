@@ -12,6 +12,13 @@
 # - minecart (shards-alpha) comes from amberframework/homebrew-amber_cli at
 #   the pinned version and bottle sha256; a shards-alpha from the conflicting
 #   crimson-knight/homebrew-tap formula is refused.
+# - each keg is the locked pkg_version (version and revision), poured from a
+#   bottle. On a Mac newer than the newest bottle a formula publishes,
+#   Homebrew pours the newest older-tag bottle; that tag's sha256 is checked.
+# - the Homebrew dependencies the two formulas run with (llvm@21, pkgconf and
+#   their own) are installed at the locked pkg_version from a bottle, and
+#   crystal-alpha's install receipt names those same versions.
+#   install_homebrew_dependencies.rb installs them from the locked bottles.
 # - wasm-opt: the first wasm-opt on the PATH build_wasm.rb uses (the
 #   toolchain's binaryen/bin first) is the toolchain's own when it has one,
 #   and prints the pinned version.
@@ -86,16 +93,45 @@ module AmberGameKit
         File.join(RbConfig::CONFIG["bindir"], RbConfig::CONFIG["ruby_install_name"])
       end
 
+      # Homebrew's bottle tag for this machine, such as arm64_tahoe.
       def bottle_platform
         os_version = run(["sw_vers", "-productVersion"]).first.to_i
-        names = { 26 => "tahoe", 15 => "sequoia", 14 => "sonoma" }
         arch = RbConfig::CONFIG["host_cpu"].start_with?("arm", "aarch64") ? "arm64" : "x86_64"
-        RbConfig::CONFIG["host_os"].include?("darwin") ? "#{arch}_#{names.fetch(os_version, os_version.to_s)}" : "#{arch}_linux"
+        return "#{arch}_linux" unless RbConfig::CONFIG["host_os"].include?("darwin")
+        "#{arch}_#{MACOS_NAME_BY_MAJOR_VERSION.fetch(os_version, os_version.to_s)}"
+      end
+
+      # The keg Homebrew's opt link for formula_name points at, or nil.
+      def opt_keg(formula_name)
+        prefix, is_ok = run(["brew", "--prefix"])
+        return nil unless is_ok
+        opt = File.join(prefix.strip, "opt", formula_name)
+        File.exist?(opt) ? File.realpath(opt) : nil
       end
 
       def env_path
         ENV["PATH"]
       end
+    end
+
+    # macOS bottle tag names, oldest first; Homebrew pours the newest one no
+    # newer than the machine when a formula has no bottle for the machine's own.
+    MACOS_NAME_BY_MAJOR_VERSION = { 14 => "sonoma", 15 => "sequoia", 26 => "tahoe", 27 => "golden_gate" }.freeze
+
+    # The bottle tag Homebrew pours on a host_tag machine, from the tags a
+    # formula publishes: the host's own, else (macOS only) the newest older
+    # macOS tag of the same architecture. Nil when none fits.
+    def self.bottle_tag_for(list_of_tags, host_tag)
+      return host_tag if list_of_tags.include?(host_tag)
+      arch, _separator, name = host_tag.partition("_")
+      list_of_names = MACOS_NAME_BY_MAJOR_VERSION.values
+      host_index = list_of_names.index(name)
+      return nil unless host_index
+      list_of_names[0...host_index].reverse_each do |older_name|
+        tag = "#{arch}_#{older_name}"
+        return tag if list_of_tags.include?(tag)
+      end
+      nil
     end
 
     # Holds the machine to the lock; perform raises Refusal listing every problem.
@@ -116,6 +152,7 @@ module AmberGameKit
         @list_of_passes = []
         check_crystal_alpha
         check_minecart
+        check_homebrew_dependencies
         check_wasm_opt
         check_wasm_ld
         check_toolchain_trees
@@ -143,11 +180,14 @@ module AmberGameKit
         path = @machine.resolve(command_name, @machine.env_path)
         return problem("#{command_name} is not on PATH") unless path
         cellar_dir = path[%r{\A(.*/Cellar/#{Regexp.escape(formula_name)}/[^/]+)/}, 1]
-        installed_version = cellar_dir && File.basename(cellar_dir).sub(/_\d+\z/, "")
-        if installed_version != pin.fetch("version")
-          problem("#{command_name} resolves to #{path}, not the #{pin["formula"]} #{pin["version"]} keg")
+        locked_keg = pin["pkg_version"] || pin.fetch("version")
+        installed_keg = cellar_dir && File.basename(cellar_dir)
+        installed_keg = installed_keg.sub(/_\d+\z/, "") if installed_keg && pin["pkg_version"].nil?
+        if installed_keg != locked_keg
+          problem("#{command_name} resolves to #{path}, not the #{pin["formula"]} #{locked_keg} keg")
         end
         receipt = cellar_dir && @machine.install_receipt(cellar_dir)
+        problem("#{command_name} at #{cellar_dir} was built from source, not poured from the locked bottle") if receipt && receipt["poured_from_bottle"] == false
         expected_tap = pin["formula"].split("/")[0, 2].join("/")
         if receipt && receipt.dig("source", "tap") != expected_tap
           problem("#{command_name} was installed from #{receipt.dig("source", "tap").inspect}, not #{expected_tap}")
@@ -157,7 +197,10 @@ module AmberGameKit
           problem("the #{expected_tap} tap is at #{head.inspect}, lock says #{tap_commit}") unless head == tap_commit
         end
         formula = @machine.brew_formula(pin["formula"])
-        platform = @machine.bottle_platform
+        host_tag = @machine.bottle_platform
+        list_of_formula_tags = formula ? (formula.dig("bottle", "stable", "files") || {}).keys : []
+        platform = Tooling.bottle_tag_for(list_of_formula_tags, host_tag) || host_tag
+        @list_of_notes << "#{pin["formula"]}: this #{host_tag} Mac runs the #{platform} bottle (the newest the formula publishes)" if platform != host_tag
         locked_sha = pin.fetch("bottle_sha256", {})[platform]
         if formula.nil?
           problem("Homebrew has no formula #{pin["formula"]}")
@@ -191,7 +234,45 @@ module AmberGameKit
         end
       end
 
+      # Each runtime dependency of crystal-alpha and minecart: the opt keg is
+      # the locked pkg_version, poured from a bottle; the lock has a bottle
+      # sha256 for the tag this Mac pours (install_homebrew_dependencies.rb
+      # checks the bytes against it); and crystal-alpha was installed against
+      # the same version.
+      def check_homebrew_dependencies
+        list_of_dependencies = @lock.fetch("list_of_homebrew_dependencies")
+        host_tag = @machine.bottle_platform
+        crystal_receipt = crystal_alpha_receipt
+        list_of_dependencies.each do |pin|
+          name = pin.fetch("formula")
+          before = @list_of_problems.size
+          keg = @machine.opt_keg(name)
+          if keg.nil?
+            problem("Homebrew dependency #{name} is not installed (run install_homebrew_dependencies.rb)")
+            next
+          end
+          problem("#{name} is #{keg}, lock says #{pin["pkg_version"]}") unless File.basename(keg) == pin.fetch("pkg_version")
+          receipt = @machine.install_receipt(keg)
+          problem("#{name} at #{keg} was not poured from a bottle") unless receipt && receipt["poured_from_bottle"] == true
+          problem("toolchain.lock.json has no #{name} bottle sha256 for #{host_tag}") unless Tooling.bottle_tag_for(pin.fetch("bottle_sha256").keys, host_tag)
+          if crystal_receipt
+            linked = (crystal_receipt["runtime_dependencies"] || []).find { |dependency| dependency["full_name"] == name }
+            if linked && linked["pkg_version"] != pin["pkg_version"]
+              problem("crystal-alpha was installed against #{name} #{linked["pkg_version"]}, lock says #{pin["pkg_version"]}")
+            end
+          end
+          pass("#{name} #{pin["pkg_version"]} (#{keg})") if @list_of_problems.size == before
+        end
+      end
+
+      def crystal_alpha_receipt
+        path = @machine.resolve("crystal-alpha", @machine.env_path)
+        cellar_dir = path && path[%r{\A(.*/Cellar/[^/]+/[^/]+)/}, 1]
+        cellar_dir && @machine.install_receipt(cellar_dir)
+      end
+
       def check_wasm_opt
+
         path_string = Tooling.build_path(@toolchain_dir, @machine.env_path)
         resolved = @machine.resolve("wasm-opt", path_string)
         return problem("wasm-opt is not on the build PATH") unless resolved
