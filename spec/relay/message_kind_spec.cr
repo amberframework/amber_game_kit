@@ -119,6 +119,22 @@ describe Registry do
     end
   end
 
+  describe "rtc_status allowance" do
+    it "resends the world on at most 4 quick flips back to the relay, then 2 per second" do
+      registry = spec_registry
+      _code, phones = open_room_with_guests(registry, 1)
+      registry.handle(Envelope.new("snapshot", body: %({"turn":1})), phones[0][0])
+      now = Time.instant
+      10.times do |flip|
+        registry.handle(Envelope.new("rtc_status", body: flip.even? ? "direct" : "websocket"), phones[1][0], now)
+      end
+      sent_kinds(phones[1][1]).count("snapshot").should eq(1 + 2)
+      sent_kinds(phones[0][1]).count("screen_path").should eq(4)
+      registry.handle(Envelope.new("rtc_status", body: "direct"), phones[1][0], now + 1.second)
+      sent_kinds(phones[0][1]).count("screen_path").should eq(5)
+    end
+  end
+
   describe "kind allowance" do
     it "drops a phone's messages past the kind's burst until it refills" do
       registry = spec_registry

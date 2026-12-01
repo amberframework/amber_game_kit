@@ -26,19 +26,24 @@ module AmberGameKit::Relay
     # Kinds a phone on a working data channel gets from the host, not the relay.
     LIST_OF_KINDS_CARRIED_BY_DIRECT_LINKS = %w[snapshot position]
     # Replies that turn a phone away (in `body`).
-    EVERY_TABLE_FULL         = "every_table_full"
-    TOO_MANY_ROOMS_FROM_HERE = "too_many_rooms_from_this_network"
-    TOO_MANY_WRONG_CODES     = "too_many_wrong_codes"
-    SEAT_TAKEN               = "seat_taken"
-    BAD_PLAYER_ID            = "bad_player_id"
-    BAD_WORLD_IDENTIFIER     = "bad_world_identifier"
-    WORLD_TOO_LARGE          = "world_too_large"
-    HOUSEKEEPING_EVERY       = 30.seconds
+    EVERY_TABLE_FULL           = "every_table_full"
+    TOO_MANY_ROOMS_FROM_HERE   = "too_many_rooms_from_this_network"
+    TOO_MANY_WRONG_CODES       = "too_many_wrong_codes"
+    TRY_AGAIN_IN_A_FEW_MINUTES = "try_again_in_a_few_minutes"
+    SEAT_TAKEN                 = "seat_taken"
+    BAD_PLAYER_ID              = "bad_player_id"
+    BAD_WORLD_IDENTIFIER       = "bad_world_identifier"
+    WORLD_TOO_LARGE            = "world_too_large"
+    HOUSEKEEPING_EVERY         = 30.seconds
     # The shortest `server.secret_key_base` the relay boots with; seat and
     # reopen tokens are keyed from it.
     MIN_SECRET_KEY_BASE_BYTES   =   32
     BUDGET_TOLERANCE            = 1e-9
     MIN_TURN_CREDENTIAL_RENEWAL = 1.second
+    # Each guest's allowance for `rtc_status`: a guest flipping between a
+    # data channel and the relay would otherwise make the relay resend the
+    # whole world on every flip.
+    RTC_STATUS_ALLOWANCE_KIND = MessageKind.new("rtc_status", 64, SenderRole::Guest, Delivery::ToHost, 2.0, 4)
 
     getter message_kind_set : MessageKindSet
     getter game_limits : GameLimits
@@ -123,7 +128,7 @@ module AmberGameKit::Relay
         case envelope.kind
         when "open"          then open_room(envelope, socket, now, now_utc)
         when "join"          then join_room(envelope, socket, now, now_utc)
-        when "rtc_status"    then record_connection_path(envelope, socket)
+        when "rtc_status"    then record_connection_path(envelope, socket, now)
         when "rtc_open_time" then record_open_time(envelope, socket)
         else                      forward_message(envelope, socket, now, now_utc)
         end
@@ -295,6 +300,11 @@ module AmberGameKit::Relay
         Log.warn { "turned a join away: #{network_key} named #{@game_limits.max_wrong_join_codes_per_network_per_hour} wrong codes this hour" }
         return
       end
+      unless @visitor_limits.relay_wide_miss_allowed?(network_key, code, now)
+        send_to(socket, Envelope.new("full", body: TRY_AGAIN_IN_A_FEW_MINUTES))
+        Log.warn { "turned a join away: the relay heard #{@game_limits.max_wrong_join_codes_per_hour} wrong codes this hour" }
+        return
+      end
       @visitor_limits.note_wrong_join_code(network_key, code, now)
       send_to(socket, Envelope.new("no_room", code))
     end
@@ -455,11 +465,16 @@ module AmberGameKit::Relay
 
     # A phone says how it reaches the host now. One that falls back to the
     # relay gets the latest world at once; the host hears every change.
-    private def record_connection_path(envelope : Envelope, socket : HTTP::WebSocket) : Nil
+    private def record_connection_path(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant) : Nil
       seated = @seat_by_socket[socket.object_id]?
       return unless seated
       room, seat = seated
       return if room.host_player_id == seat.player_id
+      unless seat.kind_allowance(RTC_STATUS_ALLOWANCE_KIND, now).spend?(now)
+        Log.debug { "dropped rtc_status past its allowance in #{room.code}" }
+        return
+      end
+
       path = ConnectionPath.from_status(envelope.body)
       return unless path
       previous_path = seat.connection_path

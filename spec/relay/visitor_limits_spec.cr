@@ -64,6 +64,15 @@ describe VisitorLimits do
     limits.may_try_a_join_code?("net", "NEW", now + 1.hour).should be_true
   end
 
+  it "caps distinct wrong join codes over every network together, letting a network retry a code it missed" do
+    limits = VisitorLimits.new(GameLimits.new(max_wrong_join_codes_per_hour: 200))
+    now = Time.instant
+    200.times { |index| limits.note_wrong_join_code("net#{index}", "C#{index}", now) }
+    limits.relay_wide_miss_allowed?("net200", "NEW", now).should be_false
+    limits.relay_wide_miss_allowed?("net7", "C7", now).should be_true
+    limits.relay_wide_miss_allowed?("net200", "NEW", now + 1.hour).should be_true
+  end
+
   it "caps open connections per network" do
     limits = VisitorLimits.new(GameLimits.new(max_connections_per_network: 2))
     2.times { limits.admit_connection?("net").should be_true }
@@ -75,6 +84,30 @@ end
 
 describe Registry do
   describe "wrong join codes" do
+    it "answers try-again-later past the relay-wide miss cap, and still joins a code that has a room" do
+      registry = spec_registry(GameLimits.new(max_wrong_join_codes_per_hour: 3))
+      code, _phones = open_room_with_guests(registry, 0)
+      now = Time.instant
+      list_of_letters = Registry::CODE_LETTERS.chars.reject { |letter| letter == code[0] }
+      3.times do |index|
+        socket, io = memory_socket
+        registry.admit_connection(socket, "2001:db8:#{index + 1}::1")
+        registry.handle(Envelope.new("join", "#{list_of_letters[index]}ZZZ", "p#{index}"), socket, now)
+        sent_envelopes(io).first.kind.should eq("no_room")
+      end
+      socket, io = memory_socket
+      registry.admit_connection(socket, "2001:db8:99::1")
+      registry.handle(Envelope.new("join", "#{list_of_letters[5]}ZZZ", "late"), socket, now)
+      reply = sent_envelopes(io).first
+      reply.kind.should eq("full")
+      reply.body.should eq(Registry::TRY_AGAIN_IN_A_FEW_MINUTES)
+
+      friend, friend_io = memory_socket
+      registry.admit_connection(friend, "2001:db8:98::1")
+      registry.handle(Envelope.new("join", code, "friend"), friend, now)
+      sent_envelopes(friend_io).first.kind.should eq("welcome")
+    end
+
     it "turns a network away after 20 wrong codes in an hour, the whole IPv6 /64 as one network" do
       registry = spec_registry
       now = Time.instant

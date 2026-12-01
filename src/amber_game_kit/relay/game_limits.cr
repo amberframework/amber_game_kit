@@ -45,6 +45,10 @@ module AmberGameKit::Relay
     getter max_connections_per_network : Int32 = 32
     getter max_new_rooms_per_network_per_hour : Int32 = 30
     getter max_wrong_join_codes_per_network_per_hour : Int32 = 20
+    # Relay-wide, over every network: distinct join codes named per hour that
+    # had no room (design 5.4 step 5). Past it a miss answers "try again in a
+    # few minutes" until the hour rolls over; codes with a room still join.
+    getter max_wrong_join_codes_per_hour : Int32 = 200
     # Per-kind overrides of the `MessageKindSet` numbers, keyed by kind name.
     getter message_kind_overrides : Hash(String, MessageKindOverride) = {} of String => MessageKindOverride
 
@@ -54,7 +58,7 @@ module AmberGameKit::Relay
                    @reopen_token_lifetime_hours = 12, @reopen_token_reissue_minutes = 60,
                    @seat_token_lifetime_hours = 24 * 7, @max_connections_per_network = 32,
                    @max_new_rooms_per_network_per_hour = 30, @max_wrong_join_codes_per_network_per_hour = 20,
-                   @message_kind_overrides = {} of String => MessageKindOverride)
+                   @message_kind_overrides = {} of String => MessageKindOverride, @max_wrong_join_codes_per_hour = 200)
     end
 
     def room_grace_period : Time::Span
