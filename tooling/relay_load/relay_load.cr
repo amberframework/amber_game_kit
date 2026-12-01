@@ -539,6 +539,8 @@ module RelayLoad
     @is_hosting : Atomic(Bool)
     @is_stopped = Atomic(Bool).new(false)
     @is_rejoining = Atomic(Bool).new(false)
+    # Set by the first welcome: a socket that closes before it was turned away.
+    @was_welcomed = Atomic(Bool).new(false)
     @rejoin_count = Atomic(Int32).new(0)
     @token_lock = Mutex.new
     @code = ""
@@ -666,6 +668,13 @@ module RelayLoad
       loop do
         socket = @send_lock.synchronize { @socket }
         socket.run rescue nil
+        # The relay closed the socket before seating the phone (its network
+        # holds its share of connections, say): the game is turned away now,
+        # not when the welcome wait runs out.
+        unless @was_welcomed.get
+          hand_welcome_on("")
+          return
+        end
         return if stopped? || @rejoin_count.get >= MAX_REJOINS
         sleep REJOIN_DELAY
         return if stopped?
@@ -727,6 +736,7 @@ module RelayLoad
         @reopen_token = envelope.reopen_token unless envelope.reopen_token.empty?
       end
       @is_hosting.set(envelope.role == "host")
+      @was_welcomed.set(true)
       if @is_rejoining.swap(false)
         @traffic_log.record_rejoin(is_welcomed: true, is_seat_proven: envelope.seat_proven?)
       else
