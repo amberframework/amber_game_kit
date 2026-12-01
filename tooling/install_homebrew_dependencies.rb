@@ -31,7 +31,11 @@ module AmberGameKit
     class HomebrewOnThisMachine
       # ghcr.io serves Homebrew's public bottles to this anonymous token.
       GHCR_ANONYMOUS_TOKEN = "QQ==".freeze
-      BREW_ENV = { "HOMEBREW_NO_AUTO_UPDATE" => "1", "HOMEBREW_NO_INSTALL_CLEANUP" => "1", "HOMEBREW_NO_ENV_HINTS" => "1" }.freeze
+      # Installs touch only the locked formula: Homebrew neither updates
+      # itself, nor upgrades or reinstalls other installed formulae that
+      # depend on it (a runner image carries many).
+      BREW_ENV = { "HOMEBREW_NO_AUTO_UPDATE" => "1", "HOMEBREW_NO_INSTALL_CLEANUP" => "1", "HOMEBREW_NO_ENV_HINTS" => "1",
+                   "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK" => "1", "HOMEBREW_NO_INSTALL_UPGRADE" => "1" }.freeze
 
       def bottle_platform
         ToolchainOnThisMachine.new.bottle_platform
