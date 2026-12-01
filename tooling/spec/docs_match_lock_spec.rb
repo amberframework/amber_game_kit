@@ -50,6 +50,21 @@ describe "the README and the guide" do
     refute_match(/^kit_commit=[^"]/, @guide)
   end
 
+  # Review 4 (R4-n3): the STOP branch leaves kit_commit empty, and step 2's
+  # subshell refuses to run without it (exit leaves only the subshell).
+  it "stop at step 2 when step 1 printed STOP" do
+    assert_match(/else echo "STOP: [^"]*"; kit_commit=""; fi$/, @guide)
+    step_two = @guide[/## 2\. Install the pinned toolchain.*?```sh\n(.*?)```/m, 1]
+    assert step_two.start_with?("(\n  [ -n \"$kit_commit\" ] || { echo \"STOP: step 1 did not confirm the v0.1.0 commit\"; exit 1; }\n"), step_two
+  end
+
+  # Review 4 (R4-m2): phones join over the network with the generator, not dev_server.rb.
+  it "say plainly that dev_server.rb --phones does not let a phone join a room" do
+    assert_includes @guide, "Joining from a phone on your own network during development arrives with the `amber new --type game` generator"
+    assert_includes @guide, "the phone cannot open or join a room through it yet"
+    refute_match(/dev_server\.rb --phones` serves the page to phones/, @guide)
+  end
+
   it "fetch the wasm toolchain once, in step 2" do
     assert_equal 1, @guide.scan("fetch_wasm_toolchain.rb --chrome").size
   end

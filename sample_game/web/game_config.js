@@ -17,4 +17,7 @@ export const GAME_CONFIG = Object.freeze({
   // The host sends the world at most this often; a guest sends its feet at most this often.
   snapshotEveryMs: 100,
   positionEveryMs: 100,
+  // How long a guest that was seated in the room keeps rejoining after the
+  // relay answers no_room (a relay restart, until the host reopens the room).
+  waitForHostMs: 60_000,
 });

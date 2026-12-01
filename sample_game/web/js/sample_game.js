@@ -16,7 +16,8 @@ import { GamepadDevice, defaultGamepadBindings } from "../kit/input/gamepad.js";
 import { TiltDevice } from "../kit/input/tilt.js";
 import { InvitePanel, joinCodeFromLocation, joinUrl, rememberLastCode, makeQr } from "../kit/invite.js";
 import { DeviceSaves, newSaveId } from "../kit/device_saves.js";
-import { RelayLink, relayRoutes } from "../kit/relay_link.js";
+import { RelayLink, relayRoutes, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } from "../kit/relay_link.js";
+import { chooseGuestSeat, keepGuestSeat } from "../kit/guest_seat.js";
 
 const ROOM_ROWS = [
   "############",
@@ -109,6 +110,8 @@ const state = {
   tiltAnswer: "off",
   invite: null,
   welcomeCount: 0,
+  // True when the relay's last welcome said this phone proved its seat token.
+  isSeatProven: false,
   // The last party_copy envelope of this room's world (guests), and what
   // adopting the room's world answered when this phone was promoted.
   partyCopy: null,
@@ -238,9 +241,12 @@ function sendHello() {
   if (state.role === "guest") {
     link.send("join", { code: state.code, player_id: state.playerId, seat_token: state.seatToken });
   } else {
+    // The players this save holds: on a reopen the relay keeps their seats
+    // for the phones that show their seat tokens.
     link.send("open", {
       code: state.code, player_id: state.playerId, world_identifier: state.worldIdentifier,
       reopen_token: state.reopenToken, seat_token: state.seatToken, body: rules.worldJson(),
+      list_of_player_ids: state.world.list_of_walkers.map((walker) => walker.player_id),
     });
   }
 }
@@ -251,9 +257,7 @@ async function keepTokens({ reopenToken, seatToken }) {
   if (state.role === "host" && deviceSaves && state.saveId) {
     await deviceSaves.putTokens(state.saveId, { reopenToken: state.reopenToken, seatToken: state.seatToken });
   }
-  if (state.role === "guest") {
-    try { sessionStorage.setItem(`${GAME_CONFIG.game}.seat_token.${state.code}`, state.seatToken); } catch { /* private mode */ }
-  }
+  if (state.role === "guest") keepGuestSeat(GAME_CONFIG.game, state.code, { playerId: state.playerId, seatToken: state.seatToken });
 }
 
 async function roomCodeArrived(code) {
@@ -270,9 +274,20 @@ async function roomCodeArrived(code) {
 function connectRelay() {
   link = new RelayLink(GAME_CONFIG.game, relayRoutes(GAME_CONFIG.game));
   link.onOpen = () => sendHello();
-  link.onStatus = (status) => { if (status !== "online") setStatus(`Relay ${status}`); };
+  link.onStatus = (status) => {
+    if (status === SEAT_MOVED_STATUS) setStatus("This game is open in another tab");
+    else if (status === WAITING_FOR_HOST_STATUS) setStatus("Waiting for the host to come back");
+    else if (status !== "online") setStatus(`Relay ${status}`);
+  };
+  // After a relay restart a guest may arrive before its host reopens the room.
+  link.waitForHost({
+    isSeatedBefore: () => state.role === "guest" && (state.welcomeCount > 0 || Boolean(state.seatToken)),
+    sendJoin: () => sendHello(),
+    waitMs: GAME_CONFIG.waitForHostMs,
+  });
   link.on("welcome", async (envelope) => {
     state.welcomeCount += 1;
+    state.isSeatProven = Boolean(envelope.seat_proven);
     let isWorldOursToSend = true;
     if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = adoptTheRoomsWorld(envelope);
     state.role = envelope.role === "host" ? "host" : "guest";
@@ -553,7 +568,16 @@ async function start() {
   if (joinCode) {
     state.role = "guest";
     state.code = joinCode;
-    try { state.seatToken = sessionStorage.getItem(`${GAME_CONFIG.game}.seat_token.${joinCode}`) || ""; } catch { /* private mode */ }
+    // Every tab of this browser sits in the same seat; a browser that hosts
+    // this code joins under a guest id of its own.
+    const hostedSaveId = storedValue(GAME_CONFIG.saveKeys.saveId);
+    const hostedRecord = hostedSaveId ? await deviceSaves.getSave(hostedSaveId) : null;
+    const seat = chooseGuestSeat({
+      game: GAME_CONFIG.game, code: joinCode, playerId: state.playerId,
+      isHostingCode: Boolean(hostedRecord && hostedRecord.room_code === joinCode), newPlayerId: () => `p-${newSaveId().slice(0, 20)}`,
+    });
+    state.playerId = seat.playerId;
+    state.seatToken = seat.seatToken;
   } else {
     state.role = "host";
     await openOrStartHostedWorld();
@@ -576,6 +600,8 @@ window.sampleGame = {
   get walkerCount() { return state.world.list_of_walkers.length; },
   get isLinkOpen() { return Boolean(link && link.isOpen()); },
   get welcomeCount() { return state.welcomeCount; },
+  get isSeatProven() { return state.isSeatProven; },
+  get statusText() { return element("status-line").textContent; },
   get tiltAnswer() { return state.tiltAnswer; },
   get saveId() { return state.saveId; },
   get worldIdentifier() { return state.worldIdentifier; },

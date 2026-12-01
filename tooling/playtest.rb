@@ -26,7 +26,9 @@
 #      list_of_checks, minutes, utc }
 # Exits 1 when any check failed. The budget is judged by budget_check.rb.
 #
-# --serve starts config/tooling.json serve_command first and stops it after.
+# --serve starts config/tooling.json serve_command first and stops it after;
+# while it serves, steps may restart it (playtest.restart_server) to check
+# that phones come back after a relay restart (design 5.4).
 require_relative "kit_tooling"
 require_relative "chrome_pipe"
 require "fileutils"
@@ -111,11 +113,24 @@ module AmberGameKit
     class Playtest
       attr_reader :url, :list_of_checks, :list_of_phones
 
-      def initialize(url:, phone_factory:)
+      def initialize(url:, phone_factory:, server: nil)
         @url = url
         @phone_factory = phone_factory
+        @server = server
         @list_of_checks = []
         @list_of_phones = []
+      end
+
+      # True when the runner serves the game (--serve), so a step may restart it.
+      def serving?
+        !@server.nil?
+      end
+
+      # Stops the game's serve command and starts it again, answering once
+      # the game answers at its url. Raises Refusal without --serve.
+      def restart_server
+        raise Refusal, "restarting the relay needs --serve" unless @server
+        @server.restart
       end
 
       # A further phone on the reference profile (a guest or a TV), closed by the runner.
@@ -207,20 +222,37 @@ module AmberGameKit
         @url = url
       end
 
+      # Yields itself while the game is served, so the caller can restart it.
       def perform
         raise Refusal, "config/tooling.json has no serve_command" if Array(@serve_command).empty?
-        log = File.open(File.join(@game_root, "build", "serve.log"), "w") rescue File::NULL
-        pid = Process.spawn(*Array(@serve_command), chdir: @game_root, out: log, err: log, pgroup: true)
-        wait_until_served
-        yield
+        start_serving("w")
+        yield self
       ensure
-        if pid
-          Process.kill("TERM", -pid) rescue nil
-          Process.wait(pid) rescue nil
-        end
+        stop_serving
+      end
+
+      # Stops the serve command (TERM to its process group, as a deploy
+      # does) and starts it again, appending to the same build/serve.log.
+      def restart
+        stop_serving
+        start_serving("a")
       end
 
       private
+
+      def start_serving(log_mode)
+        log = File.open(File.join(@game_root, "build", "serve.log"), log_mode) rescue File::NULL
+        @pid = Process.spawn(*Array(@serve_command), chdir: @game_root, out: log, err: log, pgroup: true)
+        log.close if log.is_a?(File)
+        wait_until_served
+      end
+
+      def stop_serving
+        return unless @pid
+        Process.kill("TERM", -@pid) rescue nil
+        Process.wait(@pid) rescue nil
+        @pid = nil
+      end
 
       def wait_until_served
         deadline = Time.now + 30
@@ -236,6 +268,8 @@ module AmberGameKit
       RESUME_TIMEOUT_SECONDS = 15
 
       attr_reader :run_file, :playtest
+      # The ServeGameWhileRunning serving the game under --serve, else nil.
+      attr_accessor :server
 
       def initialize(steps_class:, url:, minutes:, runner:, game:, kit_commit:, run_path:, phone_factory: nil, output: $stdout)
         @steps_class = steps_class
@@ -250,7 +284,7 @@ module AmberGameKit
       end
 
       def perform
-        @playtest = Playtest.new(url: @url, phone_factory: @phone_factory)
+        @playtest = Playtest.new(url: @url, phone_factory: @phone_factory, server: @server)
         steps = @steps_class.new(@playtest)
         phone = @playtest.open_phone("host")
         begin
@@ -344,7 +378,10 @@ if $PROGRAM_NAME == __FILE__
     )
     if is_serving
       FileUtils.mkdir_p(File.join(game_root, "build"))
-      AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: game_root, serve_command: config["serve_command"], url: url).perform { playtest.perform }
+      AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: game_root, serve_command: config["serve_command"], url: url).perform do |server|
+        playtest.server = server
+        playtest.perform
+      end
     else
       playtest.perform
     end

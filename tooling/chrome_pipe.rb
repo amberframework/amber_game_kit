@@ -23,7 +23,68 @@ class ChromePipe
     "fast_4g" => { offline: false, latency: 165, downloadThroughput: 9_000_000 / 8 * 0.9, uploadThroughput: 1_500_000 / 8 * 0.9 },
     "slow_4g" => { offline: false, latency: 562.5, downloadThroughput: 1_600_000 / 8 * 0.9, uploadThroughput: 750_000 / 8 * 0.9 },
     "none" => { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+    # No network at all: new connections fail until another preset is set.
+    "offline" => { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 },
   }.freeze
+
+  # What a page target answers to, for this screen's first tab and for every
+  # tab open_tab adds. The includer supplies page(method, params) and @label.
+  module PageCommands
+    def navigate(url)
+      page("Page.navigate", { url: url })
+      wait_for("document.readyState === 'complete'", timeout: 15)
+    end
+
+    def eval(expression, await: true)
+      result = page("Runtime.evaluate", { expression: expression, awaitPromise: await, returnByValue: true })
+      if (details = result["exceptionDetails"])
+        raise "#{@label} eval failed: #{details.dig("exception", "description") || details["text"]}"
+      end
+      result.dig("result", "value")
+    end
+
+    def wait_for(expression, timeout: 10)
+      deadline = Time.now + timeout
+      loop do
+        value = eval("Boolean(#{expression})") rescue false
+        return true if value
+        raise "#{@label}: timed out waiting for #{expression}" if Time.now > deadline
+        sleep 0.1
+      end
+    end
+  end
+
+  # Another window of the same Chrome: it shares the first tab's profile
+  # (localStorage, IndexedDB, cookies), as a second window or a reopened tab
+  # of one phone's browser does. It opens as a new window, not a background
+  # tab, so both pages stay visible and keep drawing, as two windows side by
+  # side do (headless Chrome hides a page once another tab opens in front).
+  # Its exceptions land in the first tab's console_lines. Close it with
+  # close; the Chrome stays open.
+  class Tab
+    include PageCommands
+
+    attr_reader :session_id, :target_id
+
+    def initialize(browser, label)
+      @browser = browser
+      @label = label
+      @target_id = browser.command("Target.createTarget", { url: "about:blank", newWindow: true })["targetId"]
+      @session_id = browser.command("Target.attachToTarget", { targetId: @target_id, flatten: true })["sessionId"]
+      page("Page.enable")
+      page("Runtime.enable")
+    end
+
+    def page(method, params = {})
+      @browser.command(method, params, @session_id)
+    end
+
+    def close
+      @browser.command("Target.closeTarget", { targetId: @target_id }) rescue nil
+    end
+  end
+
+  include PageCommands
   # Keeps every WebSocket the page opens in window.__amberGameKitSockets, so
   # the harness can drop the relay link (drop_sockets).
   SOCKET_TRACKER_SCRIPT = <<~JS.freeze
@@ -141,7 +202,7 @@ class ChromePipe
     page("Emulation.setCPUThrottlingRate", { rate: rate })
   end
 
-  # name: fast_4g, slow_4g or none.
+  # name: fast_4g, slow_4g, none or offline.
   def emulate_network(name)
     page("Network.emulateNetworkConditions", NETWORK_BY_NAME.fetch(name))
   end
@@ -203,27 +264,9 @@ class ChromePipe
     command(method, params, @session_id)
   end
 
-  def navigate(url)
-    page("Page.navigate", { url: url })
-    wait_for("document.readyState === 'complete'", timeout: 15)
-  end
-
-  def eval(expression, await: true)
-    result = page("Runtime.evaluate", { expression: expression, awaitPromise: await, returnByValue: true })
-    if (details = result["exceptionDetails"])
-      raise "#{@label} eval failed: #{details.dig("exception", "description") || details["text"]}"
-    end
-    result.dig("result", "value")
-  end
-
-  def wait_for(expression, timeout: 10)
-    deadline = Time.now + timeout
-    loop do
-      value = eval("Boolean(#{expression})") rescue false
-      return true if value
-      raise "#{@label}: timed out waiting for #{expression}" if Time.now > deadline
-      sleep 0.1
-    end
+  # Opens another tab in this Chrome (this screen's profile) and answers it.
+  def open_tab(label: "#{@label}-tab")
+    Tab.new(self, label)
   end
 
   def key(code, key_name, type)

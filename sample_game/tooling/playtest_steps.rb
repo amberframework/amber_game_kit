@@ -12,7 +12,12 @@
 # guest that comes back to its room after the host left and hosts the room's
 # world, not a fresh one of its own (a third room), the device
 # save round trip, and that the host keeps its room and its save after a
-# dropped socket and after a reload.
+# dropped socket and after a reload. After the measured stretch they also
+# check one browser with several tabs (the host's second window joins as a
+# second player; a guest's second tab takes its seat and the first tab is
+# told; a reopened tab gets its seat back, proven) and a relay restart with
+# every phone connected, where a guest reaches the new relay before its host
+# and waits for it (design 5.4).
 class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
   LIST_OF_ARROWS = [%w[ArrowRight ArrowRight], %w[ArrowDown ArrowDown], %w[ArrowLeft ArrowLeft], %w[ArrowUp ArrowUp]].freeze
   # Open floor tiles (column, row) the finger taps, away from the inner wall.
@@ -37,9 +42,12 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
 
   # The handoff and the return each open their own room with two or three
   # more phones, so they run once the measured play and resumes are over.
-  def after_measurement(_phone)
+  def after_measurement(phone)
     check_host_handoff
     check_former_guest_returns_to_a_hostless_room
+    check_second_window_of_the_hosts_browser(phone)
+    check_guest_tabs_share_one_seat
+    check_relay_restart_with_a_guest_back_first(phone)
   end
 
   def play(phone, seconds)
@@ -204,5 +212,103 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     end
     watcher.close
     returning_guest.close
+  end
+
+  # README's quick start: a second window of the host's own browser (same
+  # profile, so the same localStorage) opens the invite link and sits down as
+  # a second player under a guest id of its own (review 4, R4-1).
+  def check_second_window_of_the_hosts_browser(phone)
+    host_player_id = phone.eval("sampleGame.playerId")
+    walkers_before = phone.eval("sampleGame.walkerCount").to_i
+    second_window = phone.open_tab(label: "host-second-window")
+    second_window.navigate(@invite_link)
+    playtest.eventually("a second window of the host's browser joins room #{@room_code} as a guest", timeout: 20) do
+      second_window.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{@room_code.to_json} && sampleGame.playerId !== #{host_player_id.to_json}")
+    end
+    playtest.eventually("the host sees the second window's walker and still hosts", timeout: 10) do
+      phone.eval("sampleGame.walkerCount").to_i == walkers_before + 1 && phone.eval("sampleGame.role === 'host' && sampleGame.isLinkOpen")
+    end
+    second_window.close
+  end
+
+  # One guest's browser: a second tab of the invite link takes the seat with
+  # the seat token the first tab kept (proven), the first tab is told the
+  # game is open in another tab and stops (R4-m3), and a tab reopened after
+  # the last one closed gets the seat back, proven (R4-1).
+  def check_guest_tabs_share_one_seat
+    guest = playtest.open_phone("tabs-guest")
+    guest.navigate(@invite_link)
+    playtest.eventually("a guest joins room #{@room_code} in its first tab", timeout: 20) do
+      guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{@room_code.to_json}")
+    end
+    guest_player_id = guest.eval("sampleGame.playerId")
+    second_tab = guest.open_tab(label: "tabs-guest-second")
+    second_tab.navigate(@invite_link)
+    playtest.eventually("the guest's second tab takes its seat in room #{@room_code} with its seat token", timeout: 20) do
+      second_tab.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.isSeatProven && sampleGame.playerId === #{guest_player_id.to_json}")
+    end
+    playtest.eventually("the first tab says the game is open in another tab", timeout: 10) do
+      guest.eval("!sampleGame.isLinkOpen && sampleGame.statusText === 'This game is open in another tab'")
+    end
+    sleep 2
+    playtest.check("the first tab stays stopped (no reconnect loop)", guest.eval("sampleGame.statusText")) do
+      guest.eval("!sampleGame.isLinkOpen && sampleGame.statusText === 'This game is open in another tab'")
+    end
+    guest.navigate("about:blank")
+    second_tab.close
+    sleep 1
+    reopened_tab = guest.open_tab(label: "tabs-guest-reopened")
+    reopened_tab.navigate(@invite_link)
+    playtest.eventually("a reopened tab gets the guest's seat back, proven", timeout: 20) do
+      reopened_tab.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.isSeatProven && sampleGame.playerId === #{guest_player_id.to_json}")
+    end
+    reopened_tab.close
+    guest.close
+  end
+
+  # Design 5.4 and section 9a: every phone connected, the relay restarts,
+  # and a guest reaches the new relay before its host. The host's network is
+  # held offline across the restart so the guest's rejoin lands first and is
+  # answered no_room; the guest waits for the host instead of giving up, and
+  # is back in the room with the host's world within the 3 s resume budget
+  # of the host's reopen. The guest's seat is proven: the host's reopen named
+  # the players of its save (R4-m1).
+  def check_relay_restart_with_a_guest_back_first(phone)
+    unless playtest.serving?
+      playtest.check("the relay restart step runs (it needs --serve)") { false }
+      return
+    end
+    guest = playtest.open_phone("restart-guest")
+    guest.navigate(@invite_link)
+    playtest.eventually("a guest joins room #{@room_code} before the relay restart", timeout: 20) do
+      guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{@room_code.to_json}")
+    end
+    phone.tap_element("#use-button")
+    playtest.eventually("the guest sees the host's world before the restart", timeout: 10) do
+      guest.eval("sampleGame.useCount") == phone.eval("sampleGame.useCount")
+    end
+    phone.eval("sampleGame.flushSave()")
+    use_count = phone.eval("sampleGame.useCount")
+    phone.emulate_network("offline")
+    playtest.restart_server
+    playtest.eventually("the guest reaches the restarted relay first and waits for the host", timeout: 20) do
+      guest.eval("sampleGame.statusText") == "Waiting for the host to come back"
+    end
+    phone.emulate_network("fast_4g")
+    host_back_at = nil
+    guest_back_at = nil
+    deadline = Time.now + 30
+    until (host_back_at && guest_back_at) || Time.now > deadline
+      host_back_at ||= Time.now if phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{@room_code.to_json}")
+      guest_back_at ||= Time.now if guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{@room_code.to_json} && sampleGame.useCount === #{use_count.to_i} && sampleGame.statusText.startsWith('Room ')")
+      sleep 0.1
+    end
+    playtest.check("the host reopens room #{@room_code} after the relay restart") { host_back_at }
+    lag = host_back_at && guest_back_at ? (guest_back_at - host_back_at).round(2) : nil
+    playtest.check("the waiting guest is back in room #{@room_code} with the host's world within 3 s of the host", "#{lag.inspect} s after the host") do
+      lag && lag <= 3.0
+    end
+    playtest.check("the guest's seat is proven after the restart (the reopen named the save's players)") { guest.eval("sampleGame.isSeatProven") }
+    guest.close
   end
 end

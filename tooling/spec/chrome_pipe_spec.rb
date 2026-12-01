@@ -110,3 +110,40 @@ class ChromePipeBinarySpec < Minitest::Test
     assert_match(/using AMBER_GAME_KIT_CHROME/, error)
   end
 end
+
+# Review 4 (R4-1): a second window of the same Chrome shares its profile.
+class ChromePipeTabSpec < Minitest::Test
+  class CommandRecordingPipe < ChromePipe
+    attr_reader :list_of_commands
+
+    def initialize
+      @list_of_commands = []
+      @label = "phone"
+    end
+
+    def command(method, params = {}, session = nil)
+      @list_of_commands << [method, params, session]
+      case method
+      when "Target.createTarget" then { "targetId" => "target-2" }
+      when "Target.attachToTarget" then { "sessionId" => "session-2" }
+      when "Runtime.evaluate" then { "result" => { "value" => 7 } }
+      else {}
+      end
+    end
+  end
+
+  def test_open_tab_opens_a_new_window_in_the_same_browser_and_closes_only_it
+    pipe = CommandRecordingPipe.new
+    tab = pipe.open_tab(label: "second-window")
+    assert_equal ["Target.createTarget", { url: "about:blank", newWindow: true }, nil], pipe.list_of_commands[0]
+    assert_equal ["Target.attachToTarget", { targetId: "target-2", flatten: true }, nil], pipe.list_of_commands[1]
+    assert_equal 7, tab.eval("1 + 6")
+    assert_equal "session-2", pipe.list_of_commands.last[2]
+    tab.close
+    assert_equal ["Target.closeTarget", { targetId: "target-2" }, nil], pipe.list_of_commands.last
+  end
+
+  def test_offline_is_a_network_preset
+    assert_equal true, ChromePipe::NETWORK_BY_NAME.fetch("offline")[:offline]
+  end
+end

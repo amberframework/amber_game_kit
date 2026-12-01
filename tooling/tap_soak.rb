@@ -559,7 +559,7 @@ if $PROGRAM_NAME == __FILE__
     )
     if AmberGameKit::Tooling.take_flag?(arguments, "--serve")
       FileUtils.mkdir_p(File.join(game_root, "build"))
-      AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: game_root, serve_command: config["serve_command"], url: url).perform { soak.perform }
+      AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: game_root, serve_command: config["serve_command"], url: url).perform { |_server| soak.perform }
     else
       soak.perform
     end

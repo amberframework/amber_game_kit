@@ -20,11 +20,31 @@
 // remembers the page's route tries the TLS route again on a reconnect once
 // RETRY_TLS_ROUTE_AFTER_MS have passed, so one slow first handshake does not
 // cost the whole session.
+//
+// Two relay answers are handled here for every game:
+// - `seat_moved`: this phone's player sat down on a newer socket (another
+//   tab or window of the same browser). The relay closes this socket next;
+//   the link stops for good (no reconnect) and reports the status
+//   "seat_moved", so the page can say the game is open elsewhere.
+// - `no_room` after a relay restart (design 5.4): rooms live in relay
+//   memory, so a guest whose rejoin reaches the restarted relay before the
+//   host's reopen hears `no_room`. With waitForHost() set up, a phone that
+//   was seated in the room keeps the link, reports "waiting_for_host" and
+//   sends its join again on a backoff (WAIT_FOR_HOST_FIRST_RETRY_MS doubling
+//   to WAIT_FOR_HOST_MAX_RETRY_MS) for up to the game's wait; only then does
+//   the page's own `no_room` handler run. The relay counts one code's
+//   repeated misses once, so the retries cost no wrong-code allowance.
 
 export const TLS_ROUTE_CONNECT_TIMEOUT_MS = 3000;
 export const SHORT_LIVED_OPEN_MS = 10000;
 export const SHORT_LIVED_OPENS_BEFORE_DEMOTION = 2;
 export const RETRY_TLS_ROUTE_AFTER_MS = 10 * 60 * 1000;
+export const WAIT_FOR_HOST_MS = 60_000;
+export const WAIT_FOR_HOST_FIRST_RETRY_MS = 500;
+export const WAIT_FOR_HOST_MAX_RETRY_MS = 2000;
+export const SEAT_MOVED_KIND = "seat_moved";
+export const SEAT_MOVED_STATUS = "seat_moved";
+export const WAITING_FOR_HOST_STATUS = "waiting_for_host";
 
 // The routes to try, best first: [{ name: "tls" | "page", url }].
 // The TLS listener's port comes from <meta name="<game>-tls-relay-port">;
@@ -64,8 +84,12 @@ function rememberRouteName(game, name) {
 
 export class RelayLink {
   // `game` names the storage keys; `routes` is relayRoutes(game)'s list, or one URL string.
+  // webSocketClass is for specs; pages leave it to the browser's WebSocket.
   constructor(game, routes, { connectTimeoutMs = TLS_ROUTE_CONNECT_TIMEOUT_MS, shortLivedOpenMs = SHORT_LIVED_OPEN_MS,
-    retryTlsRouteAfterMs = RETRY_TLS_ROUTE_AFTER_MS } = {}) {
+    retryTlsRouteAfterMs = RETRY_TLS_ROUTE_AFTER_MS, webSocketClass = null } = {}) {
+    this.webSocketClass = webSocketClass;
+    this.isSeatMoved = false;
+    this.hostWait = null;
     this.game = game;
     this.routes = typeof routes === "string" ? [{ name: "page", url: routes }] : routes;
     this.connectTimeoutMs = connectTimeoutMs;
@@ -89,6 +113,50 @@ export class RelayLink {
 
   on(kind, handler) { this.handlers.set(kind, handler); }
 
+  // Rides out a relay restart for a phone that was seated in its room
+  // (design 5.4). isSeatedBefore() answers whether this phone held a seat
+  // there (a welcome this session, or a stored seat token); sendJoin()
+  // sends the join again. A `no_room` within waitMs of the first one is
+  // answered by a later join instead of the page's `no_room` handler; a
+  // `welcome` ends the wait.
+  waitForHost({ isSeatedBefore, sendJoin, waitMs = WAIT_FOR_HOST_MS, firstRetryMs = WAIT_FOR_HOST_FIRST_RETRY_MS,
+    maxRetryMs = WAIT_FOR_HOST_MAX_RETRY_MS }) {
+    this.hostWait = { isSeatedBefore, sendJoin, waitMs, firstRetryMs, maxRetryMs, startedAt: null, retryMs: firstRetryMs, timer: null, hasGivenUp: false };
+  }
+
+  // True while a no_room is being waited out; false once the wait is over
+  // (the page's own no_room handler then runs).
+  keepWaitingForHost() {
+    const wait = this.hostWait;
+    if (!wait || wait.hasGivenUp || !wait.isSeatedBefore()) return false;
+    const now = Date.now();
+    if (wait.startedAt === null) wait.startedAt = now;
+    if (now - wait.startedAt >= wait.waitMs) {
+      wait.hasGivenUp = true;
+      return false;
+    }
+    this.onStatus(WAITING_FOR_HOST_STATUS);
+    clearTimeout(wait.timer);
+    wait.timer = setTimeout(() => { if (this.isOpen() && this.hostWait === wait) wait.sendJoin(); }, wait.retryMs);
+    wait.retryMs = Math.min(wait.retryMs * 2, wait.maxRetryMs);
+    return true;
+  }
+
+  // A welcome ends any wait for the host; the next restart waits afresh.
+  endWaitForHost() {
+    const wait = this.hostWait;
+    if (!wait) return;
+    clearTimeout(wait.timer);
+    Object.assign(wait, { startedAt: null, retryMs: wait.firstRetryMs, timer: null, hasGivenUp: false });
+  }
+
+  // Stops the link for good: no reconnect on close, wake or network return.
+  stop() {
+    this.wantOpen = false;
+    if (this.hostWait) clearTimeout(this.hostWait.timer);
+    if (this.socket) { try { this.socket.close(); } catch {} }
+  }
+
   isOpen() { return this.socket && this.socket.readyState === WebSocket.OPEN; }
 
   // Where a fresh connection starts: the route that worked this session,
@@ -101,6 +169,7 @@ export class RelayLink {
   }
 
   connect() {
+    if (this.isSeatMoved) return;
     this.wantOpen = true;
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) return;
     this.onStatus("connecting");
@@ -109,7 +178,8 @@ export class RelayLink {
 
   openRoute(index) {
     const route = this.routes[index];
-    const socket = new WebSocket(route.url);
+    const SocketClass = this.webSocketClass || WebSocket;
+    const socket = new SocketClass(route.url);
     const hasFallback = index + 1 < this.routes.length;
     let isOpened = false;
     let openedAt = 0;
@@ -136,16 +206,24 @@ export class RelayLink {
       this.onOpen();
     });
     socket.addEventListener("message", (event) => {
-      if (isAbandoned || typeof event.data !== "string" || event.data[0] !== "{") return;
+      if (isAbandoned || this.socket !== socket || typeof event.data !== "string" || event.data[0] !== "{") return;
       let envelope;
       try { envelope = JSON.parse(event.data); } catch { return; }
       this.receivedCountByKind[envelope.kind] = (this.receivedCountByKind[envelope.kind] || 0) + 1;
+      if (envelope.kind === SEAT_MOVED_KIND) {
+        this.isSeatMoved = true;
+        this.stop();
+        this.onStatus(SEAT_MOVED_STATUS);
+      }
+      if (envelope.kind === "no_room" && this.keepWaitingForHost()) return;
+      if (envelope.kind === "welcome") this.endWaitForHost();
       const handler = this.handlers.get(envelope.kind);
       if (handler) handler(envelope);
     });
     socket.addEventListener("close", () => {
       if (isAbandoned || this.socket !== socket) return;
       clearTimeout(timer);
+      if (this.isSeatMoved) return;
       if (!isOpened && hasFallback) { fallBack("failed"); return; }
       if (!isOpened) this.routeLog.push({ name: route.name, outcome: "failed" });
       if (isOpened) this.judgeOpenLifetime(route, index, Date.now() - openedAt);

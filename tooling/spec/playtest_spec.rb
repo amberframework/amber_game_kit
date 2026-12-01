@@ -170,3 +170,41 @@ describe "playtest" do
     assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling.load_steps_class(empty) }
   end
 end
+
+# Review 4 (R4-2): the relay-restart step restarts the served game.
+describe AmberGameKit::Tooling::ServeGameWhileRunning do
+  before do
+    @dir = Dir.mktmpdir
+    FileUtils.mkdir_p(File.join(@dir, "build"))
+    File.write(File.join(@dir, "index.html"), "ok")
+  end
+  after { FileUtils.rm_rf(@dir) }
+
+  it "yields itself, restarts the serve command on request and stops it at the end" do
+    serve_command = ["/bin/sh", "-c", "echo started >> starts.txt; exec sleep 60"]
+    server = AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: @dir, serve_command: serve_command, url: "file://#{@dir}/index.html")
+    yielded = nil
+    server.perform do |serving|
+      yielded = serving
+      sleep 0.3
+      serving.restart
+      sleep 0.3
+    end
+    assert_same server, yielded
+    assert_equal ["started"] * 2, File.readlines(File.join(@dir, "starts.txt"), chomp: true)
+    assert_nil server.instance_variable_get(:@pid)
+  end
+
+  it "lets steps restart the relay only under --serve" do
+    playtest = AmberGameKit::Tooling::Playtest.new(url: "http://127.0.0.1:1/", phone_factory: ->(_label, _options) {})
+    refute playtest.serving?
+    assert_raises(AmberGameKit::Tooling::Refusal) { playtest.restart_server }
+    restarts = []
+    server = Object.new
+    server.define_singleton_method(:restart) { restarts << :restart }
+    serving = AmberGameKit::Tooling::Playtest.new(url: "http://127.0.0.1:1/", phone_factory: ->(_label, _options) {}, server: server)
+    assert serving.serving?
+    serving.restart_server
+    assert_equal [:restart], restarts
+  end
+end

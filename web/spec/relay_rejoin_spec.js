@@ -1,0 +1,140 @@
+import { describe, it, expect, wait } from "./support/runner.js";
+import { RelayLink, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } from "../kit/relay_link.js";
+import { chooseGuestSeat, keepGuestSeat, readGuestSeat, guestSeatKey } from "../kit/guest_seat.js";
+
+// A WebSocket stand-in: opens on the next tick, records what the page sends,
+// and lets the spec deliver relay messages and closes.
+class FakeSocket {
+  static list = [];
+
+  constructor(url) {
+    this.url = url;
+    this.readyState = 0;
+    this.listOfSent = [];
+    this.listenersByType = {};
+    FakeSocket.list.push(this);
+    setTimeout(() => { this.readyState = 1; this.fire("open", {}); }, 0);
+  }
+
+  addEventListener(type, listener) { (this.listenersByType[type] ||= []).push(listener); }
+  fire(type, event) { for (const listener of this.listenersByType[type] || []) listener(event); }
+  send(text) { this.listOfSent.push(JSON.parse(text)); }
+  close() { if (this.readyState === 3) return; this.readyState = 3; this.fire("close", {}); }
+  deliver(envelope) { this.fire("message", { data: JSON.stringify(envelope) }); }
+}
+
+function memoryStorage() {
+  const valueByKey = new Map();
+  return {
+    getItem: (key) => (valueByKey.has(key) ? valueByKey.get(key) : null),
+    setItem: (key, value) => valueByKey.set(key, String(value)),
+  };
+}
+
+async function openLink(options = {}) {
+  FakeSocket.list = [];
+  const link = new RelayLink("sample_game", "ws://relay.test/sample_game/ws", { webSocketClass: FakeSocket, ...options });
+  const listOfStatuses = [];
+  link.onStatus = (status) => listOfStatuses.push(status);
+  link.connect();
+  await wait(5);
+  return { link, listOfStatuses, socket: FakeSocket.list[0] };
+}
+
+describe("guest_seat (review 4, R4-1)", () => {
+  it("a browser that does not host the code joins under its usual id, and every later tab finds the same seat", () => {
+    const storage = memoryStorage();
+    const first = chooseGuestSeat({ game: "sample_game", code: "BCDF", playerId: "p-phone", isHostingCode: false, newPlayerId: () => "p-fresh", storage });
+    expect(first).toEqual({ playerId: "p-phone", seatToken: "" });
+    keepGuestSeat("sample_game", "BCDF", { playerId: "p-phone", seatToken: "123.abc" }, storage);
+    const reopened = chooseGuestSeat({ game: "sample_game", code: "BCDF", playerId: "p-phone", isHostingCode: false, newPlayerId: () => "p-fresh", storage });
+    expect(reopened).toEqual({ playerId: "p-phone", seatToken: "123.abc" });
+    expect(JSON.parse(storage.getItem(guestSeatKey("sample_game", "BCDF")))).toEqual({ player_id: "p-phone", seat_token: "123.abc" });
+  });
+
+  it("a browser that hosts the code joins under a guest id of its own, kept per code", () => {
+    const storage = memoryStorage();
+    let count = 0;
+    const newPlayerId = () => `p-guest-${(count += 1)}`;
+    const second = chooseGuestSeat({ game: "sample_game", code: "BCDF", playerId: "p-host", isHostingCode: true, newPlayerId, storage });
+    expect(second.playerId).toBe("p-guest-1");
+    const third = chooseGuestSeat({ game: "sample_game", code: "BCDF", playerId: "p-host", isHostingCode: true, newPlayerId, storage });
+    expect(third.playerId).toBe("p-guest-1");
+    const otherRoom = chooseGuestSeat({ game: "sample_game", code: "GHJK", playerId: "p-host", isHostingCode: false, newPlayerId, storage });
+    expect(otherRoom.playerId).toBe("p-host");
+  });
+
+  it("ignores a kept seat it cannot read", () => {
+    const storage = memoryStorage();
+    storage.setItem(guestSeatKey("sample_game", "BCDF"), "{not json");
+    expect(readGuestSeat("sample_game", "BCDF", storage)).toBeNull();
+    storage.setItem(guestSeatKey("sample_game", "BCDF"), JSON.stringify({ player_id: "Bad Id!" }));
+    expect(readGuestSeat("sample_game", "BCDF", storage)).toBeNull();
+    expect(readGuestSeat("sample_game", "bcdf", storage)).toBeNull();
+  });
+});
+
+describe("relay_link seat_moved (review 4, R4-m3)", () => {
+  it("stops for good when the seat moved to another tab: no reconnect, and the page hears why", async () => {
+    const { link, listOfStatuses, socket } = await openLink();
+    const listOfHeard = [];
+    link.on("seat_moved", (envelope) => listOfHeard.push(envelope.kind));
+    socket.deliver({ kind: "seat_moved", code: "BCDF", player_id: "p-phone" });
+    socket.close();
+    await wait(700);
+    link.connect();
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+    await wait(20);
+    expect(listOfHeard).toEqual(["seat_moved"]);
+    expect(listOfStatuses).toContain(SEAT_MOVED_STATUS);
+    expect(listOfStatuses.includes("offline")).toBeFalsy();
+    expect(FakeSocket.list.length).toBe(1);
+    expect(link.isOpen()).toBeFalsy();
+  });
+});
+
+describe("relay_link waitForHost (review 4, R4-2)", () => {
+  it("answers no_room with a later join while a seated phone waits for the host, then hands over to the page", async () => {
+    const { link, listOfStatuses, socket } = await openLink();
+    let joinCount = 0;
+    let isSeatedBefore = true;
+    const listOfNoRooms = [];
+    link.on("no_room", () => listOfNoRooms.push(Date.now()));
+    link.waitForHost({ isSeatedBefore: () => isSeatedBefore, sendJoin: () => { joinCount += 1; }, waitMs: 300, firstRetryMs: 20, maxRetryMs: 40 });
+
+    socket.deliver({ kind: "no_room", code: "BCDF" });
+    await wait(60);
+    expect(joinCount).toBe(1);
+    expect(listOfNoRooms.length).toBe(0);
+    expect(listOfStatuses).toContain(WAITING_FOR_HOST_STATUS);
+
+    // The host is back: the welcome ends the wait, and a later restart waits afresh.
+    socket.deliver({ kind: "welcome", code: "BCDF" });
+    await wait(400);
+    socket.deliver({ kind: "no_room", code: "BCDF" });
+    await wait(60);
+    expect(joinCount).toBe(2);
+    expect(listOfNoRooms.length).toBe(0);
+
+    // Past the wait, the page's own no_room handler runs and no more joins go out.
+    const deadline = Date.now() + 1000;
+    while (listOfNoRooms.length === 0 && Date.now() < deadline) {
+      socket.deliver({ kind: "no_room", code: "BCDF" });
+      await wait(50);
+    }
+    expect(listOfNoRooms.length).toBe(1);
+    const joinsAtGivingUp = joinCount;
+    await wait(100);
+    expect(joinCount).toBe(joinsAtGivingUp);
+
+    // A phone never seated in the room hears no_room at once.
+    const fresh = await openLink();
+    const listOfFreshNoRooms = [];
+    fresh.link.on("no_room", () => listOfFreshNoRooms.push(true));
+    isSeatedBefore = false;
+    fresh.link.waitForHost({ isSeatedBefore: () => isSeatedBefore, sendJoin: () => { joinCount += 1; } });
+    fresh.socket.deliver({ kind: "no_room", code: "BCDF" });
+    expect(listOfFreshNoRooms.length).toBe(1);
+  });
+});
