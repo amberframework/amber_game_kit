@@ -265,7 +265,7 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     end
     host_window.reload
     playtest.eventually("the host window reloads with a guest seated and is host of room #{code} again", timeout: 15) do
-      host_window.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{code.to_json}") rescue false
+      host_window.eval("sampleGame.isLinkOpen && sampleGame.welcomeCount > 0 && sampleGame.role === 'host' && sampleGame.code === #{code.to_json}") rescue false
     end
     playtest.check("the second window stays a guest through the host's reload", second_window.eval("sampleGame.role")) do
       second_window.eval("sampleGame.role === 'guest' && sampleGame.isLinkOpen")
@@ -273,7 +273,7 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     plain_tab = host_window.open_tab(label: "window-plain-tab")
     plain_tab.navigate(game_url)
     playtest.eventually("a plain tab of the browser takes the host seat of room #{code}", timeout: 20) do
-      plain_tab.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code === #{code.to_json}")
+      plain_tab.eval("sampleGame.isLinkOpen && sampleGame.welcomeCount > 0 && sampleGame.role === 'host' && sampleGame.code === #{code.to_json}")
     end
     playtest.eventually("the window the seat moved from stops", timeout: 10) do
       host_window.eval("sampleGame.isStopped && sampleGame.role === null && !sampleGame.isSaveWriting && !sampleGame.isLinkOpen")
@@ -334,7 +334,7 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     own_phone.eval("sampleGame.flushSave()")
     own_phone.navigate(game_url)
     playtest.eventually("the plain page opens the phone's own world #{own_world} in room #{own_code} again", timeout: 20) do
-      own_phone.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.worldIdentifier === #{own_world.to_json} && sampleGame.code === #{own_code.to_json}") rescue false
+      own_phone.eval("sampleGame.isLinkOpen && sampleGame.welcomeCount > 0 && sampleGame.role === 'host' && sampleGame.worldIdentifier === #{own_world.to_json} && sampleGame.code === #{own_code.to_json}") rescue false
     end
     own_phone.close
   end
