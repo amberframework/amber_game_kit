@@ -65,6 +65,37 @@ class SampleSpecSteps < AmberGameKit::Tooling::PlaytestSteps
   end
 end
 
+# Records when the runner takes the probe report, reloads and hands over to
+# after_measurement.
+class OrderRecordingPhone < FakeProbePhone
+  attr_reader :list_of_events
+
+  def initialize
+    super
+    @list_of_events = []
+  end
+
+  def eval(expression)
+    @list_of_events << "probe report" if expression == AmberGameKit::Tooling::PROBE_REPORT_SCRIPT
+    super
+  end
+
+  def reload
+    @list_of_events << "reload"
+    super
+  end
+end
+
+class AfterMeasurementSpecSteps < SampleSpecSteps
+  def start(phone)
+    phone.list_of_events << "start"
+  end
+
+  def after_measurement(phone)
+    phone.list_of_events << "after_measurement"
+  end
+end
+
 describe "playtest" do
   include ToolingSpecHelper
 
@@ -95,6 +126,18 @@ describe "playtest" do
     assert_equal %w[button], run_file["declared_action_kinds"]
     assert_equal [30], phone.list_of_seconds_played
     assert run_file["list_of_checks"].all? { |check| check["passed"] }, run_file["list_of_checks"].inspect
+  end
+
+  # Review 3 performance check: the extra rooms' phones once opened inside
+  # the measured stretch and cost the reference runner its dropped-frame budget.
+  it "runs after_measurement only after the probe report and both resume timings" do
+    phone = OrderRecordingPhone.new
+    path = File.join(@dir, "build", "playtest", "order.json")
+    AmberGameKit::Tooling::PlayGameOnReferencePhone.new(
+      steps_class: AfterMeasurementSpecSteps, url: "http://127.0.0.1:1/game/", minutes: 0.5, runner: "local",
+      game: "sample_game", kit_commit: "c" * 40, run_path: path, phone_factory: ->(_label, _options) { phone }, output: StringIO.new
+    ).perform
+    assert_equal ["start", "probe report", "reload", "after_measurement"], phone.list_of_events
   end
 
   it "leaves resume unmeasured and fails a check when no socket could be dropped" do

@@ -17,7 +17,10 @@
 #    until the probe reports the world drawn again;
 # 6. resume after a reload: reloads the page and times until the world is
 #    drawn again;
-# 7. writes build/playtest/<run>.json:
+# 7. steps.after_measurement(phone) runs checks that open more phones (other
+#    rooms, handoffs), after every number is taken, so their Chrome launches
+#    never land in the measured frames;
+# 8. writes build/playtest/<run>.json:
 #    { game, kit_commit, runner, probe, transferred_bytes_before_first_playable,
 #      resume_ms (the slower of the two), resume_ms_by_cause, declared_action_kinds,
 #      list_of_checks, minutes, utc }
@@ -72,6 +75,12 @@ module AmberGameKit
       # Called after the reload, before the runner waits for the world: a game
       # whose page asks "continue?" taps it here.
       def after_reload(_phone); end
+
+      # Checks that open more phones (a second room, a handoff) run here,
+      # after the probe report and both resume timings are taken: each extra
+      # headless Chrome competes with the measured phone for the CPU, so
+      # opening one inside the measured stretch shows up as dropped frames.
+      def after_measurement(_phone); end
 
       # Drops the relay link; answers how many sockets it closed.
       def drop_link(phone)
@@ -258,6 +267,7 @@ module AmberGameKit
             "after_socket_drop" => resume_after_socket_drop(steps, phone),
             "after_reload" => resume_after_reload(steps, phone),
           }
+          steps.after_measurement(phone)
           @playtest.check("no page exceptions", phone.console_lines.grep(/EXCEPTION/).first(3).join("\n")) { phone.console_lines.grep(/EXCEPTION/).empty? }
           @run_file = PlaytestRunFile.new(
             game: @game, kit_commit: @kit_commit, runner: @runner, probe: probe,

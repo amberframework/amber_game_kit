@@ -33,6 +33,11 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     playtest.eventually("tilt steering starts from the sensor", timeout: 5) { phone.eval("sampleGame.tiltAnswer") == "tilt" }
     check_invite(phone)
     check_guest_joins_by_the_invite_link(phone)
+  end
+
+  # The handoff and the return each open their own room with two or three
+  # more phones, so they run once the measured play and resumes are over.
+  def after_measurement(_phone)
     check_host_handoff
     check_former_guest_returns_to_a_hostless_room
   end
