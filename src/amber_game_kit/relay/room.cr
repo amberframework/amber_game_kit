@@ -21,6 +21,11 @@ module AmberGameKit::Relay
     # Every player ever seated while the room has been in memory; one of
     # these goes back only to a phone that proves its seat token.
     getter list_of_player_ids_ever_seated = Set(String).new
+    # Players seated while a host was connected (the host itself included).
+    # Only one of these may take the host role in a hostless room by showing
+    # its seat token: a stranger seated while nobody hosted holds a valid
+    # seat token too, so that token alone proves nothing.
+    getter list_of_player_ids_seated_under_a_host = Set(String).new
     @kind_allowance_by_name = {} of String => KindAllowance
 
     def initialize(@code : String, @world_identifier : String, opened_at : Time::Instant, @opened_by_network_key : String = "")
@@ -54,9 +59,10 @@ module AmberGameKit::Relay
       list_of_seats.map(&.player_id)
     end
 
-    def add_seat(seat : Seat) : Nil
+    def add_seat(seat : Seat, is_seated_under_a_host : Bool = false) : Nil
       list_of_seats << seat
       list_of_player_ids_ever_seated << seat.player_id
+      list_of_player_ids_seated_under_a_host << seat.player_id if is_seated_under_a_host
       @emptied_at = nil
     end
 

@@ -319,9 +319,10 @@ module AmberGameKit::Relay
     # A player once seated in this room goes back only to a phone that shows
     # its seat token. A room with no connected host gives the host role only
     # to a phone that proves it belongs there: a reopen token for this code
-    # and world, or a seat token for a player once seated here. Anyone else
-    # waits as a guest, without the world or a reopen token, until a host
-    # arrives.
+    # and world, or a seat token for a player once seated here while a host
+    # was connected. Anyone else, including a stranger rejoining with the seat
+    # token its own hostless welcome gave it, waits as a guest, without the
+    # world or a reopen token, until a host arrives.
     private def take_a_seat(room : Room, envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
       player_id = envelope.player_id
       return refuse(socket, room.code, BAD_PLAYER_ID) unless player_id_acceptable?(player_id)
@@ -341,7 +342,7 @@ module AmberGameKit::Relay
         return
       end
       holds_reopen_token = @reopen_token.valid?(envelope.reopen_token, room.code, room.world_identifier, now_utc)
-      may_take_host_role = holds_reopen_token || (is_seat_proven && room.list_of_player_ids_ever_seated.includes?(player_id))
+      may_take_host_role = holds_reopen_token || (is_seat_proven && room.list_of_player_ids_seated_under_a_host.includes?(player_id))
       seat(room, player_id, socket, envelope, now, now_utc, is_seat_proven, may_take_host_role)
     end
 
@@ -359,7 +360,7 @@ module AmberGameKit::Relay
       was_host_connected = room.host_connected?
       is_hosting = was_host_connected ? room.host_player_id == player_id : may_take_host_role
       new_seat = Seat.new(player_id, socket, now, is_seat_proven)
-      room.add_seat(new_seat)
+      room.add_seat(new_seat, is_seated_under_a_host: was_host_connected || is_hosting)
       @seat_by_socket[socket.object_id] = {room, new_seat}
       reopen_token_text = ""
       if is_hosting
@@ -376,7 +377,6 @@ module AmberGameKit::Relay
       # arrives, not from the relay.
       welcome_world = is_hosting || was_host_connected ? room.latest_world : ""
       send_to(socket, Envelope.new("welcome", room.code, player_id, role: is_hosting ? "host" : "guest", body: welcome_world,
-
         list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: room.host_player_id,
         host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: reopen_token_text,
         seat_token: @seat_token.issue(room.world_identifier, player_id, now_utc + @game_limits.seat_token_lifetime),
