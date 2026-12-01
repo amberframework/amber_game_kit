@@ -8,7 +8,7 @@ describe HandHostRoleToNextScreen do
       now = Time.instant
       room = Room.new("BCDF", "world-1", now)
       list_of_seats = %w[alice bob carol].map { |player_id| Seat.new(player_id, memory_socket[0], now) }
-      list_of_seats.each { |seat| room.add_seat(seat) }
+      list_of_seats.each { |seat| room.add_seat(seat, is_seated_under_a_host: true) }
       room.host_player_id = "alice"
       room.remove_seat(list_of_seats[0], now)
       next_host = HandHostRoleToNextScreen.new(room, list_of_seats[0]).perform
@@ -17,13 +17,42 @@ describe HandHostRoleToNextScreen do
       room.host_tenure.should eq(1)
     end
 
+    it "skips a seat taken while nobody hosted and hands the role to the next seat taken under a host" do
+      now = Time.instant
+      room = Room.new("BCDF", "world-1", now)
+      owner = Seat.new("owner", memory_socket[0], now)
+      stranger = Seat.new("stranger", memory_socket[0], now)
+      friend = Seat.new("friend", memory_socket[0], now)
+      room.add_seat(owner, is_seated_under_a_host: true)
+      room.add_seat(stranger)
+      room.add_seat(friend, is_seated_under_a_host: true)
+      room.host_player_id = "owner"
+      room.remove_seat(owner, now)
+      HandHostRoleToNextScreen.new(room, owner).perform.should eq(friend)
+      room.host_player_id.should eq("friend")
+    end
+
+    it "leaves the room hostless when every remaining seat was taken while nobody hosted" do
+      now = Time.instant
+      room = Room.new("BCDF", "world-1", now)
+      owner = Seat.new("owner", memory_socket[0], now)
+      stranger = Seat.new("stranger", memory_socket[0], now)
+      room.add_seat(owner, is_seated_under_a_host: true)
+      room.add_seat(stranger)
+      room.host_player_id = "owner"
+      room.remove_seat(owner, now)
+      HandHostRoleToNextScreen.new(room, owner).perform.should be_nil
+      room.host_player_id.should eq("owner")
+      room.host_tenure.should eq(0)
+    end
+
     it "returns nil when the leaving seat was not the host" do
       now = Time.instant
       room = Room.new("BCDF", "world-1", now)
       host = Seat.new("alice", memory_socket[0], now)
       guest = Seat.new("bob", memory_socket[0], now)
-      room.add_seat(host)
-      room.add_seat(guest)
+      room.add_seat(host, is_seated_under_a_host: true)
+      room.add_seat(guest, is_seated_under_a_host: true)
       room.host_player_id = "alice"
       HandHostRoleToNextScreen.new(room, guest).perform.should be_nil
       room.host_player_id.should eq("alice")
@@ -33,7 +62,7 @@ describe HandHostRoleToNextScreen do
       now = Time.instant
       room = Room.new("BCDF", "world-1", now)
       host = Seat.new("alice", memory_socket[0], now)
-      room.add_seat(host)
+      room.add_seat(host, is_seated_under_a_host: true)
       room.host_player_id = "alice"
       room.remove_seat(host, now)
       HandHostRoleToNextScreen.new(room, host).perform.should be_nil
@@ -45,8 +74,8 @@ describe HandHostRoleToNextScreen do
       host = Seat.new("alice", memory_socket[0], now)
       guest = Seat.new("bob", memory_socket[0], now)
       guest.connection_path = ConnectionPath::Direct
-      room.add_seat(host)
-      room.add_seat(guest)
+      room.add_seat(host, is_seated_under_a_host: true)
+      room.add_seat(guest, is_seated_under_a_host: true)
       room.host_player_id = "alice"
       HandHostRoleToNextScreen.new(room, host).perform
       guest.connection_path.should eq(ConnectionPath::RelayOnly)
@@ -73,6 +102,32 @@ describe Registry do
       guest_envelopes.none? { |envelope| !envelope.reopen_token.empty? }.should be_true
       changed = guest_envelopes.find! { |envelope| envelope.kind == "host_changed" }
       changed.host_player_id.should eq("guest0")
+    end
+
+    # Review 3 probe C (R3-m1): the owner drops, a stranger waits as a guest,
+    # the owner reopens and hosts, then the owner's phone blinks.
+    it "keeps the host role from a stranger who queued while the room was hostless when the owner's phone blinks" do
+      registry = spec_registry
+      host, host_io = memory_socket
+      registry.handle(Envelope.new("open", player_id: "host", world_identifier: "world-1", body: %({"turn":3})), host)
+      owner_welcome = sent_envelopes(host_io).first
+      code = owner_welcome.code
+      registry.release(host)
+      stranger, stranger_io = memory_socket
+      registry.handle(Envelope.new("join", code, "stranger"), stranger)
+      owner, owner_io = memory_socket
+      registry.handle(Envelope.new("open", code, "host", world_identifier: "world-1", reopen_token: owner_welcome.reopen_token,
+        seat_token: owner_welcome.seat_token), owner)
+      reopened = sent_envelopes(owner_io).find! { |envelope| envelope.kind == "welcome" }
+      reopened.role.should eq("host")
+      registry.release(owner)
+
+      sent_envelopes(stranger_io).none? { |envelope| envelope.kind == "role" }.should be_true
+      sent_envelopes(stranger_io).none? { |envelope| envelope.role == "host" || !envelope.reopen_token.empty? }.should be_true
+
+      back, back_io = memory_socket
+      registry.handle(Envelope.new("join", code, "host", seat_token: reopened.seat_token), back)
+      sent_envelopes(back_io).find! { |envelope| envelope.kind == "welcome" }.role.should eq("host")
     end
 
     it "lets the new host's snapshots through and drops the old role's" do
