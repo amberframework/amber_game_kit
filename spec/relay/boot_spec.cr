@@ -33,8 +33,15 @@ end
 
 describe Registry do
   describe ".from_amber_settings" do
-    it "builds the game's registry when the WebSocket limit carries a party_copy" do
+    it "refuses to boot with an empty secret_key_base, then builds the game's registry when the WebSocket limit carries a party_copy" do
+      settings = Amber.settings
+      previous_secret = settings.secret_key_base
+      settings.secret_key_base = ""
+      expect_raises(SettingsRefused, /secret_key_base/) { Registry.from_amber_settings }
+      settings.secret_key_base = SPEC_SECRET_KEY_BASE
       Registry.from_amber_settings.message_kind_set.party_copy_max_bytes.should eq(MessageKindSet.party_copy_max_bytes(24_576))
+    ensure
+      settings.secret_key_base = previous_secret if settings && previous_secret
     end
   end
 end

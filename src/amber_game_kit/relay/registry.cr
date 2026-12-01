@@ -26,14 +26,17 @@ module AmberGameKit::Relay
     # Kinds a phone on a working data channel gets from the host, not the relay.
     LIST_OF_KINDS_CARRIED_BY_DIRECT_LINKS = %w[snapshot position]
     # Replies that turn a phone away (in `body`).
-    EVERY_TABLE_FULL            = "every_table_full"
-    TOO_MANY_ROOMS_FROM_HERE    = "too_many_rooms_from_this_network"
-    TOO_MANY_WRONG_CODES        = "too_many_wrong_codes"
-    SEAT_TAKEN                  = "seat_taken"
-    BAD_PLAYER_ID               = "bad_player_id"
-    BAD_WORLD_IDENTIFIER        = "bad_world_identifier"
-    WORLD_TOO_LARGE             = "world_too_large"
-    HOUSEKEEPING_EVERY          = 30.seconds
+    EVERY_TABLE_FULL         = "every_table_full"
+    TOO_MANY_ROOMS_FROM_HERE = "too_many_rooms_from_this_network"
+    TOO_MANY_WRONG_CODES     = "too_many_wrong_codes"
+    SEAT_TAKEN               = "seat_taken"
+    BAD_PLAYER_ID            = "bad_player_id"
+    BAD_WORLD_IDENTIFIER     = "bad_world_identifier"
+    WORLD_TOO_LARGE          = "world_too_large"
+    HOUSEKEEPING_EVERY       = 30.seconds
+    # The shortest `server.secret_key_base` the relay boots with; seat and
+    # reopen tokens are keyed from it.
+    MIN_SECRET_KEY_BASE_BYTES   =   32
     BUDGET_TOLERANCE            = 1e-9
     MIN_TURN_CREDENTIAL_RENEWAL = 1.second
 
@@ -60,6 +63,9 @@ module AmberGameKit::Relay
     def initialize(@message_kind_set : MessageKindSet, @game_limits : GameLimits = GameLimits.new,
                    @webrtc_settings : WebrtcSettings = WebrtcSettings.new, @game_cost : GameCost = GameCost.new,
                    secret_key_base : String = "", @client_address_rules : ClientAddressRules = ClientAddressRules.new)
+      if secret_key_base.bytesize < MIN_SECRET_KEY_BASE_BYTES
+        raise SettingsRefused.new("server.secret_key_base must be at least #{MIN_SECRET_KEY_BASE_BYTES} bytes: seat and reopen tokens are keyed from it")
+      end
       @game_cost.check_figures!
       @reopen_token = ReopenToken.new(secret_key_base)
       @seat_token = SeatToken.new(secret_key_base)
@@ -295,7 +301,11 @@ module AmberGameKit::Relay
 
     # Seats the player *envelope* names in *room*, or tells the phone why not.
     # A player once seated in this room goes back only to a phone that shows
-    # its seat token.
+    # its seat token. A room with no connected host gives the host role only
+    # to a phone that proves it belongs there: a reopen token for this code
+    # and world, or a seat token for a player once seated here. Anyone else
+    # waits as a guest, without the world or a reopen token, until a host
+    # arrives.
     private def take_a_seat(room : Room, envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
       player_id = envelope.player_id
       return refuse(socket, room.code, BAD_PLAYER_ID) unless player_id_acceptable?(player_id)
@@ -314,11 +324,13 @@ module AmberGameKit::Relay
         send_to(socket, Envelope.new("full", room.code, body: EVERY_TABLE_FULL))
         return
       end
-      seat(room, player_id, socket, envelope, now, now_utc, is_seat_proven)
+      holds_reopen_token = @reopen_token.valid?(envelope.reopen_token, room.code, room.world_identifier, now_utc)
+      may_take_host_role = holds_reopen_token || (is_seat_proven && room.list_of_player_ids_ever_seated.includes?(player_id))
+      seat(room, player_id, socket, envelope, now, now_utc, is_seat_proven, may_take_host_role)
     end
 
     private def seat(room : Room, player_id : String, socket : HTTP::WebSocket, envelope : Envelope, now : Time::Instant,
-                     now_utc : Time, is_seat_proven : Bool = false) : Nil
+                     now_utc : Time, is_seat_proven : Bool = false, may_take_host_role : Bool = true) : Nil
       # A socket holds one seat: taking another first frees this one.
       if seated = @seat_by_socket[socket.object_id]?
         unseat(socket, now, now_utc) unless seated[0] == room && seated[1].player_id == player_id
@@ -328,7 +340,8 @@ module AmberGameKit::Relay
         @seat_by_socket.delete(previous.socket.object_id)
         room.list_of_seats.delete(previous)
       end
-      is_hosting = !room.host_connected? || room.host_player_id == player_id
+      was_host_connected = room.host_connected?
+      is_hosting = was_host_connected ? room.host_player_id == player_id : may_take_host_role
       new_seat = Seat.new(player_id, socket, now, is_seat_proven)
       room.add_seat(new_seat)
       @seat_by_socket[socket.object_id] = {room, new_seat}
@@ -343,7 +356,11 @@ module AmberGameKit::Relay
           send_to_others(room, player_id, Envelope.new("host_changed", room.code, player_id, host_player_id: player_id))
         end
       end
-      send_to(socket, Envelope.new("welcome", room.code, player_id, role: is_hosting ? "host" : "guest", body: room.latest_world,
+      # A guest waiting in a hostless room gets the world from the host that
+      # arrives, not from the relay.
+      welcome_world = is_hosting || was_host_connected ? room.latest_world : ""
+      send_to(socket, Envelope.new("welcome", room.code, player_id, role: is_hosting ? "host" : "guest", body: welcome_world,
+
         list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: room.host_player_id,
         host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: reopen_token_text,
         seat_token: @seat_token.issue(room.world_identifier, player_id, now_utc + @game_limits.seat_token_lifetime),
