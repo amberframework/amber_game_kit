@@ -20,8 +20,7 @@ AmberGameKit::Tooling.run_command_line do
     system("nice", "crystal-alpha", "build", entry, "--cross-compile", "--target", "x86_64-linux-musl",
            "--static", "-Dwithout_mt", "--release", "-o", out) or raise AmberGameKit::Tooling::Refusal, "cross-compile failed"
   end
-  unless Dir.exist?(File.join(game_root, "build", "sysroot"))
-    system("/usr/bin/ruby", File.join(__dir__, "fetch_linux_sysroot.rb"), "--game-root", game_root) or raise AmberGameKit::Tooling::Refusal, "sysroot fetch failed"
-  end
+  # Every time: it keeps a sysroot whose receipt matches the lock and rebuilds any other.
+  system("/usr/bin/ruby", File.join(__dir__, "fetch_linux_sysroot.rb"), "--game-root", game_root) or raise AmberGameKit::Tooling::Refusal, "sysroot fetch failed"
   system("/usr/bin/ruby", File.join(__dir__, "link_linux_relay.rb"), "--game-root", game_root) or raise AmberGameKit::Tooling::Refusal, "link failed"
 end

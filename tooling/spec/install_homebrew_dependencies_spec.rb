@@ -110,6 +110,12 @@ describe "install_homebrew_dependencies" do
     assert_equal "lz4 bytes", File.binread(@homebrew.bottle_cache_path("lz4", "arm64_tahoe"))
   end
 
+  it "installs only the dependency --only names" do
+    AmberGameKit::Tooling::InstallLockedHomebrewDependencies.new(lock: @lock, homebrew: @homebrew, work_dir: @work_dir, output: @output,
+                                                                 only_formula: "llvm@21").perform
+    assert_equal [[:install, "llvm@21"]], @homebrew.list_of_actions
+  end
+
   it "refuses a Mac the lock has no bottle for" do
     @homebrew.bottle_platform = "x86_64_linux"
     message = assert_raises(AmberGameKit::Tooling::Refusal) { install }.message
@@ -119,7 +125,7 @@ describe "install_homebrew_dependencies" do
   it "locks every Homebrew dependency of crystal-alpha and minecart with a tahoe and a golden_gate bottle" do
     lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     list_of_names = lock["list_of_homebrew_dependencies"].map { |entry| entry["formula"] }
-    assert_equal %w[lz4 xz zstd pkgconf llvm@21], list_of_names
+    assert_equal %w[lz4 xz zstd pkgconf llvm@21 lld@21], list_of_names
     lock["list_of_homebrew_dependencies"].each do |entry|
       %w[arm64_tahoe arm64_golden_gate].each { |tag| assert_match(/\A\h{64}\z/, entry["bottle_sha256"][tag], "#{entry["formula"]} #{tag}") }
     end

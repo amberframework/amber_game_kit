@@ -23,6 +23,8 @@
 #   toolchain's binaryen/bin first) is the toolchain's own when it has one,
 #   and prints the pinned version.
 # - wasm-ld: the first wasm-ld on the build PATH is the WASI SDK's own.
+# - the Linux relay's linker (ld.lld from the locked lld@21 keg) prints the
+#   locked version line.
 # - the WASI SDK, wasm32 library, binaryen and Chrome for Testing trees exist
 #   in the toolchain directory, the fetch receipt names each locked archive
 #   sha256, and each tree still hashes to the tree sha256 the receipt
@@ -162,6 +164,7 @@ module AmberGameKit
         check_homebrew_dependencies
         check_wasm_opt
         check_wasm_ld
+        check_linux_linker
         check_toolchain_trees
         check_chrome
         check_ruby
@@ -314,6 +317,18 @@ module AmberGameKit
       # Every locked archive (Chrome for Testing included) is unpacked, was
       # fetched at the locked sha256, and its tree still hashes to what the
       # fetch recorded, so an edited or swapped tree is refused.
+      # The linker link_linux_relay.rb uses for the Linux relay prints the
+      # locked version line.
+      def check_linux_linker
+        pin = @lock.fetch("linux_sysroot").fetch("linker")
+        keg = @machine.opt_keg(pin.fetch("formula"))
+        return problem("the Linux relay linker #{pin["formula"]} is not installed") unless keg
+        linker = File.join(keg, pin.fetch("executable"))
+        output, is_ok = @machine.run([linker, "--version"])
+        first_line = output.to_s.lines.first.to_s.strip
+        is_ok && first_line == pin.fetch("version_line") ? pass("Linux relay linker: #{first_line} (#{linker})") : problem("#{linker} --version printed #{first_line.inspect}, lock says #{pin["version_line"].inspect}")
+      end
+
       def check_toolchain_trees
         receipt_text = @machine.read_file(File.join(@toolchain_dir, "toolchain_receipt.json"))
         receipt = receipt_text ? (JSON.parse(receipt_text) rescue {}) : nil

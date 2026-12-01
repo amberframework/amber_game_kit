@@ -65,6 +65,9 @@ describe "verify_toolchain" do
       @machine.opt_keg_by_name[pin["formula"]] = keg_dir
       @machine.receipt_by_keg_path[keg_dir] = { "poured_from_bottle" => true }
     end
+    linker_pin = @lock["linux_sysroot"]["linker"]
+    @linker_bin = File.join(@machine.opt_keg_by_name[linker_pin["formula"]], File.dirname(linker_pin["executable"]))
+    write_script(@linker_bin, File.basename(linker_pin["executable"]), linker_pin["version_line"])
     @machine.tap_head_by_name = { "crimson-knight/agent-crystal" => @lock["crystal_alpha"]["tap_commit"], "amberframework/amber_cli" => @lock["minecart"]["tap_commit"] }
     @toolchain = File.join(@dir, "toolchain")
     %w[wasi-sdk wasm32-wasi-libs].each { |name| FileUtils.mkdir_p(File.join(@toolchain, name)) }
@@ -238,6 +241,11 @@ describe "verify_toolchain" do
     assert_match(/--version printed "Google Chrome for Testing 157\.0\.1\.1", lock says "Google Chrome for Testing 158\.0\.8127\.88"/, refusal)
     FileUtils.rm_rf(File.join(@toolchain, "chrome"))
     assert_match(/chrome_for_testing is missing: .* \(run fetch_wasm_toolchain.rb --chrome\)/, refusal)
+  end
+
+  it "refuses a Linux relay linker that prints another version" do
+    write_script(@linker_bin, "ld.lld", "Homebrew LLD 23.1.2 (compatible with GNU linkers)")
+    assert_match(%r{lld@21/21.1.8_1/bin/ld.lld --version printed "Homebrew LLD 23.1.2 .*", lock says "Homebrew LLD 21.1.8}, refusal)
   end
 
   it "refuses a missing toolchain tree and a missing receipt" do

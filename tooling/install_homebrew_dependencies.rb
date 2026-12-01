@@ -3,7 +3,10 @@
 # (toolchain.lock.json list_of_homebrew_dependencies) from the exact bottles
 # the lock names, before the two formulas themselves. CI runs it; a Mac can too.
 #
-#   /usr/bin/ruby tooling/install_homebrew_dependencies.rb
+#   /usr/bin/ruby tooling/install_homebrew_dependencies.rb [--only FORMULA]
+#
+# --only installs just that one locked dependency (its own locked
+# dependencies must already be in place).
 #
 # For each dependency, in lock order (each one's own dependencies come first):
 # 1. picks the bottle tag Homebrew pours on this Mac (its own, else the newest
@@ -80,8 +83,9 @@ module AmberGameKit
     # Installs each locked dependency from its locked bottle; perform raises
     # Refusal on the first one that cannot be.
     class InstallLockedHomebrewDependencies
-      def initialize(lock:, homebrew:, work_dir:, output: $stdout)
+      def initialize(lock:, homebrew:, work_dir:, output: $stdout, only_formula: nil)
         @lock = lock
+        @only_formula = only_formula
         @homebrew = homebrew
         @work_dir = work_dir
         @output = output
@@ -89,7 +93,12 @@ module AmberGameKit
 
       def perform
         host_tag = @homebrew.bottle_platform
-        @lock.fetch("list_of_homebrew_dependencies").each { |pin| install_one(pin, host_tag) }
+        list_of_pins = @lock.fetch("list_of_homebrew_dependencies")
+        if @only_formula
+          list_of_pins = list_of_pins.select { |pin| pin["formula"] == @only_formula }
+          raise Refusal, "toolchain.lock.json has no Homebrew dependency #{@only_formula}" if list_of_pins.empty?
+        end
+        list_of_pins.each { |pin| install_one(pin, host_tag) }
         self
       end
 
@@ -134,9 +143,12 @@ module AmberGameKit
     end
 
     def self.install_homebrew_dependencies_from(list_of_arguments, homebrew: HomebrewOnThisMachine.new, kit_root: KIT_ROOT, output: $stdout)
-      raise Refusal, "unexpected arguments: #{list_of_arguments.join(" ")}" unless list_of_arguments.empty?
+      arguments = list_of_arguments.dup
+      only_formula = take_option(arguments, "--only")
+      raise Refusal, "unexpected arguments: #{arguments.join(" ")}" unless arguments.empty?
       Dir.mktmpdir("amber_game_kit-bottles") do |work_dir|
-        InstallLockedHomebrewDependencies.new(lock: toolchain_lock(kit_root), homebrew: homebrew, work_dir: work_dir, output: output).perform
+        InstallLockedHomebrewDependencies.new(lock: toolchain_lock(kit_root), homebrew: homebrew, work_dir: work_dir, output: output,
+                                              only_formula: only_formula).perform
       end
     end
   end
