@@ -16,14 +16,14 @@
   },
   "minecart": {
     "formula": "amberframework/amber_cli/minecart",
-    "tap_commit": "6beaf1c891f36d7da83cf6f59536df9af36b6a05",
+    "tap_commit": "49064b6a14f0b1dc080a68dc121d50410a9c1618",
     "version": "2025.11.25.10",
-    "pkg_version": "2025.11.25.10_4",
+    "pkg_version": "2025.11.25.10_5",
     "version_line": "Minecart 2025.11.25.10 (2026-11-25)",
     "bottle_sha256": {
-      "arm64_tahoe": "00925831801ebe56ba10a3c4b1c347d45d387fd9563fb26854dd11b988077e79",
-      "arm64_linux": "4076ff070c49f4515fc55d08363bb21a964397f55df613fcd84737beff031da5",
-      "x86_64_linux": "78d73d0119a05c470033d89091c2dafc1add5987b425a40a17c57a87582d00b3"
+      "arm64_tahoe": "85510030e8287a06fd0e50aa583b9dc13e871c0cf8742fc803df07629bc3e037",
+      "arm64_linux": "7604df23d6462e5d26b030a215a3731704e4bc49ce4f3ee8ff298ef258d50271",
+      "x86_64_linux": "5910d6f02e6351ae77ae16e4a954251d5d7d551c6c683270fb2d2dbf7cc82528"
     },
     "refused_formula": "crimson-knight/tap/shards-alpha"
   },
