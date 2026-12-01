@@ -9,6 +9,11 @@ description: >
 runs:
   using: composite
   steps:
+    - name: Refresh Homebrew's formula data (the image's copy can be days old)
+      shell: bash
+      env:
+        HOMEBREW_NO_ENV_HINTS: "1"
+      run: brew update --quiet
     - name: Install the locked Homebrew dependencies from their locked bottles
       shell: bash
       run: /usr/bin/ruby tooling/install_homebrew_dependencies.rb
