@@ -13,7 +13,6 @@ describe "the sample game's relay" do
     Amber.settings.params.max_websocket_message_bytes.should eq(registry.message_kind_set.smallest_websocket_message_bytes)
   end
 
-
   it "opens a room for a host and seats a guest by its code" do
     registry = AmberGameKit::Relay::Registry.from_amber_settings(SampleGameRelay::LIST_OF_GAME_KINDS)
     AmberGameKit::Relay.install(registry)
