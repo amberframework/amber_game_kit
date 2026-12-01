@@ -23,8 +23,11 @@
 #   toolchain's binaryen/bin first) is the toolchain's own when it has one,
 #   and prints the pinned version.
 # - wasm-ld: the first wasm-ld on the build PATH is the WASI SDK's own.
-# - the WASI SDK and wasm32 library trees exist in the toolchain directory,
-#   and a fetched toolchain's receipt names the locked sha256s.
+# - the WASI SDK, wasm32 library, binaryen and Chrome for Testing trees exist
+#   in the toolchain directory, the fetch receipt names each locked archive
+#   sha256, and each tree still hashes to the tree sha256 the receipt
+#   recorded when it was unpacked.
+# - Chrome for Testing prints the locked version line.
 # - Ruby is the pinned interpreter: macOS /usr/bin/ruby here and on the CI
 #   runner (ruby.ci_path), at a version the lock names.
 # - the game's relay/shard.lock pins a supported Amber commit.
@@ -79,6 +82,10 @@ module AmberGameKit
 
       def directory?(path)
         File.directory?(path)
+      end
+
+      def tree_sha256(path)
+        Tooling.tree_sha256(path)
       end
 
       def read_file(path)
@@ -156,6 +163,7 @@ module AmberGameKit
         check_wasm_opt
         check_wasm_ld
         check_toolchain_trees
+        check_chrome
         check_ruby
         check_amber_commit
         raise Refusal, "toolchain does not match toolchain.lock.json:\n  " + @list_of_problems.join("\n  ") if @list_of_problems.any?
@@ -303,16 +311,25 @@ module AmberGameKit
         end
       end
 
+      # Every locked archive (Chrome for Testing included) is unpacked, was
+      # fetched at the locked sha256, and its tree still hashes to what the
+      # fetch recorded, so an edited or swapped tree is refused.
       def check_toolchain_trees
         receipt_text = @machine.read_file(File.join(@toolchain_dir, "toolchain_receipt.json"))
         receipt = receipt_text ? (JSON.parse(receipt_text) rescue {}) : nil
-        @lock.fetch("list_of_archives").each do |archive|
-          next if archive["name"] == "binaryen" && !@machine.directory?(File.join(@toolchain_dir, "binaryen"))
+        list_of_entries = @lock.fetch("list_of_archives") + [@lock.fetch("chrome_for_testing").merge("name" => "chrome_for_testing")]
+        list_of_entries.each do |archive|
           tree = File.join(@toolchain_dir, archive.fetch("install_as"))
-          next problem("#{archive["name"]} is missing: #{tree} (run fetch_wasm_toolchain.rb)") unless @machine.directory?(tree)
+          fetch_hint = archive["name"] == "chrome_for_testing" ? "fetch_wasm_toolchain.rb --chrome" : "fetch_wasm_toolchain.rb"
+          next problem("#{archive["name"]} is missing: #{tree} (run #{fetch_hint})") unless @machine.directory?(tree)
           if receipt
             fetched_sha = receipt.dig("sha256_by_name", archive["name"])
-            fetched_sha == archive["sha256"] ? pass("#{archive["name"]} #{archive["version"]} sha256 #{fetched_sha[0, 12]}...") : problem("#{tree} was fetched with sha256 #{fetched_sha.inspect}, lock says #{archive["sha256"]}")
+            next problem("#{tree} was fetched with sha256 #{fetched_sha.inspect}, lock says #{archive["sha256"]}") unless fetched_sha == archive["sha256"]
+            recorded_tree_sha = receipt.dig("tree_sha256_by_name", archive["name"])
+            next problem("the receipt has no tree sha256 for #{tree} (run #{fetch_hint} again)") unless recorded_tree_sha
+            actual_tree_sha = @machine.tree_sha256(tree)
+            next problem("#{tree} hashes to #{actual_tree_sha}, the receipt recorded #{recorded_tree_sha} at unpacking") unless actual_tree_sha == recorded_tree_sha
+            pass("#{archive["name"]} #{archive["version"]} sha256 #{fetched_sha[0, 12]}..., tree #{actual_tree_sha[0, 12]}...")
           elsif @is_override_dir
             @list_of_notes << "#{archive["name"]}: #{tree} is a local tree given with --toolchain-dir; it has no fetch receipt"
           else
@@ -321,7 +338,20 @@ module AmberGameKit
         end
       end
 
+      # Chrome for Testing in the toolchain prints the locked version.
+      def check_chrome
+        pin = @lock.fetch("chrome_for_testing")
+        executable = File.join(@toolchain_dir, pin.fetch("executable"))
+
+        return unless @machine.directory?(File.join(@toolchain_dir, pin.fetch("install_as")))
+        output, is_ok = @machine.run([executable, "--version"])
+        first_line = output.to_s.lines.first.to_s.strip
+        expected = "Google Chrome for Testing #{pin.fetch("version")}"
+        is_ok && first_line == expected ? pass(first_line) : problem("#{executable} --version printed #{first_line.inspect}, lock says #{expected.inspect}")
+      end
+
       def check_ruby
+
         pin = @lock.fetch("ruby")
         description = @machine.ruby_description
         path = @machine.ruby_path

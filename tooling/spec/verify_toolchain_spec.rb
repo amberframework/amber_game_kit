@@ -69,13 +69,24 @@ describe "verify_toolchain" do
     @toolchain = File.join(@dir, "toolchain")
     %w[wasi-sdk wasm32-wasi-libs].each { |name| FileUtils.mkdir_p(File.join(@toolchain, name)) }
     write_script(File.join(@toolchain, "wasi-sdk", "bin"), "wasm-ld", "LLD 22.1.0")
-    write_json(File.join(@toolchain, "toolchain_receipt.json"),
-               "sha256_by_name" => @lock["list_of_archives"].map { |archive| [archive["name"], archive["sha256"]] }.to_h)
+    write_file(File.join(@toolchain, "binaryen", "README"), "binaryen tree")
+    @chrome_executable = File.dirname(File.join(@toolchain, @lock["chrome_for_testing"]["executable"]))
+    write_script(@chrome_executable, File.basename(@lock["chrome_for_testing"]["executable"]), "Google Chrome for Testing #{@lock["chrome_for_testing"]["version"]}")
+    write_receipt
     @game = File.join(@dir, "game")
     write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: https://github.com/amberframework/amber.git\n    version: 2.0.0-beta.16+git.commit.c49aa6549c95b77b591a9f373312ddafd1daf961\n")
   end
 
   after { FileUtils.rm_rf(@dir) }
+
+  # The receipt fetch_wasm_toolchain.rb writes: each locked archive sha256 and
+  # each tree's sha256 as it stands now.
+  def write_receipt
+    list_of_entries = @lock["list_of_archives"] + [@lock["chrome_for_testing"].merge("name" => "chrome_for_testing")]
+    write_json(File.join(@toolchain, "toolchain_receipt.json"),
+               "sha256_by_name" => list_of_entries.map { |entry| [entry["name"], entry["sha256"]] }.to_h,
+               "tree_sha256_by_name" => list_of_entries.map { |entry| [entry["name"], AmberGameKit::Tooling.tree_sha256(File.join(@toolchain, entry["install_as"]))] }.to_h)
+  end
 
   def keg(formula_name, version, command_name, version_line)
     bin = File.join(@dir, "Cellar", formula_name, version, "bin")
@@ -193,6 +204,7 @@ describe "verify_toolchain" do
 
   it "refuses a PATH whose first wasm-opt is not the toolchain's binaryen" do
     write_script(File.join(@toolchain, "binaryen", "bin"), "wasm-opt", "wasm-opt version 126")
+    write_receipt
     assert_equal File.join(@toolchain, "binaryen", "bin"), AmberGameKit::Tooling.build_path(@toolchain, @link_bin).split(":").first
     verify
     machine_path = @machine.env_path
@@ -207,7 +219,29 @@ describe "verify_toolchain" do
     assert_match(/wasm32-wasi-libs was fetched with sha256 nil/, message)
   end
 
+  it "refuses a tree changed after it was unpacked, a missing binaryen tree and a receipt with no tree sha256" do
+    write_file(File.join(@toolchain, "wasm32-wasi-libs", "libc.a"), "swapped")
+    FileUtils.rm_rf(File.join(@toolchain, "binaryen"))
+    message = refusal
+    assert_match(%r{wasm32-wasi-libs hashes to \h{64}, the receipt recorded \h{64} at unpacking}, message)
+    assert_match(/binaryen is missing: .*binaryen \(run fetch_wasm_toolchain.rb\)/, message)
+    write_file(File.join(@toolchain, "binaryen", "README"), "binaryen tree")
+    receipt = JSON.parse(File.read(File.join(@toolchain, "toolchain_receipt.json")))
+    receipt.delete("tree_sha256_by_name")
+    write_json(File.join(@toolchain, "toolchain_receipt.json"), receipt)
+    assert_match(/the receipt has no tree sha256 for .*wasi-sdk/, refusal)
+  end
+
+  it "refuses a missing Chrome for Testing and one at another version" do
+    write_script(@chrome_executable, File.basename(@lock["chrome_for_testing"]["executable"]), "Google Chrome for Testing 157.0.1.1")
+    write_receipt
+    assert_match(/--version printed "Google Chrome for Testing 157\.0\.1\.1", lock says "Google Chrome for Testing 158\.0\.8127\.88"/, refusal)
+    FileUtils.rm_rf(File.join(@toolchain, "chrome"))
+    assert_match(/chrome_for_testing is missing: .* \(run fetch_wasm_toolchain.rb --chrome\)/, refusal)
+  end
+
   it "refuses a missing toolchain tree and a missing receipt" do
+
     FileUtils.rm_rf(File.join(@toolchain, "wasi-sdk"))
     File.delete(File.join(@toolchain, "toolchain_receipt.json"))
     message = refusal

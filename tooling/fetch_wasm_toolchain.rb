@@ -67,13 +67,16 @@ module AmberGameKit
         list_of_entries.each do |entry|
           check_entry_is_pinned(entry)
           tree = File.join(@toolchain_dir, entry.fetch("install_as"))
-          if receipt["sha256_by_name"][entry["name"]] == entry["sha256"] && File.directory?(tree)
+          is_tree_recorded = !receipt["tree_sha256_by_name"][entry["name"]].nil?
+          if receipt["sha256_by_name"][entry["name"]] == entry["sha256"] && is_tree_recorded && File.directory?(tree)
             @output.puts("have #{entry["name"]} #{entry["version"]} (#{tree})")
             next
           end
           fetch(entry, tree)
           receipt["sha256_by_name"][entry["name"]] = entry["sha256"]
           receipt["version_by_name"][entry["name"]] = entry["version"]
+          # verify_toolchain.rb rehashes the tree against this on every run.
+          receipt["tree_sha256_by_name"][entry["name"]] = Tooling.tree_sha256(tree)
           write_receipt(receipt)
           @list_of_fetched_names << entry["name"]
         end
@@ -129,6 +132,7 @@ module AmberGameKit
         receipt = File.exist?(receipt_path) ? (JSON.parse(File.read(receipt_path)) rescue {}) : {}
         receipt["sha256_by_name"] ||= {}
         receipt["version_by_name"] ||= {}
+        receipt["tree_sha256_by_name"] ||= {}
         receipt
       end
 

@@ -4,9 +4,10 @@ require "json"
 require "tmpdir"
 require "base64"
 require "fileutils"
+require "open3"
+require_relative "kit_tooling"
 
 class ChromePipe
-  CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
   # The longest a command waits for Chrome's reply. A hung renderer then fails
   # the caller in a minute instead of holding a CI job to its timeout.
   REPLY_DEADLINE_SECONDS = 60
@@ -37,17 +38,34 @@ class ChromePipe
     })();
   JS
 
-  # The Chrome binary: AMBER_GAME_KIT_CHROME, else the pinned Chrome for
-  # Testing that fetch_wasm_toolchain.rb --chrome unpacked, else Google Chrome.
-  def self.chrome_binary
-    return ENV["AMBER_GAME_KIT_CHROME"] unless ENV["AMBER_GAME_KIT_CHROME"].to_s.empty?
-    lock_path = File.expand_path("../toolchain.lock.json", __dir__)
-    if File.exist?(lock_path)
-      lock = JSON.parse(File.read(lock_path))
-      pinned = File.join(File.expand_path(lock["toolchain_home"].to_s), lock["toolchain_version"].to_s, lock.dig("chrome_for_testing", "executable").to_s)
-      return pinned if File.file?(pinned)
+  # The Chrome binary: the pinned Chrome for Testing that
+  # fetch_wasm_toolchain.rb --chrome unpacked. AMBER_GAME_KIT_CHROME may name
+  # another copy only when its `--version` prints the locked version line.
+  # Anything else raises AmberGameKit::Tooling::Refusal, so no playtest, soak
+  # or merge gate measures with an unpinned browser.
+  def self.chrome_binary(env: ENV, lock: AmberGameKit::Tooling.toolchain_lock, version_line_of: method(:version_line_of))
+    pin = lock.fetch("chrome_for_testing")
+    expected = "Google Chrome for Testing #{pin.fetch("version")}"
+    override = env["AMBER_GAME_KIT_CHROME"].to_s
+    unless override.empty?
+      printed = version_line_of.call(override)
+      unless printed == expected
+        raise AmberGameKit::Tooling::Refusal, "AMBER_GAME_KIT_CHROME=#{override} prints #{printed.inspect}; toolchain.lock.json pins #{expected.inspect}"
+      end
+      warn("chrome_pipe: using AMBER_GAME_KIT_CHROME=#{override} (#{printed})")
+      return override
     end
-    CHROME
+    pinned = File.join(AmberGameKit::Tooling.default_toolchain_dir(lock), pin.fetch("executable"))
+    return pinned if File.file?(pinned)
+    raise AmberGameKit::Tooling::Refusal, "the pinned #{expected} is not at #{pinned}; run /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome"
+  end
+
+  # The first line path prints for --version, or nil when it does not run.
+  def self.version_line_of(path)
+    output, status = Open3.capture2e(path, "--version")
+    status.success? ? output.lines.first.to_s.strip : nil
+  rescue SystemCallError
+    nil
   end
 
   # Scripts every page opened after this runs before the page's own scripts

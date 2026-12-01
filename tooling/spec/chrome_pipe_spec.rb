@@ -66,3 +66,47 @@ class ChromePipeReplyDeadlineSpec < Minitest::Test
     assert_equal({ "value" => 7 }, pipe.command("Runtime.evaluate"))
   end
 end
+
+# ChromePipe.chrome_binary runs only the pinned Chrome for Testing.
+class ChromePipeBinarySpec < Minitest::Test
+  include ToolingSpecHelper
+
+  def setup
+    @dir = Dir.mktmpdir
+    @lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
+    @lock["toolchain_home"] = File.join(@dir, "home")
+    @pinned = File.join(AmberGameKit::Tooling.default_toolchain_dir(@lock), @lock["chrome_for_testing"]["executable"])
+    @locked_line = "Google Chrome for Testing #{@lock["chrome_for_testing"]["version"]}"
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  def binary(env = {}, version_line = nil)
+    ChromePipe.chrome_binary(env: env, lock: @lock, version_line_of: ->(_path) { version_line })
+  end
+
+  def test_refuses_when_the_pinned_chrome_is_missing
+    message = assert_raises(AmberGameKit::Tooling::Refusal) { binary }.message
+    assert_match(/the pinned Google Chrome for Testing 158\.0\.8127\.88 is not at .*fetch_wasm_toolchain.rb --chrome/, message)
+  end
+
+  def test_runs_the_pinned_chrome
+    write_file(@pinned, "chrome")
+    assert_equal @pinned, binary
+  end
+
+  def test_refuses_an_override_whose_version_differs_from_the_lock
+    write_file(@pinned, "chrome")
+    message = assert_raises(AmberGameKit::Tooling::Refusal) do
+      binary({ "AMBER_GAME_KIT_CHROME" => "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, "Google Chrome 158.0.8127.90")
+    end.message
+    assert_match(/prints "Google Chrome 158\.0\.8127\.90"; toolchain.lock.json pins "Google Chrome for Testing 158\.0\.8127\.88"/, message)
+  end
+
+  def test_runs_an_override_that_prints_the_locked_version
+    _out, error = capture_io { assert_equal "/opt/cft/chrome", binary({ "AMBER_GAME_KIT_CHROME" => "/opt/cft/chrome" }, @locked_line) }
+    assert_match(/using AMBER_GAME_KIT_CHROME/, error)
+  end
+end

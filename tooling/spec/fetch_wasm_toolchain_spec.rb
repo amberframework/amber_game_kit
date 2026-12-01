@@ -53,6 +53,8 @@ describe "fetch_wasm_toolchain" do
     assert_equal "libc", File.read(File.join(@toolchain, "wasm32-wasi-libs", "libc.a"))
     receipt = JSON.parse(File.read(File.join(@toolchain, "toolchain_receipt.json")))
     assert_equal @lock["list_of_archives"][0]["sha256"], receipt["sha256_by_name"]["wasi_sdk"]
+    assert_equal AmberGameKit::Tooling.tree_sha256(File.join(@toolchain, "wasi-sdk")), receipt["tree_sha256_by_name"]["wasi_sdk"]
+
     refute File.exist?(File.join(@toolchain, ".downloads", "wasi-sdk.tar.gz"))
     assert_empty fetch.list_of_fetched_names, "a second run fetches nothing"
   end

@@ -79,7 +79,6 @@
       }
     }
   ],
-
   "list_of_archives": [
     {
       "name": "wasi_sdk",
