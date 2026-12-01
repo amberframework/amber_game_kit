@@ -1,7 +1,7 @@
 import { describe, it, expect } from "./support/runner.js";
 import { DeviceSaves, newSaveId, sha256Hex } from "../kit/device_saves.js";
 import {
-  CopyExchange, copyReportFor, readCopyReport, copyQuestion, COPY_REPORT, COPY_REQUEST, COPY_OFFER, SEND_YOUR_COPY, KEEP_YOUR_COPY,
+  CopyExchange, copyReportFor, readCopyReport, copyQuestion, withQuestion, COPY_REPORT, COPY_REQUEST, COPY_OFFER, SEND_YOUR_COPY, KEEP_YOUR_COPY,
 } from "../kit/copy_exchange.js";
 import { compareCopiesForSpecs } from "./support/compare_copies.js";
 
@@ -39,16 +39,17 @@ function fakeLink() {
   return link;
 }
 
-async function phone({ role, hostEnvelope = null }) {
+async function phone({ role, hostEnvelope = null, offerAnswer = undefined }) {
   const deviceSaves = await openSaves();
   const link = fakeLink();
-  const heard = { listOfQuestions: [], listOfOffers: [], listOfKept: [], listOfNewerCopies: [] };
+  const heard = { listOfQuestions: [], listOfOffers: [], listOfKept: [], listOfNewerCopies: [], listOfRefusals: [] };
   const exchange = new CopyExchange({
     link, deviceSaves,
     isHost: () => role === "host",
     hostEnvelope: () => hostEnvelope,
     onAsk: (question) => heard.listOfQuestions.push(question),
-    onOffer: (offered, details) => heard.listOfOffers.push([offered, details]),
+    onOffer: (offered, details) => { heard.listOfOffers.push([offered, details]); return offerAnswer; },
+    onRefused: (outcome, details) => heard.listOfRefusals.push([outcome, details.playerId, details.message]),
     onCopyKept: (record) => heard.listOfKept.push(record),
     onNewerCopy: (record) => heard.listOfNewerCopies.push(record),
     playerLabel: (playerId) => `Player ${playerId}`,
@@ -192,6 +193,81 @@ describe("copy_exchange", () => {
     await guest.exchange.partyCopyArrived(await envelope({ changeCount: 4, stints: [["a", 0], ["b", 1], ["e", 3]] }));
     expect(guest.heard.listOfNewerCopies.map((record) => record && record.save_id)).toEqual([kept.save_id, null]);
     guest.deviceSaves.close();
+  });
+
+  // The host accepted p-phone's report of *reported*; answers the host phone.
+  async function hostThatAccepted(reported, { offerAnswer } = {}) {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }), offerAnswer });
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: JSON.stringify(copyReportFor(reported)) });
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions[host.heard.listOfQuestions.length - 1].accept()).toBe(true);
+    return host;
+  }
+
+  async function sealed(saveEnvelope) {
+    return { ...saveEnvelope, world_sha256: await sha256Hex(saveEnvelope.world_json) };
+  }
+
+  it("R8-1: refuses, before the page is asked to load it, an offer of another game or a newer kit or game format, and says why", async () => {
+    const newer = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] });
+    const listOfCases = [
+      [{ ...newer, game_identifier: "other-game" }, "refused_other_game", "That save is for a different game"],
+      [{ ...newer, kit_format_version: 2 }, "refused_newer_version", "That save is from a newer version; refresh to update"],
+      [{ ...newer, game_format_version: 2 }, "refused_newer_version", "That save is from a newer version; refresh to update"],
+    ];
+    for (const [offered, outcome, message] of listOfCases) {
+      const host = await hostThatAccepted(newer);
+      expect(await host.exchange.offerArrived({ player_id: "p-phone", body: JSON.stringify(offered) })).toBe(outcome);
+      expect(host.heard.listOfOffers).toEqual([]);
+      expect(host.heard.listOfRefusals).toEqual([[outcome, "p-phone", message]]);
+      host.deviceSaves.close();
+    }
+  });
+
+  it("R8-1: an offer the page's rules refuse answers the page's refusal and its message", async () => {
+    const newer = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] });
+    const unreadableWorld = await sealed({ ...newer, world_json: "\"not a world\"" });
+    const host = await hostThatAccepted(unreadableWorld, { offerAnswer: "refused_unreadable" });
+    expect(await host.exchange.offerArrived({ player_id: "p-phone", body: JSON.stringify(unreadableWorld) })).toBe("refused_unreadable");
+    expect(host.heard.listOfOffers.length).toBe(1);
+    expect(host.heard.listOfRefusals).toEqual([["refused_unreadable", "p-phone", "That save could not be read"]]);
+    host.deviceSaves.close();
+  });
+
+  it("R8-m1: keeps one waiting question per player; a later report replaces the waiting one", async () => {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }) });
+    const first = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] });
+    const later = await envelope({ changeCount: 4, stints: [["a", 0], ["b", 1]] });
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: JSON.stringify(copyReportFor(first)) });
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: JSON.stringify(copyReportFor(later)) });
+    host.link.deliver(COPY_REPORT, { player_id: "p-other", body: JSON.stringify(copyReportFor(first)) });
+    await host.exchange.settled();
+    const listOfShown = host.heard.listOfQuestions.reduce(withQuestion, []);
+    expect(listOfShown.map((question) => [question.playerId, question.changesAhead])).toEqual([["p-phone", 3], ["p-other", 2]]);
+    // The replaced question answers nothing more than the one shown: one request per player.
+    expect(listOfShown[0].accept()).toBe(true);
+    expect(host.heard.listOfQuestions[0].accept()).toBe(false);
+    expect(host.link.sentOf(COPY_REQUEST).length).toBe(1);
+    // The offer of the copy first reported is not the one now accepted.
+    expect(await host.exchange.offerArrived({ player_id: "p-phone", body: JSON.stringify(first) })).toBe("refused_not_reported");
+    // A player who left has no question standing.
+    host.exchange.forgetPlayer("p-other");
+    expect(listOfShown[1].accept()).toBe(false);
+    host.deviceSaves.close();
+  });
+
+  it("R8-m2: refuses an offer whose history differs from the report the host was shown", async () => {
+    const reported = await envelope({ changeCount: 3, stints: [["a", 0], ["b", 1]] });
+    for (const offered of [
+      await envelope({ changeCount: 5, stints: [["a", 0], ["b", 1]] }),
+      await envelope({ changeCount: 3, stints: [["a", 0], ["d", 1]] }),
+    ]) {
+      const host = await hostThatAccepted(reported);
+      expect(await host.exchange.offerArrived({ player_id: "p-phone", body: JSON.stringify(offered) })).toBe("refused_not_reported");
+      expect(host.heard.listOfOffers).toEqual([]);
+      expect(host.heard.listOfRefusals.map(([outcome]) => outcome)).toEqual(["refused_not_reported"]);
+      host.deviceSaves.close();
+    }
   });
 
   it("words the question for a branch with no more changes", () => {

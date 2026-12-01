@@ -75,6 +75,8 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     playtest.check("the use button changed the world", "use_count #{phone.eval("sampleGame.useCount")}") { phone.eval("sampleGame.useCount").to_i >= cycle / 2 }
     round_trip = phone.eval("sampleGame.checkSaveRoundTrip()")
     playtest.check("the device save round trip keeps the world", round_trip["detail"]) { round_trip["ok"] }
+    refused = phone.eval("sampleGame.checkRefusedOffers()")
+    playtest.check("an accepted copy the host's rules refuse leaves the host hosting and writing its save, and says why (R8-1)", refused["detail"]) { refused["ok"] }
     @use_count_before_resume = phone.eval("sampleGame.useCount")
     phone.eval("sampleGame.flushSave()")
   end

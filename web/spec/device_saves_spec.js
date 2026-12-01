@@ -324,7 +324,7 @@ describe("device_saves", () => {
     saves.close();
   });
 
-  it("keeps an ancestor apart as an other-branch entry and leaves the newer record as it was", async () => {
+  it("keeps an ancestor apart in a save of its own and the newer record, as it was, as an other-branch entry (R8-m3)", async () => {
     const { saves } = await openFresh();
     const newer = await envelope({ changeCount: 9, stints: [["s1", 0], ["s2", 5]] });
     const stored = await storedSave(saves, newer);
@@ -333,8 +333,23 @@ describe("device_saves", () => {
     expect(listOfKeptApart.length).toBe(1);
     expect(listOfKeptApart[0][1]).toBe(stored.save_id);
     expect(writer.saveId).toBe(listOfKeptApart[0][0]);
+    // The copy in play is never the one set aside: the writer's save is an
+    // ordinary save, reported and reopened; the stored newer one is listed.
+    expect(Boolean((await saves.getSave(writer.saveId)).is_other_branch)).toBe(false);
     const listOfBranches = await saves.listOfOtherBranches();
-    expect(listOfBranches.map((record) => [record.save_id, record.save_envelope.change_count])).toEqual([[writer.saveId, 3]]);
+    expect(listOfBranches.map((record) => [record.save_id, record.save_envelope.change_count])).toEqual([[stored.save_id, 9]]);
+    expect((await saves.findNewestSaveOfWorld("w-1")).save_id).toBe(writer.saveId);
+    saves.close();
+  });
+
+  it("R8-m3: a writer's write over a save flagged as an other branch makes it an ordinary save again", async () => {
+    const { saves } = await openFresh();
+    const stored = await storedSave(saves, await envelope({ changeCount: 5 }));
+    await saves.keepAsOtherBranch(stored.save_id);
+    await writeThroughWriter(saves, stored.save_id, await envelope({ changeCount: 9, stints: [["s1", 0], ["s2", 5]] }));
+    const written = await saves.getSave(stored.save_id);
+    expect([written.save_envelope.change_count, Boolean(written.is_other_branch), written.kept_at_unix_ms]).toEqual([9, false, undefined]);
+    expect(await saves.listOfOtherBranches()).toEqual([]);
     saves.close();
   });
 

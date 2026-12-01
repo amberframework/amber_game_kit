@@ -290,15 +290,22 @@ export class DeviceSaves {
   // branch, another world) is stored under a new save id as an other-branch
   // entry, and the stored record stays as it was. Answers { outcome, record }
   // with outcome "written" or "kept_apart".
+  // The copy a writer writes is the one in play, so it is never an
+  // other-branch entry: a write clears the flag, and a copy kept apart goes
+  // to a new ordinary save while the stored record it would have replaced is
+  // the one kept as an other-branch entry (review 8, R8-m3).
   async writeSnapshot(saveId, snapshot) {
     const stored = await this.getSave(saveId);
     const record = mergedSaveRecord(saveId, stored, snapshot);
+    delete record.is_other_branch;
+    delete record.kept_at_unix_ms;
     if (!stored || !stored.save_envelope || isOverwritingRelation(await this.compare(record.save_envelope, stored.save_envelope))) {
       await this.putSave(record);
       return { outcome: "written", record };
     }
-    const apart = { ...record, save_id: newSaveId(), is_other_branch: true, kept_at_unix_ms: Date.now() };
+    const apart = { ...record, save_id: newSaveId() };
     await this.putSave(apart);
+    await this.keepAsOtherBranch(saveId);
     return { outcome: "kept_apart", record: apart };
   }
 
@@ -422,8 +429,9 @@ export function downloadFile(file) {
 // recognizes its own old codes.
 // Every write goes through DeviceSaves#writeSnapshot, so it lands on the
 // stored record only when it is the same copy or a descendant of it. Any
-// other copy goes to an other-branch entry of its own; the writer writes there
-// from then on and calls onKeptApart(record, formerSaveId) so the page follows.
+// other copy goes to a new save of its own and the stored record becomes an
+// other-branch entry; the writer writes to the new save from then on and calls
+// onKeptApart(record, formerSaveId) so the page follows.
 //
 // The record a write stores: the snapshot's fields over the stored record's,
 // with list_of_former_room_codes the union of both (plus the stored room code
