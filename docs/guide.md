@@ -7,7 +7,7 @@ From an empty folder to a game you and a friend play in the same room, using the
 
 ## 1. Get the kit at its release commit
 
-Every new game starts from the kit's `v0.1.0` release. A tag can be moved, so check out the tag, then check that its commit is the one the [v0.1.0 release notes](https://github.com/amberframework/amber_game_kit/releases/tag/v0.1.0) publish on their `Commit:` line, and stop if it is not. The commit is written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
+Every new game starts from the kit's `v0.1.0` release. A tag can be moved, so check out the tag, then check that its commit is the one the [v0.1.0 release notes](https://github.com/amberframework/amber_game_kit/releases/tag/v0.1.0) publish on their `Commit:` line, and **stop if it is not**: then the block prints `STOP` and leaves `kit_commit` empty, and step 2 refuses to run. The commit is written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
 
 ```sh
 mkdir my_game
@@ -16,7 +16,7 @@ git clone https://github.com/amberframework/amber_game_kit.git ../amber_game_kit
 git -C ../amber_game_kit checkout --quiet v0.1.0
 kit_commit="$(git -C ../amber_game_kit rev-parse HEAD)"
 release_commit="$(curl -fsSL https://api.github.com/repos/amberframework/amber_game_kit/releases/tags/v0.1.0 | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["body"].to_s[/^Commit: (\h{40})\s*$/, 1]')"
-if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo "v0.1.0 is $kit_commit, as the release notes publish"; else echo "STOP: v0.1.0 checked out $kit_commit, the release notes publish '$release_commit'"; fi
+if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo "v0.1.0 is $kit_commit, as the release notes publish"; else echo "STOP: v0.1.0 checked out $kit_commit, the release notes publish '$release_commit'"; kit_commit=""; fi
 ```
 
 ## 2. Install the pinned toolchain
@@ -25,6 +25,7 @@ The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain
 
 ```sh
 (
+  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.0 commit"; exit 1; }
   cd ../amber_game_kit
   export HOMEBREW_NO_AUTO_UPDATE=1
   read_lock() { /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read("toolchain.lock.json")).dig(*ARGV)' "$@"; }
@@ -80,7 +81,7 @@ cd ..
 Open <http://127.0.0.1:4232/sample_game/>. Your page opens a room and becomes its host. Press <kbd>Invite</kbd>: the panel shows the room code, the join link and its QR code. Open that link in a second browser window and you have a guest in the same room; press <kbd>Use</kbd> or <kbd>Space</kbd> on either one and both see the lamp change.
 
 > [!NOTE]
-> A friend's phone joins by scanning the QR code once the page and the relay are reachable from that phone over HTTPS (a deployed game, through `tooling/deploy.rb`). `tooling/dev_server.rb --phones` serves the page to phones on your network over HTTPS and prints a QR code of its link.
+> On one computer, two browser windows are the way to play together: each window of one browser is its own player. A friend's phone joins by scanning the QR code once the page and the relay are reachable from that phone over HTTPS, which today means a deployed game (`tooling/deploy.rb`). Joining from a phone on your own network during development arrives with the `amber new --type game` generator; `tooling/dev_server.rb --phones` loads the page on a phone, but the phone cannot open or join a room through it yet.
 
 ## 6. Check it against the budget
 
