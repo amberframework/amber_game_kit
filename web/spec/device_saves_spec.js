@@ -114,6 +114,44 @@ describe("device_saves", () => {
     saves.close();
   });
 
+  it("keeps the stored former room codes when the writer writes after a code change", async () => {
+    const { saves } = await openFresh();
+    const { doc, win } = fakePage();
+    const world = await envelope();
+    let roomCode = "BCDF";
+    const writer = saves.writerFor("host-save", () => ({ room_code: roomCode, save_envelope: world }), { intervalMs: 0, doc, win });
+    writer.changed();
+    await writer.flush();
+    await saves.moveToRoomCode("host-save", "MNPQ");
+    roomCode = "MNPQ";
+    writer.changed();
+    await writer.flush();
+    writer.changed();
+    await writer.flush();
+    const stored = await saves.getSave("host-save");
+    expect(stored.room_code).toBe("MNPQ");
+    expect(stored.list_of_former_room_codes).toEqual(["BCDF"]);
+    expect((await saves.findSaveByRoomCode("BCDF")).save_id).toBe("host-save");
+    writer.stop();
+    saves.close();
+  });
+
+  it("adds the stored code to the former codes when a snapshot names a new code before any move", async () => {
+    const { saves } = await openFresh();
+    const { doc, win } = fakePage();
+    const world = await envelope();
+    let roomCode = "BCDF";
+    const writer = saves.writerFor("host-save", () => ({ room_code: roomCode, save_envelope: world }), { intervalMs: 0, doc, win });
+    writer.changed();
+    await writer.flush();
+    roomCode = "MNPQ";
+    writer.changed();
+    await writer.flush();
+    expect((await saves.getSave("host-save")).list_of_former_room_codes).toEqual(["BCDF"]);
+    writer.stop();
+    saves.close();
+  });
+
   it("writes at once when the page is hidden or unloaded", async () => {
     const { saves } = await openFresh();
     const { doc, win } = fakePage();

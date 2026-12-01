@@ -246,7 +246,20 @@ export function downloadFile(file) {
 // WRITE_AT_MOST_EVERY_MS, and at once when the page is hidden or unloaded.
 // snapshot() answers the record fields to write ({ room_code,
 // list_of_former_room_codes, save_envelope }), read at write time so the
-// newest world goes to disk.
+// newest world goes to disk. Each write keeps every former room code the
+// stored record already lists (moveToRoomCode adds them), so a phone always
+// recognizes its own old codes.
+// The record a write stores: the snapshot's fields over the stored record's,
+// with list_of_former_room_codes the union of both (plus the stored room code
+// when the snapshot names another), never the current code.
+export function mergedSaveRecord(saveId, stored, snapshot) {
+  const roomCode = snapshot.room_code ?? (stored ? stored.room_code : "");
+  const listOfFormer = new Set([...((stored && stored.list_of_former_room_codes) || []), ...(snapshot.list_of_former_room_codes || [])]);
+  if (stored && stored.room_code && stored.room_code !== roomCode) listOfFormer.add(stored.room_code);
+  listOfFormer.delete(roomCode);
+  return { ...(stored || {}), ...snapshot, save_id: saveId, room_code: roomCode, list_of_former_room_codes: [...listOfFormer] };
+}
+
 export class CoalescedSaveWriter {
   constructor({ deviceSaves, saveId, snapshot, intervalMs = WRITE_AT_MOST_EVERY_MS, doc = document, win = window }) {
     this.deviceSaves = deviceSaves;
@@ -282,8 +295,11 @@ export class CoalescedSaveWriter {
     this.hasUnwrittenChange = false;
     this.lastWriteAt = performance.now();
     this.writeCount += 1;
-    const record = { save_id: this.saveId, list_of_former_room_codes: [], ...this.snapshot() };
-    this.writing = this.writing.then(() => this.deviceSaves.putSave(record));
+    const snapshot = this.snapshot();
+    this.writing = this.writing.then(async () => {
+      const stored = await this.deviceSaves.getSave(this.saveId);
+      return this.deviceSaves.putSave(mergedSaveRecord(this.saveId, stored, snapshot));
+    });
     return this.writing;
   }
 
