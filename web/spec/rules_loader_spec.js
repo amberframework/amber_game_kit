@@ -26,6 +26,7 @@ function fakeExports(prefix, answers) {
   exports[`${prefix}_adopt_room_world`] = (length) => { state.lastInput = readInput(length); return answers.adopt; };
   exports[`${prefix}_compare_copies`] = (length) => { state.lastInput = readInput(length); return answer(answers.compare); };
   exports[`${prefix}_action_manifest`] = () => answer(answers.manifest);
+  if (answers.lastError !== undefined) exports[`${prefix}_last_error`] = () => answer(answers.lastError);
   exports[`${prefix}_prompt`] = (place, x, y, length) => { state.lastInput = readInput(length); return answer(JSON.stringify({ place, x, y })); };
   exports[`${prefix}_step`] = () => {
     new Float64Array(memory.buffer, 4096, 8).set([12.5, 30, 1, 2, 1, 4, 96, 112]);
@@ -83,6 +84,14 @@ describe("rules_loader", () => {
     const { exports, state } = fakeExports("quest", {});
     expect(new Rules(exports, "quest").extraJson("prompt", [3, 10.5, 20], "player-1")).toEqual({ place: 3, x: 10.5, y: 20 });
     expect(state.lastInput).toBe("player-1");
+  });
+
+  it("reads why the latest call was refused from _last_error", () => {
+    const refusal = JSON.stringify({ export_name: "apply", error_class: "IndexError", message: "Index out of bounds" });
+    expect(new Rules(fakeExports("quest", { lastError: refusal }).exports, "quest").lastError())
+      .toEqual({ exportName: "apply", errorClass: "IndexError", message: "Index out of bounds" });
+    expect(new Rules(fakeExports("quest", { lastError: "null" }).exports, "quest").lastError()).toBe(null);
+    expect(new Rules(fakeExports("quest", {}).exports, "quest").lastError()).toBe(null);
   });
 
   it("names a missing export", () => {

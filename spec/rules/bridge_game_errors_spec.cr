@@ -115,4 +115,55 @@ describe AmberGameKit::Bridge::RulesHost do
     host = fragile_host
     host.load_world(write_text(host, %({"list_of_slots":"many"}))).should eq(0)
   end
+
+  describe "#last_game_error" do
+    it "is nil, and answers null as JSON, until a call is refused" do
+      host = fragile_host
+      host.apply(write_text(host, %({"slot":1})))
+      host.last_game_error.should be_nil
+      host.last_error_json.should eq("null")
+    end
+
+    it "names the export, the error class and its message for each refusal" do
+      host = fragile_host
+      host.apply(write_text(host, %({"slot":7})))
+      apply_error = host.last_game_error.should_not be_nil
+      apply_error.export_name.should eq("apply")
+      apply_error.error_class.should eq("IndexError")
+      apply_error.message.should eq("Index out of bounds")
+
+      host.advance(0.25)
+      advance_error = host.last_game_error.should_not be_nil
+      advance_error.export_name.should eq("advance")
+      advance_error.error_class.should eq("OverflowError")
+
+      envelope = AmberGameKit::Saves::SaveEnvelope.new("fragile", 1, "BCDF", "world-1", 3_i64,
+        [] of AmberGameKit::Saves::HostingStint, 0_i64, %({"list_of_slots":[0,0],"list_of_elapsed_ms":[]}))
+      host.load_save(write_text(host, envelope.to_json))
+      load_error = host.last_game_error.should_not be_nil
+      load_error.export_name.should eq("load_save")
+      load_error.error_class.should eq("ArgumentError")
+      load_error.message.should eq("version 1 saves cannot be read")
+
+      host.step(9, 40.0, 42.0, 3.0, 0.0)
+      host.last_game_error.should_not be_nil
+      host.last_error_json.should eq(%({"export_name":"step","error_class":"IndexError","message":"Index out of bounds"}))
+    end
+  end
+end
+
+describe AmberGameKit::Bridge::GameError do
+  it "cuts a long message to 200 bytes on a character boundary" do
+    long = "é" * 150 # 300 bytes
+    error = AmberGameKit::Bridge::GameError.from_exception("apply", ArgumentError.new(long))
+    error.message.bytesize.should eq(200)
+    error.message.should eq("é" * 100)
+    error.message.valid_encoding?.should be_true
+    AmberGameKit::Bridge::GameError.message_within_limit("a" + "é" * 100).should eq("a" + "é" * 99)
+  end
+
+  it "keeps a short message and an empty one as they are" do
+    AmberGameKit::Bridge::GameError.from_exception("route", KeyError.new("no place 9")).message.should eq("no place 9")
+    AmberGameKit::Bridge::GameError.from_exception("route", Exception.new).message.should eq("")
+  end
 end

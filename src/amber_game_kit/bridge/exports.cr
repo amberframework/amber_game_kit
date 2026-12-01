@@ -5,7 +5,7 @@ module AmberGameKit::Bridge
   EXPORT_NAME_ACCUMULATOR = [] of String
 
   SHARED_EXPORT_SUFFIXES = %w(input_buffer output_size world_json load_world new_world advance apply
-    save_json load_save step route action_manifest compare_copies adopt_room_world)
+    save_json load_save step route action_manifest compare_copies adopt_room_world last_error)
 
   # Emits the `fun` exports every game shares, named `<prefix>_<name>`, over
   # a `RulesHost` kept in `AmberGameKit::Bridge::<PREFIX>_RULES_HOST`. Call it
@@ -78,13 +78,19 @@ module AmberGameKit::Bridge
     fun {{prefix.id}}_adopt_room_world(length : Int32) : Int32
       {{host}}.adopt_room_world(length).value
     end
+
+    # Why the latest refused call was refused: {"export_name", "error_class",
+    # "message"} (message at most 200 bytes), or null when none was.
+    fun {{prefix.id}}_last_error : UInt8*
+      {{host}}.answer({{host}}.last_error_json)
+    end
   end
 
   # Emits one game-specific export that answers a `String` through the same
   # answer holder. The block may take the game's `RulesHost` (for the world
   # and the input buffer); `export_rules` must be called for the same prefix.
   # When the block raises, the export answers `RulesHost::NO_ANSWER` ("null")
-  # instead of trapping the wasm instance.
+  # instead of trapping the wasm instance, and `<prefix>_last_error` names the cause.
   #
   # ```
   # AmberGameKit::Bridge.export_json("quest", "prompt", place_index : Int32, length : Int32) do |rules|
@@ -101,7 +107,8 @@ module AmberGameKit::Bridge
       {% end %}
       %answer = begin
         {{block.body}}
-      rescue Exception
+      rescue %error : Exception
+        {{host}}.note_game_error({{name.id.stringify}}, %error)
         ::AmberGameKit::Bridge::RulesHost::NO_ANSWER
       end
       {{host}}.answer(%answer)

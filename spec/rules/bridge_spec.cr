@@ -91,7 +91,7 @@ describe AmberGameKit::Bridge do
   describe "LIST_OF_EXPORT_NAMES" do
     it "lists every shared export and the game's own, prefixed" do
       expected = %w(input_buffer output_size world_json load_world new_world advance apply save_json load_save
-        step route action_manifest compare_copies adopt_room_world score_with_bonus).map { |suffix| "bridgespec_#{suffix}" }
+        step route action_manifest compare_copies adopt_room_world last_error score_with_bonus).map { |suffix| "bridgespec_#{suffix}" }
       AmberGameKit::Bridge::LIST_OF_EXPORT_NAMES.select(&.starts_with?("bridgespec_")).should eq(expected)
       AmberGameKit::Bridge.list_of_export_names.should eq(AmberGameKit::Bridge::LIST_OF_EXPORT_NAMES)
     end
@@ -111,6 +111,14 @@ describe AmberGameKit::Bridge do
       bridgespec_load_world(write_input(%({"score":9,"elapsed_ms":1.0}))).should eq(1)
       host.world.score.should eq(9)
       bridgespec_load_world(write_input("{")).should eq(0)
+    end
+
+    it "answers why the latest call was refused through _last_error" do
+      bridgespec_load_world(write_input("{")).should eq(0)
+      refusal = AmberGameKit::Bridge::GameError.from_json(answer_text(bridgespec_last_error))
+      refusal.export_name.should eq("load_world")
+      refusal.error_class.should eq("JSON::ParseException")
+      refusal.message.should_not be_empty
     end
 
     it "answers a game-specific export through the same holder" do

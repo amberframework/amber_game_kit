@@ -190,6 +190,15 @@ export class Rules {
 
   actionManifest() { return normalizeActionManifest(JSON.parse(this.readOutput(this.call("action_manifest")))); }
 
+  // Why the latest refused call was refused, as { exportName, errorClass,
+  // message } (message at most 200 bytes), or null when none was or the rules
+  // predate the `_last_error` export.
+  lastError() {
+    if (typeof this.x[`${this.prefix}_last_error`] !== "function") return null;
+    const answer = JSON.parse(this.readOutput(this.call("last_error")));
+    return answer && { exportName: answer.export_name, errorClass: answer.error_class, message: answer.message };
+  }
+
   // Two envelopes in, one of LIST_OF_COPY_RELATIONS out (how the first
   // relates to the second). The input buffer holds
   // {"first_envelope": ..., "second_envelope": ...}; the answer is
