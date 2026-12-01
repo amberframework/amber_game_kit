@@ -18,6 +18,11 @@
 # 3. puts it where Homebrew looks for that bottle (`brew --cache`), so
 #    Homebrew pours exactly those bytes, and installs (or reinstalls) it; a
 #    copy at another version is uninstalled first.
+#
+# On a developer's Mac that step runs `brew uninstall --ignore-dependencies
+# --force` on any other installed version of these formulas (zstd, xz and lz4
+# have many dependents), so every formula that uses them runs against the
+# locked versions afterward. The README quick start says so too.
 # verify_toolchain.rb then checks every installed keg against the lock.
 require_relative "kit_tooling"
 require_relative "verify_toolchain"

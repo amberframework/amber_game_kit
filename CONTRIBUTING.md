@@ -4,12 +4,10 @@ Thanks for helping. A change is ready when its specs pass on the pinned toolchai
 
 ## Set up
 
-Install the [pinned toolchain](README.md#pinned-toolchain), then from the kit root:
+Install the pinned toolchain with the first block of the [README quick start](README.md#quick-start), then from the kit root:
 
 ```sh
 minecart install --frozen
-/usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
-/usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game
 ```
 
 ## Run the checks CI runs

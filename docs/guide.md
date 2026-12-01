@@ -5,38 +5,50 @@ From an empty folder to a game you and a friend play in the same room, using the
 > [!NOTE]
 > `amber new my_game --type game` will write all of this for you; it arrives with the generator (card GK6). Until then you start from the kit's sample game.
 
-## 1. Install the pinned toolchain
+## 1. Get the kit at its release commit
 
-The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain.lock.json). Install crystal-alpha and minecart from their taps checked out at the locked commits, the same way the kit's CI does:
-
-```sh
-brew tap crimson-knight/agent-crystal
-git -C "$(brew --repo crimson-knight/agent-crystal)" fetch --quiet origin d886be7a864a2df3532d31a0beb167257881e605
-git -C "$(brew --repo crimson-knight/agent-crystal)" checkout --quiet --detach d886be7a864a2df3532d31a0beb167257881e605
-brew tap amberframework/amber_cli
-git -C "$(brew --repo amberframework/amber_cli)" fetch --quiet origin 6beaf1c891f36d7da83cf6f59536df9af36b6a05
-git -C "$(brew --repo amberframework/amber_cli)" checkout --quiet --detach 6beaf1c891f36d7da83cf6f59536df9af36b6a05
-HOMEBREW_NO_AUTO_UPDATE=1 brew install crimson-knight/agent-crystal/agent-crystal amberframework/amber_cli/minecart
-```
-
-## 2. Start from the sample game
+Every new game starts from the kit's `v0.1.0` release commit, written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
 
 ```sh
 mkdir my_game
 cd my_game
+kit_commit=V0_1_0_RELEASE_COMMIT # the v0.1.0 release fills in its full 40-character commit here
 git clone https://github.com/amberframework/amber_game_kit.git ../amber_game_kit
-git -C ../amber_game_kit checkout --quiet 4483ed12ad0fecad8a56ce2a7cdf1e3aca872ae8
+git -C ../amber_game_kit checkout --quiet "$kit_commit"
+```
+
+## 2. Install the pinned toolchain
+
+The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain.lock.json): crystal-alpha from `crimson-knight/agent-crystal` at tap commit `258b7e6` (1.22.3-incremental-8, revision 2), minecart from `amberframework/amber_cli` at `6beaf1c`, and the Homebrew libraries both run with. Install them in the order the kit's CI uses, reading each pin from the lock of the commit you checked out:
+
+```sh
+(
+  cd ../amber_game_kit
+  export HOMEBREW_NO_AUTO_UPDATE=1
+  read_lock() { /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read("toolchain.lock.json")).dig(*ARGV)' "$@"; }
+  pin_tap() { brew tap "$1" && git -C "$(brew --repo "$1")" fetch --quiet origin "$2" && git -C "$(brew --repo "$1")" checkout --quiet --detach "$2"; }
+  /usr/bin/ruby tooling/install_homebrew_dependencies.rb
+  pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
+  pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
+  brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
+  /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
+)
+```
+
+`install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked bottle. lld@21 is needed only to cross-build the relay for a Linux server (`build_linux_relay.rb`, `deploy.rb`).
+
+## 3. Start from the sample game, depending on the kit by commit
+
+```sh
 cp -R ../amber_game_kit/sample_game/. .
 ```
 
 You now have a whole game: Crystal rules in `src/`, the page in `web/`, an Amber V2 relay in `relay/`, settings in `config/`, and playtest steps and a soak bot in `tooling/`.
 
-## 3. Depend on the kit by commit
-
-The sample game points at the kit by folder. Point both manifests at the kit's commit instead, then let minecart write the lockfiles:
+The sample game points at the kit by folder. Point both manifests at `kit_commit` instead, then let minecart write the lockfiles:
 
 ```sh
-/usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: 4483ed12ad0fecad8a56ce2a7cdf1e3aca872ae8")' shard.yml relay/shard.yml
+KIT_COMMIT="$kit_commit" /usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: " + ENV.fetch("KIT_COMMIT"))' shard.yml relay/shard.yml
 rm shard.lock relay/shard.lock
 minecart install
 (cd relay && minecart install)

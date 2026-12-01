@@ -28,12 +28,28 @@ The shared engine for co-op browser games built with Crystal and [Amber V2](http
 
 ## Quick start
 
-Play the sample game on your own computer. You need an Apple silicon Mac with Homebrew and the [pinned toolchain](#pinned-toolchain).
+Play the sample game on your own computer. You need an Apple silicon Mac with Homebrew; the first block installs the [pinned toolchain](#pinned-toolchain) in the order the kit's CI uses (the locked Homebrew dependencies from their locked bottles, then crystal-alpha and minecart from their taps at the locked commits, then the WebAssembly toolchain and Chrome for Testing), and checks it.
+
+> [!WARNING]
+> `install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked one (`brew uninstall --ignore-dependencies --force`, then the locked bottle). Formulas on your Mac that depend on them then run against the locked versions, so check before you run it on a Mac you rely on.
 
 ```sh
 git clone https://github.com/amberframework/amber_game_kit.git
 cd amber_game_kit
+export HOMEBREW_NO_AUTO_UPDATE=1
+read_lock() { /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read("toolchain.lock.json")).dig(*ARGV)' "$@"; }
+pin_tap() { brew tap "$1" && git -C "$(brew --repo "$1")" fetch --quiet origin "$2" && git -C "$(brew --repo "$1")" checkout --quiet --detach "$2"; }
+/usr/bin/ruby tooling/install_homebrew_dependencies.rb
+pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
+pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
+brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
 /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
+/usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game
+```
+
+Then build the sample game and start its relay:
+
+```sh
 cd sample_game
 minecart install --frozen
 /usr/bin/ruby ../tooling/build_wasm.rb --game-root .
@@ -95,16 +111,18 @@ Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`,
 
 | Tool | Pin | Checked by |
 |---|---|---|
-| crystal-alpha | 1.22.3-incremental-8 from `crimson-knight/agent-crystal` at `d886be7` | bottle sha256, tap commit, `--version` |
+| crystal-alpha | 1.22.3-incremental-8 (revision 2) from `crimson-knight/agent-crystal` at `258b7e6` | bottle sha256, tap commit, `--version` |
 | minecart (shards-alpha) | 2025.11.25.10 from `amberframework/amber_cli` at `6beaf1c` | bottle sha256, tap commit, `--version` |
 | WASI SDK | 33.0+m, macOS arm64 | tarball sha256 |
 | wasm32 libraries | crystal-1.22.3-incremental-8 | tarball sha256 |
 | binaryen (wasm-opt) | 126 | tarball sha256 and `--version` |
 | Chrome for Testing | 158.0.8127.88 | zip sha256 |
+| Homebrew dependencies | llvm@21 21.1.8_1, lld@21 21.1.8_1, zstd 1.6.0, xz 5.8.4, lz4 1.11.1, pkgconf 3.0.11 | bottle sha256, keg version, poured from a bottle |
+| Linux relay sysroot | Alpine 3.22 musl-dev, gc-dev, gc-static, gcc `.apk` files, linked with ld.lld from lld@21 | `.apk` sha256, sysroot tree sha256, linker `--version` |
 | Ruby | macOS `/usr/bin/ruby` 2.6.10 | version line |
 | Amber V2 | `c49aa654` | the relay's `shard.lock` |
 
-`tooling/fetch_wasm_toolchain.rb` downloads the WASI SDK, the wasm32 libraries, binaryen and (with `--chrome`) Chrome for Testing into `~/.amber_game_kit/toolchain/` and checks each sha256. The WebAssembly toolchain is published for Apple silicon Macs; `tooling/build_linux_relay.rb` cross-builds the relay for a Linux server.
+`tooling/fetch_wasm_toolchain.rb` downloads the WASI SDK, the wasm32 libraries, binaryen and (with `--chrome`) Chrome for Testing into `~/.amber_game_kit/toolchain/` and checks each sha256. The WebAssembly toolchain is published for Apple silicon Macs; `tooling/build_linux_relay.rb` cross-builds the relay for a Linux server. Only that build and `deploy.rb` need lld@21 and the Linux sysroot: they run `verify_toolchain.rb --linux-relay`, and a wasm-only build checks everything else.
 
 ## Performance budget
 
