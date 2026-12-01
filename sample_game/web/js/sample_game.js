@@ -198,26 +198,40 @@ function keepPartyCopy(body) {
   }
 }
 
-// The relay made this phone the host: take over the room's world (its id
-// and history from the party copy when there is one), start a save of it on
-// this phone, and write from then on like any host.
-async function becomeHost(envelope) {
+// This phone hosts a world it did not open: take over the room's world (its
+// id and history from the party copy when there is one), start a save of it
+// on this phone, and write from then on like any host. Answers whether the
+// room's world was adopted; when it was not, the phone holds no world it may
+// send as the room's.
+function adoptTheRoomsWorld(envelope) {
   state.role = "host";
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
-  if (state.adoption !== ADOPTION_REFUSED) {
-    readWorld();
-    state.worldIdentifier = envelope.world_identifier;
-    state.saveId = newSaveId();
-    storeValue(GAME_CONFIG.saveKeys.saveId, state.saveId);
-    if (saveWriter) saveWriter.stop();
-    saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
-    saveWriter.changed();
-    element("save-note").textContent = state.adoption === ADOPTED_FROM_PARTY_COPY ? "Continuing from the last shared save" : "";
-  }
+  if (state.adoption === ADOPTION_REFUSED) return false;
+  readWorld();
+  state.worldIdentifier = envelope.world_identifier;
+  state.saveId = newSaveId();
+  storeValue(GAME_CONFIG.saveKeys.saveId, state.saveId);
+  if (saveWriter) saveWriter.stop();
+  saveWriter = deviceSaves.writerFor(state.saveId, saveSnapshot);
+  saveWriter.changed();
+  element("save-note").textContent = state.adoption === ADOPTED_FROM_PARTY_COPY ? "Continuing from the last shared save" : "";
+  return true;
+}
+
+// A welcome makes this phone host of a world it did not open when the phone
+// came as a guest (a former guest proving its seat in a hostless room) or the
+// room's world is not the one this phone saves.
+function isHostingSomeoneElsesWorld(envelope, roleBefore) {
+  return envelope.role === "host" && (roleBefore === "guest" || envelope.world_identifier !== state.worldIdentifier);
+}
+
+// The relay handed this phone the host role at a handoff.
+async function becomeHost(envelope) {
+  const isAdopted = adoptTheRoomsWorld(envelope);
   await keepTokens({ reopenToken: envelope.reopen_token });
   state.isWorldDrawPending = true;
   showRoomStatus();
-  snapshotNow();
+  if (isAdopted) snapshotNow();
 }
 
 function sendHello() {
@@ -259,6 +273,8 @@ function connectRelay() {
   link.onStatus = (status) => { if (status !== "online") setStatus(`Relay ${status}`); };
   link.on("welcome", async (envelope) => {
     state.welcomeCount += 1;
+    let isWorldOursToSend = true;
+    if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = adoptTheRoomsWorld(envelope);
     state.role = envelope.role === "host" ? "host" : "guest";
     if (state.role === "guest") state.worldIdentifier = envelope.world_identifier || state.worldIdentifier;
     if (state.role === "guest" && envelope.body) {
@@ -271,7 +287,7 @@ function connectRelay() {
     state.isWorldDrawPending = true;
     state.isDrawNeeded = true;
     showRoomStatus();
-    if (state.role === "host") snapshotNow();
+    if (state.role === "host" && isWorldOursToSend) snapshotNow();
   });
   link.on("role", (envelope) => becomeHost(envelope));
   link.on("party_copy", (envelope) => { if (state.role === "guest") keepPartyCopy(envelope.body); });

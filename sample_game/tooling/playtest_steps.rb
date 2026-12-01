@@ -8,7 +8,9 @@
 # (tap_target), so a 3-minute run gathers well over 30 samples of each. The
 # steps also check the invite link and its QR code, a guest joining through
 # that link, a host handoff (in a second room: the guest is promoted when its
-# host leaves and continues the same world from the party copy), the device
+# host leaves and continues the same world from the party copy), a former
+# guest that comes back to its room after the host left and hosts the room's
+# world, not a fresh one of its own (a third room), the device
 # save round trip, and that the host keeps its room and its save after a
 # dropped socket and after a reload.
 class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
@@ -32,6 +34,7 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     check_invite(phone)
     check_guest_joins_by_the_invite_link(phone)
     check_host_handoff
+    check_former_guest_returns_to_a_hostless_room
   end
 
   def play(phone, seconds)
@@ -156,5 +159,45 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     promoted_save = staying_guest.eval("sampleGame.checkPromotedSave()")
     playtest.check("the promoted host saves the room's world with its own hosting stint", promoted_save["detail"]) { promoted_save["ok"] }
     staying_guest.close
+  end
+
+  # A guest seated under a host leaves, its host leaves, and the guest comes
+  # back (same tab, so it still holds its seat token): the relay seats it as
+  # host through its welcome, and the page adopts the room's world instead of
+  # sending the fresh world it loaded as the room's snapshot.
+  def check_former_guest_returns_to_a_hostless_room
+    game_url = @invite_link.sub(/\?join=.*\z/, "")
+    first_host = playtest.open_phone("return-host")
+    first_host.navigate(game_url)
+    playtest.eventually("a third host opens its own room for the return", timeout: 30) do
+      first_host.eval("sampleGame.isReady && sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.code.length === 4")
+    end
+    return_code = first_host.eval("sampleGame.code")
+    world_identifier = first_host.eval("sampleGame.worldIdentifier")
+    join_url = "#{game_url}?join=#{return_code}"
+    returning_guest = playtest.open_phone("return-guest")
+    returning_guest.navigate(join_url)
+    playtest.eventually("the returning guest joins room #{return_code} under its host", timeout: 20) do
+      returning_guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.code === #{return_code.to_json}")
+    end
+    first_host.tap_element("#use-button")
+    playtest.eventually("the returning guest sees the host's Use", timeout: 10) { returning_guest.eval("sampleGame.useCount") == 1 }
+    returning_guest.navigate("about:blank")
+    first_host.close
+    sleep 1
+    returning_guest.navigate(join_url)
+    playtest.eventually("the former guest is welcomed as host of room #{return_code} and adopts world #{world_identifier}", timeout: 20) do
+      returning_guest.eval("sampleGame.isLinkOpen && sampleGame.role === 'host' && sampleGame.worldIdentifier === #{world_identifier.to_json} && sampleGame.adoption !== null && sampleGame.adoption !== 'refused'")
+    end
+    playtest.check("the returning host keeps the room's world, not a fresh one", "use_count #{returning_guest.eval("sampleGame.useCount")}") do
+      returning_guest.eval("sampleGame.useCount") == 1
+    end
+    watcher = playtest.open_phone("return-watcher")
+    watcher.navigate(join_url)
+    playtest.eventually("a guest joining after the return sees the room's world", timeout: 20) do
+      watcher.eval("sampleGame.isLinkOpen && sampleGame.role === 'guest' && sampleGame.useCount === 1")
+    end
+    watcher.close
+    returning_guest.close
   end
 end
