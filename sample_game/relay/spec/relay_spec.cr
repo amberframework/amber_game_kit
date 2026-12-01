@@ -23,6 +23,19 @@ describe "the sample game's relay" do
       .should start_with("sample_game relay ok, 1 rooms open")
   end
 
+  # Review 4 (R4-n4): browsers ask for /favicon.ico on every page; the relay
+  # answers 204 instead of logging a 404 stack trace each time.
+  it "answers a browser's /favicon.ico with 204 and no body" do
+    response_io = IO::Memory.new
+    response = HTTP::Server::Response.new(response_io)
+    context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/favicon.ico"), response)
+    Amber::Server.handler.prepare_pipelines
+    Amber::Server.handler.call(context)
+    response.close
+    response_io.to_s.should start_with("HTTP/1.1 204")
+    response_io.to_s.should end_with("\r\n\r\n")
+  end
+
   it "serves the game's page from public/sample_game" do
     File.read(GameController::GAME_PAGE).should contain(%(<meta name="viewport"))
   end

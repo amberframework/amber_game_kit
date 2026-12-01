@@ -15,6 +15,8 @@ Amber::Server.configure do
     get "/sample_game/health", HealthController, :show
     get "/sample_game/", GameController, :index
     get "/sample_game", GameController, :bare_path
+    # Browsers ask for it on every page; the game has no icon.
+    get "/favicon.ico", GameController, :no_icon
     websocket "/sample_game/ws", AmberGameKit::Relay::GameSocket
   end
 
