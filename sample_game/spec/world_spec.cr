@@ -37,6 +37,27 @@ describe SampleGame::World do
     world.use_count.should eq(2)
   end
 
+  it "counts a use on the walker of the player who used the switch, and only on that walker" do
+    world = SampleGame::World.new
+    world.apply(stand("host", 0.0, 0.0))
+    world.apply(stand("guest", 0.0, 0.0))
+    world.apply(SampleGame::PlayerAction.new("guest", "use"))
+    world.apply(SampleGame::PlayerAction.new("guest", "use"))
+    world.apply(SampleGame::PlayerAction.new("host", "use"))
+    world.apply(stand("guest", 70.0, 42.0))
+    world.use_count.should eq(3)
+    world.walker_for("host").try(&.use_count).should eq(1)
+    world.walker_for("guest").try(&.use_count).should eq(2)
+  end
+
+  it "reads a walker saved before walkers kept their own use count as having used the switch 0 times" do
+    world = SampleGame::World.from_json(%({"list_of_walkers":[{"player_id":"host","feet_x":40.0,"feet_y":42.0}],"lamp_lit":true,"use_count":5,"elapsed_ms":0.0}))
+    world.walker_for("host").try(&.use_count).should eq(0)
+    world.apply(SampleGame::PlayerAction.new("host", "use"))
+    world.walker_for("host").try(&.use_count).should eq(1)
+    world.use_count.should eq(6)
+  end
+
   it "refuses an act it does not know and an action with no player" do
     world = SampleGame::World.new
     world.apply(SampleGame::PlayerAction.new("host", "jump")).accepted?.should be_false

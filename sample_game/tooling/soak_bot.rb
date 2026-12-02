@@ -62,12 +62,20 @@ class SampleGameSoakBot < AmberGameKit::Tooling::SoakBot
     is_closed ? { "ok" => true } : failed("the Invite panel did not close")
   end
 
+  # The room's use count is shared: in co-op the other player's uses land in it
+  # too. So the check reads this player's own count, which the host's rules
+  # keep on this player's walker; a guest's rises only when the host's world
+  # comes back, so the check covers the trip to the host and back.
   def check_rules_tap
-    before = phone.eval("sampleGame.useCount")
+    before = phone.eval("sampleGame.ownUseCount")
+    return failed("the page has no walker of its own to count a use on") unless before
+    room_before = phone.eval("sampleGame.useCount")
     phone.tap_element("#use-button")
     soak.note_input("tap", "use-button")
-    is_counted = poll(5) { phone.eval("sampleGame.useCount") == before + 1 }
-    is_counted ? { "ok" => true, "use_count" => before + 1 } : failed("a tap on Use left use_count at #{phone.eval("sampleGame.useCount")}, expected #{before + 1}")
+    is_counted = poll(5) { phone.eval("sampleGame.ownUseCount") == before + 1 && phone.eval("sampleGame.useCount") > room_before }
+    return { "ok" => true, "own_use_count" => before + 1, "room_use_count_rose_by" => phone.eval("sampleGame.useCount") - room_before } if is_counted
+    failed("a tap on Use left this player's use count at #{phone.eval("sampleGame.ownUseCount")}, expected #{before + 1} " \
+           "(room use count #{room_before} -> #{phone.eval("sampleGame.useCount")})")
   end
 
   def progress_count

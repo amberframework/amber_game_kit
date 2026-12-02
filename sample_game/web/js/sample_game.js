@@ -972,6 +972,12 @@ window.sampleGame = {
   get playerId() { return state.playerId; },
   get feet() { return state.feet && { ...state.feet }; },
   get useCount() { return worldNow().use_count; },
+  // This player's own uses as the host's rules counted them; a guest's own
+  // guess never changes it, so it rises only once the host's world comes back.
+  get ownUseCount() {
+    const walker = worldNow().list_of_walkers.find((each) => each.player_id === state.playerId);
+    return walker ? (walker.use_count || 0) : null;
+  },
   get isLampLit() { return worldNow().lamp_lit; },
   get walkerCount() { return worldNow().list_of_walkers.length; },
   get isLinkOpen() { return Boolean(link && link.isOpen()); },
