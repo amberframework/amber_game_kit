@@ -196,9 +196,7 @@ module AmberGameKit
         return ["`#{@end_marker}` comes before `#{@begin_marker}`"] unless first < last
         list_of_inside, list_of_outside = list_of_route_indexes.partition { |index| index > first && index < last }
         list_of_problems = list_of_outside.map { |index| "line #{index + 1} routes #{@base_path} outside the marker block: #{@list_of_lines[index]}" }
-        # The proxy may name the path itself or sit inside a handle or route
-        # block for it (`handle_path /game/* { reverse_proxy ... }`).
-        has_proxy = ((first + 1)...last).any? { |index| @list_of_lines[index].start_with?("reverse_proxy") }
+        has_proxy = proxy_for_the_path_inside?(first, last)
         unless list_of_inside.any? && has_proxy
           list_of_problems << "the marker block holds no #{@base_path} route with a reverse_proxy"
         end
@@ -206,6 +204,27 @@ module AmberGameKit
       end
 
       private
+
+      # A reverse_proxy that names the path itself, or sits inside a { } block
+      # a route line for the path opened (`handle_path /game/* { reverse_proxy ... }`).
+      def proxy_for_the_path_inside?(first, last)
+        depth = 0
+        route_block_depth = 0
+        ((first + 1)...last).any? do |index|
+          line = @list_of_lines[index]
+          is_route = line =~ @route_pattern
+          if line.start_with?("}")
+            route_block_depth = 0 if route_block_depth == depth
+            depth -= 1
+          end
+          is_proxy = line.start_with?("reverse_proxy") && (is_route || route_block_depth > 0)
+          if line.end_with?("{")
+            depth += 1
+            route_block_depth = depth if is_route && route_block_depth.zero?
+          end
+          is_proxy
+        end
+      end
 
       def indexes_of(marker)
         @list_of_lines.each_index.select { |index| @list_of_lines[index] == marker }
@@ -259,8 +278,10 @@ module AmberGameKit
           { line = $0; sub(/\\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
           line == begin_marker { begins++; inside = 1; next }
           line == end_marker { ends++; if (!inside) misplaced++; inside = 0; next }
-          inside && line ~ /^reverse_proxy/ { proxies++ }
+          inside && line ~ /^[}]/ { if (route_depth == depth) route_depth = 0; depth-- }
+          inside && line ~ /^reverse_proxy/ && (line ~ route || route_depth > 0) { proxies++ }
           line ~ route { routes++; if (!inside || begins != 1) outside++; else inside_routes++ }
+          inside && line ~ /[{]$/ { depth++; if (line ~ route && route_depth == 0) route_depth = depth }
           END {
             if (begins == 0 && ends == 0 && routes == 0) exit 0
             if (begins != 1 || ends != 1 || misplaced > 0 || outside > 0 || inside_routes == 0 || proxies == 0) exit 1

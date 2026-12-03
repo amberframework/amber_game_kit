@@ -146,3 +146,23 @@ describe("party_copy_pacer after a promotion (review of PR #13, m2)", () => {
     expect(listOfPassed.every((isPassed) => isPassed)).toBeTruthy();
   });
 });
+
+describe("party_copy_pacer at the margin's edge (review of PR #13, N1)", () => {
+  it("a copy that reached the relay late still counts against copies sent soon after the next refill, in both modes", () => {
+    for (const keepOneForHandoff of [true, false]) {
+      for (let gapMs = 0; gapMs <= 1200; gapMs += 3) {
+        // The first copy reaches the relay 500 ms late; later ones on time.
+        const host = hostAt(0, (n) => (n === 0 ? PARTY_COPY_MARGIN_MS : 0), { keepOneForHandoff });
+        host.ordinaryCopy("first");
+        host.advance(PARTY_COPY_EVERY_MS);
+        host.ordinaryCopy("second") || host.finalCopy();
+        host.advance(gapMs);
+        host.ordinaryCopy("third") || host.finalCopy();
+        host.advance(1);
+        host.finalCopy();
+        const listOfDropped = host.listOfSends.filter((send) => !send.isPassed);
+        expect([keepOneForHandoff, gapMs, listOfDropped]).toEqual([keepOneForHandoff, gapMs, []]);
+      }
+    }
+  });
+});

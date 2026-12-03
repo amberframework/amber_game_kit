@@ -92,10 +92,13 @@ export class PartyCopyPacer {
   copySent(now = this.now()) {
     this.listOfSentAt.push(now);
     // The oldest copy stops counting once a later copy k places on always
-    // weigh at least as much (it was sent k refills or more after it): the
-    // two weights fall at the same pace, and every new copy adds to both.
+    // weighs at least as much: it was sent k refills after it, plus the
+    // margin and the slack, so the later copy's term stays at least as large
+    // even while the older one has not yet counted as arrived. Both terms
+    // then fall at the same pace, and every new copy adds to both.
     const list = this.listOfSentAt;
-    while (list.length > 1 && list.some((sentAt, k) => k > 0 && sentAt - list[0] >= k * this.everyMs)) list.shift();
+    const isOldestOutweighed = () => list.some((sentAt, k) => k > 0 && sentAt - list[0] >= k * this.everyMs + this.marginMs + SLACK_MS);
+    while (list.length > 1 && isOldestOutweighed()) list.shift();
     this.isWaiting = false;
     this.sentCount += 1;
   }

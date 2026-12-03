@@ -273,12 +273,31 @@ export class DeviceSaves {
   // the saves as an other-branch entry, listed with the other branches and
   // never reported again, and leaves the party copies. Answers the new save
   // record, or null when no such party copy is stored.
-  async keepPartyCopyAsOtherBranch(saveId, now = Date.now()) {
-    const partyCopy = await this.getPartyCopy(saveId);
-    if (!partyCopy) return null;
-    const record = { ...partyCopy, save_id: newSaveId(), is_other_branch: true, kept_at_unix_ms: now };
-    await this.putSave(record);
-    await this.remove(PARTY_COPIES, saveId);
+  // The move is one transaction over both stores, queued behind any party
+  // copy being stored, so the copy is never in both stores or neither.
+  keepPartyCopyAsOtherBranch(saveId, now = Date.now()) {
+    const moving = this.partyCopyWriting.then(() => this.movePartyCopyToOtherBranches(saveId, now));
+    this.partyCopyWriting = moving.catch(() => null);
+    return moving;
+  }
+
+  async movePartyCopyToOtherBranches(saveId, now) {
+    const record = await new Promise((resolve, reject) => {
+      const transaction = this.db.transaction([PARTY_COPIES, SAVES], "readwrite");
+      let moved = null;
+      const request = transaction.objectStore(PARTY_COPIES).get(saveId);
+      request.onsuccess = () => {
+        const partyCopy = request.result;
+        if (!partyCopy) return;
+        moved = { ...partyCopy, save_id: newSaveId(), is_other_branch: true, kept_at_unix_ms: now };
+        transaction.objectStore(SAVES).put(moved);
+        transaction.objectStore(PARTY_COPIES).delete(saveId);
+      };
+      transaction.oncomplete = () => resolve(moved);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error || new Error("transaction aborted"));
+    });
+    if (record && !this.hasAskedToPersist) await this.askToPersist();
     return record;
   }
 
