@@ -35,8 +35,8 @@
 // sent, and the copy it is about to send as early as now (but never before
 // the one sent before it, since a socket keeps order), which gives the
 // relay's allowance its lowest possible value; a copy goes only when even
-// that value has room. Each refill counts 1 ms short, for the relay's
-// floating-point sums.
+// that value has room. Each copy counts as arriving 1 ms later still, for
+// the relay's floating-point sums.
 
 export const PARTY_COPY_EVERY_MS = 30_000;
 export const PARTY_COPY_BURST = 2;
@@ -104,9 +104,14 @@ export class PartyCopyPacer {
   }
 
   // This page became host of a room another host was playing in at *now*:
-  // the room's allowance may be spent, so it counts as spent.
+  // the room's allowance may be spent, so it counts as spent. The relay's
+  // bucket is never more than one burst short, so the copies counted before
+  // that moment no longer matter and a second call at the same moment
+  // changes nothing; copies sent within the last marginMs still count.
   tookOverRoom(now = this.now()) {
-    for (let count = 0; count < this.burst; count += 1) this.listOfSentAt.push(now - this.marginMs);
+    const spentAt = now - this.marginMs;
+    this.listOfSentAt = this.listOfSentAt.filter((sentAt) => sentAt > spentAt);
+    this.listOfSentAt.unshift(...Array(this.burst).fill(spentAt));
   }
 
   // True while a copy was held back and none has gone since.

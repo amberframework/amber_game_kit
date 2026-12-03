@@ -114,6 +114,23 @@ describe("copy_exchange", () => {
     guest.deviceSaves.close();
   });
 
+  it("answers a keep for a party copy that is already gone with nothing kept (review of PR #13, P4)", async () => {
+    const guest = await phone({ role: "guest" });
+    const party = await envelope({ changeCount: 6, stints: [["a", 0], ["b", 1]] });
+    await guest.deviceSaves.putPartyCopy({ save_id: "party-w-1", room_code: "BCDF", list_of_former_room_codes: [], save_envelope: party });
+    await guest.exchange.reportCopy("w-1");
+    // Both moves are queued; the second finds the copy gone and keeps nothing.
+    const [first, second] = await Promise.all([
+      guest.deviceSaves.keepPartyCopyAsOtherBranch("party-w-1"), guest.deviceSaves.keepPartyCopyAsOtherBranch("party-w-1"),
+    ]);
+    expect([first.is_other_branch, second]).toEqual([true, null]);
+    expect((await guest.deviceSaves.listOfOtherBranches()).length).toBe(1);
+    expect(await guest.deviceSaves.listOfPartyCopies()).toEqual([]);
+    expect(await guest.exchange.copyRequested({ body: JSON.stringify({ answer: KEEP_YOUR_COPY }) })).toBe("ignored");
+    expect(guest.heard.listOfKept).toEqual([]);
+    guest.deviceSaves.close();
+  });
+
   it("sends no report for a world the phone keeps no save of", async () => {
     const guest = await phone({ role: "guest" });
     await keepSave(guest.deviceSaves, await envelope({ worldIdentifier: "w-other" }));

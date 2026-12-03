@@ -166,3 +166,32 @@ describe("party_copy_pacer at the margin's edge (review of PR #13, N1)", () => {
     }
   });
 });
+
+describe("party_copy_pacer tookOverRoom (review of PR #13, P1)", () => {
+  it("counts the room's allowance as spent once, however often it is called, and holds copies only as long as the relay needs", () => {
+    for (const calls of [1, 2, 5]) {
+      let clock = 10_000;
+      const pacer = new PartyCopyPacer({ now: () => clock });
+      pacer.copySent(clock - 20_000);
+      for (let count = 0; count < calls; count += 1) pacer.tookOverRoom(clock);
+      expect(pacer.listOfSentAt.length).toBe(PARTY_COPY_BURST);
+      // The reserve refills one refill after the takeover, the whole burst two.
+      clock += PARTY_COPY_EVERY_MS + 1;
+      expect([calls, pacer.pagehideMaySpendReserve(clock)]).toEqual([calls, true]);
+      expect([calls, pacer.isCopyDue(clock)]).toEqual([calls, false]);
+      clock += PARTY_COPY_EVERY_MS;
+      expect([calls, pacer.isCopyDue(clock)]).toEqual([calls, true]);
+    }
+  });
+
+  it("reconnects that each take the room over again never push the hold past one burst", () => {
+    let clock = 0;
+    const pacer = new PartyCopyPacer({ now: () => clock });
+    for (let reconnect = 0; reconnect < 10; reconnect += 1) {
+      pacer.tookOverRoom(clock);
+      clock += 1000;
+    }
+    clock += 2 * PARTY_COPY_EVERY_MS + 1;
+    expect(pacer.isCopyDue(clock)).toBeTruthy();
+  });
+});

@@ -237,15 +237,31 @@ describe "deploy Caddy route check" do
     assert host_check_passes?(site(handled))
   end
 
-it "refuses a block whose only proxy serves another path (review of PR #13, N4)" do
-  other_proxy = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\treverse_proxy /other/* 127.0.0.1:1\n\t# END amber-game-kit quest\n"
-  assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(other_proxy)))
-  refute host_check_passes?(site(other_proxy))
-  other_block = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\thandle /other/* {\n\t\treverse_proxy 127.0.0.1:1\n\t}\n\t# END amber-game-kit quest\n"
-  assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(other_block)))
-  refute host_check_passes?(site(other_block))
-end
+  it "refuses a block whose only proxy serves another path (review of PR #13, N4)" do
+    other_proxy = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\treverse_proxy /other/* 127.0.0.1:1\n\t# END amber-game-kit quest\n"
+    assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(other_proxy)))
+    refute host_check_passes?(site(other_proxy))
+    other_block = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\thandle /other/* {\n\t\treverse_proxy 127.0.0.1:1\n\t}\n\t# END amber-game-kit quest\n"
+    assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(other_block)))
+    refute host_check_passes?(site(other_block))
+  end
 
+  it "accepts a named path matcher used by the proxy or by a handle block, and ignores braces in comments (review of PR #13, P2, P3)" do
+    one_line = "\t# BEGIN amber-game-kit quest\n\t@quest path /quest/*\n\treverse_proxy @quest 127.0.0.1:43130\n\t# END amber-game-kit quest\n"
+    handled = "\t# BEGIN amber-game-kit quest\n\t@quest path /quest/*\n\thandle @quest {\n\t\treverse_proxy 127.0.0.1:43130\n\t}\n\t# END amber-game-kit quest\n"
+    block_matcher = "\t# BEGIN amber-game-kit quest\n\t@quest {\n\t\tpath /quest/*\n\t}\n\treverse_proxy @quest 127.0.0.1:43130\n\t# END amber-game-kit quest\n"
+    [one_line, handled, block_matcher].each do |body|
+      assert_match(/PASS/, check(site(body)), body)
+      assert host_check_passes?(site(body)), body
+    end
+    other_matcher = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\t@other path /other/*\n\treverse_proxy @other 127.0.0.1:1\n\t# END amber-game-kit quest\n"
+    assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(other_matcher)))
+    refute host_check_passes?(site(other_matcher))
+    comment_brace = "\t# BEGIN amber-game-kit quest\n\thandle /quest/* {\n\t\t# keep this block short {\n\t\trespond 204\n\t}\n\treverse_proxy /other/* 127.0.0.1:1\n\t# END amber-game-kit quest\n"
+    assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(comment_brace)))
+    refute host_check_passes?(site(comment_brace))
+  end
+  
   it "agrees with the host script on an end marker before the begin marker and on CRLF line endings (review of PR #13, m4)" do
     early_end = "\t# END amber-game-kit quest\n\t# BEGIN amber-game-kit quest\n\treverse_proxy /quest/* 127.0.0.1:1\n"
     assert_match(/comes before|exactly one/, refusal_for(site(early_end)))

@@ -205,14 +205,19 @@ module AmberGameKit
 
       private
 
-      # A reverse_proxy that names the path itself, or sits inside a { } block
-      # a route line for the path opened (`handle_path /game/* { reverse_proxy ... }`).
+      # A reverse_proxy that names the path itself or a named matcher for it
+      # (`reverse_proxy @game ...`), or sits inside a { } block that a route
+      # line for the path opened (`handle_path /game/* { reverse_proxy ... }`,
+      # `handle @game { ... }`). Comment lines are skipped.
       def proxy_for_the_path_inside?(first, last)
+        list_of_matcher_names = matcher_names_for_the_path(first, last)
         depth = 0
         route_block_depth = 0
         ((first + 1)...last).any? do |index|
           line = @list_of_lines[index]
-          is_route = line =~ @route_pattern
+          next false if line.start_with?("#")
+          words = line.split(/[ \t]+/)
+          is_route = line =~ @route_pattern || (LIST_OF_MATCHER_USING_DIRECTIVES.include?(words[0]) && list_of_matcher_names.include?(words[1]))
           if line.start_with?("}")
             route_block_depth = 0 if route_block_depth == depth
             depth -= 1
@@ -223,6 +228,26 @@ module AmberGameKit
             route_block_depth = depth if is_route && route_block_depth.zero?
           end
           is_proxy
+        end
+      end
+
+      LIST_OF_MATCHER_USING_DIRECTIVES = %w[reverse_proxy handle handle_path route].freeze
+
+      # The named matchers inside the block that match the path: `@game path
+      # /game/*`, or `@game {` with a `path /game/*` line inside it.
+      def matcher_names_for_the_path(first, last)
+        pending_name = nil
+        ((first + 1)...last).each_with_object([]) do |index, list_of_names|
+          line = @list_of_lines[index]
+          if line =~ /\A(@[A-Za-z0-9_-]+)[ \t]+\{\z/
+            pending_name = Regexp.last_match(1)
+          elsif line.start_with?("}")
+            pending_name = nil
+          elsif line =~ @route_pattern
+            name = line[/\A@[A-Za-z0-9_-]+/]
+            list_of_names << name if name
+            list_of_names << pending_name if pending_name && line.start_with?("path")
+          end
         end
       end
 
@@ -275,17 +300,37 @@ module AmberGameKit
       <<~SH
         awk -v begin_marker=#{caddy_marker(game, "BEGIN").shellescape} -v end_marker=#{caddy_marker(game, "END").shellescape} \\
           -v route=#{caddy_route_line_pattern(config.fetch("base_path")).shellescape} '
-          { line = $0; sub(/\\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+          function uses_matcher(text,  words) {
+            split(text, words, /[ \t]+/)
+            return words[1] ~ /^(reverse_proxy|handle|handle_path|route)$/ && (words[2] in matcher_names)
+          }
+          { line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+          # First pass: the named matchers in the block that match the path.
+          NR == FNR {
+            if (line == begin_marker) in_block = 1
+            else if (line == end_marker) in_block = 0
+            else if (in_block) {
+              if (line ~ /^@[A-Za-z0-9_-]+[ \t]+[{]$/) { pending = line; sub(/[ \t].*/, "", pending) }
+              else if (line ~ /^[}]/) pending = ""
+              else if (line ~ route) {
+                if (line ~ /^@/) { name = line; sub(/[ \t].*/, "", name); matcher_names[name] = 1 }
+                else if (pending != "" && line ~ /^path[ \t]/) matcher_names[pending] = 1
+              }
+            }
+            next
+          }
           line == begin_marker { begins++; inside = 1; next }
           line == end_marker { ends++; if (!inside) misplaced++; inside = 0; next }
+          line ~ /^#/ { next }
+          { for_path = (line ~ route || (inside && uses_matcher(line))) }
           inside && line ~ /^[}]/ { if (route_depth == depth) route_depth = 0; depth-- }
-          inside && line ~ /^reverse_proxy/ && (line ~ route || route_depth > 0) { proxies++ }
+          inside && line ~ /^reverse_proxy/ && (for_path || route_depth > 0) { proxies++ }
           line ~ route { routes++; if (!inside || begins != 1) outside++; else inside_routes++ }
-          inside && line ~ /[{]$/ { depth++; if (line ~ route && route_depth == 0) route_depth = depth }
+          inside && line ~ /[{]$/ { depth++; if (for_path && route_depth == 0) route_depth = depth }
           END {
             if (begins == 0 && ends == 0 && routes == 0) exit 0
             if (begins != 1 || ends != 1 || misplaced > 0 || outside > 0 || inside_routes == 0 || proxies == 0) exit 1
-          }' #{config.fetch("site_file").shellescape} || {
+          }' #{config.fetch("site_file").shellescape} #{config.fetch("site_file").shellescape} || {
           echo "#{config["site_file"]} does not hold the #{game} route in exactly one amber-game-kit #{game} marker block; stopping before any switch" >&2
           exit 1
         }
