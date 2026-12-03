@@ -1,5 +1,5 @@
 import { describe, it, expect, wait } from "./support/runner.js";
-import { RelayLink, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } from "../kit/relay_link.js";
+import { RelayLink, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS, AWAY_IN_BACK_FORWARD_CACHE_STATUS } from "../kit/relay_link.js";
 import { chooseGuestSeat, keepGuestSeat, readGuestSeat, guestSeatKey, seatTokenExpiresAtMs, GUEST_SEAT_LIFETIME_MS } from "../kit/guest_seat.js";
 
 // A WebSocket stand-in: opens on the next tick, records what the page sends,
@@ -164,5 +164,75 @@ describe("relay_link waitForHost (review 4, R4-2)", () => {
     fresh.link.waitForHost({ isSeatedBefore: () => isSeatedBefore, sendJoin: () => { joinCount += 1; } });
     fresh.socket.deliver({ kind: "no_room", code: "BCDF" });
     expect(listOfFreshNoRooms.length).toBe(1);
+  });
+});
+
+describe("relay_link back/forward cache (kit issue #9)", () => {
+  it("a persisted pagehide closes the socket after the page's pagehide handlers", async () => {
+    const { link, listOfStatuses, socket } = await openLink();
+    // The page's own pagehide work, added after the link: a final party copy.
+    let wasSentFromPagehide = false;
+    const finalCopy = () => { wasSentFromPagehide = link.send("party_copy", { body: "{}" }); };
+    window.addEventListener("pagehide", finalCopy);
+    try {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    } finally {
+      window.removeEventListener("pagehide", finalCopy);
+    }
+    expect(wasSentFromPagehide).toBeTruthy();
+    expect(socket.listOfSent.map((message) => message.kind)).toEqual(["party_copy"]);
+    await wait(5);
+    expect(socket.readyState).toBe(3);
+    expect(link.isOpen()).toBeFalsy();
+    expect(link.isAwayInBackForwardCache).toBeTruthy();
+    expect(listOfStatuses).toContain(AWAY_IN_BACK_FORWARD_CACHE_STATUS);
+    // Frozen in the cache: no reconnect on a wake or a network return.
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+    await wait(700);
+    expect(link.socket).toBeNull();
+    expect(FakeSocket.list.filter((each) => each.readyState !== 3).length).toBe(0);
+    link.stop();
+  });
+
+  it("a persisted pageshow reconnects and sends the stored hello", async () => {
+    const { link, socket } = await openLink();
+    const hello = { kind: "join", code: "BCDF", player_id: "p-phone", seat_token: "9999999999.abc" };
+    link.onOpen = () => link.send(hello.kind, hello);
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    await wait(5);
+    expect(socket.readyState).toBe(3);
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    await wait(5);
+    const reopened = link.socket;
+    expect(reopened === socket).toBeFalsy();
+    expect(link.isOpen()).toBeTruthy();
+    expect(link.isAwayInBackForwardCache).toBeFalsy();
+    expect(reopened.listOfSent).toEqual([hello]);
+    link.stop();
+  });
+
+  it("leaves a link alone on an ordinary pagehide, and a stopped link stays stopped on a persisted pageshow", async () => {
+    const { link, socket } = await openLink();
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+    await wait(5);
+    expect(link.isOpen()).toBeTruthy();
+    link.stop();
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    await wait(5);
+    expect(link.socket).toBe(socket);
+    expect(socket.readyState).toBe(3);
+    expect(link.isOpen()).toBeFalsy();
+  });
+
+  it("closes at once on the document's freeze, before any later task", async () => {
+    const { link, socket } = await openLink();
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    expect(socket.readyState).toBe(1);
+    document.dispatchEvent(new Event("freeze"));
+    expect(socket.readyState).toBe(3);
+    expect(link.isOpen()).toBeFalsy();
+    link.stop();
   });
 });
