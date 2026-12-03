@@ -1,8 +1,9 @@
 module AmberGameKit::Relay
   # One shared game in relay memory: its code, the world it was opened with,
   # who is seated (in join order), who hosts, which screens watch, and the
-  # latest world the host sent with its order. Nothing about a room is written to disk; once every phone has been
-  # gone for the room grace period the registry lets it go.
+  # latest world the host sent with its order. Nothing about a room is
+  # written to disk; once every phone has been gone for the room grace
+  # period the registry lets it go.
   class Room
     getter code : String
     # The world the room was opened with; reopen and seat tokens are bound to it and to the code.
@@ -60,6 +61,12 @@ module AmberGameKit::Relay
 
     def empty? : Bool
       list_of_seats.empty?
+    end
+
+    # True while a phone sits in the room or a TV watches it; such a room is
+    # an active game under `GameLimits#max_active_games`.
+    def has_a_screen? : Bool
+      !list_of_seats.empty? || !list_of_watchers.empty?
     end
 
     # True while a seated phone or a watcher still has an open socket. A room

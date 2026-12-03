@@ -70,7 +70,7 @@ The relay's limits live in the `game_limits:` section of `relay/config/environme
 
 | Key | Default | What it sets |
 |---|---|---|
-| `max_active_games` | 60 | games with a phone connected; one more gets `full` |
+| `max_active_games` | 60 | games with a phone or TV connected; one more gets `full` |
 | `max_players_per_room` | 4 | phones one room seats |
 | `room_grace_period_minutes` | 15 | how long an empty room stays in memory before the host phone has to reopen it |
 | `host_handoff_grace_seconds` | 8 | how long the host role waits for a host whose socket dropped while another phone is seated (0 hands it over at once) |

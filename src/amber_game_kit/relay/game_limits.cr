@@ -9,8 +9,9 @@ module AmberGameKit::Relay
   struct GameLimits
     include YAML::Serializable
 
-    # Games with at least one phone connected. Starting one more past this
-    # gets a `full` reply; joining a running game is always allowed.
+    # Games with at least one phone or TV connected. Starting one more past
+    # this gets a `full` reply, and so does a phone or TV coming back to a
+    # room nobody is in; joining a running game is always allowed.
     getter max_active_games : Int32 = 60
     # Rooms held in memory at once, empty ones in their grace period included.
     # Past it a new room gets `full`.

@@ -252,7 +252,7 @@ module AmberGameKit::Relay
       @lock.synchronize { @room_by_code.has_key?(code.upcase) }
     end
 
-    # Rooms with at least one phone connected.
+    # Rooms with at least one phone or TV connected.
     def active_game_count : Int32
       @lock.synchronize { count_active_games }
     end
@@ -449,9 +449,11 @@ module AmberGameKit::Relay
         # A host back inside its handoff grace is no news to the room: the
         # others never heard it leave, so they hear no host_changed now.
         room.release_held_host_role
-        # Every direct link ran to a host that is gone, so each phone and
-        # watcher goes back to the relay until its link to this host reports in.
-        room.feed_every_screen_through_the_relay if is_new_host || was_host_role_held
+        # A host arriving where none was connected (a new host, one back for
+        # its held role, or one whose page reloaded) has no direct link yet:
+        # every link ran to a page that is gone, so each phone and watcher
+        # goes back to the relay until its link to this host reports in.
+        room.feed_every_screen_through_the_relay unless was_host_connected
         if is_new_host
           send_to_others(room, player_id, Envelope.new("host_changed", room.code, player_id, host_player_id: player_id))
         end
@@ -717,6 +719,12 @@ module AmberGameKit::Relay
         answer_missing_room(socket, code, now)
         return
       end
+      # Asking again to watch the same room keeps the watcher and its id, so
+      # the host is not made to drop and rebuild its link to this screen.
+      if (watching = @watcher_by_socket[socket.object_id]?) && watching[0] == room
+        welcome_watcher(room, watching[1])
+        return
+      end
       # A socket is one screen: watching ends its last watch or seat first.
       stop_watching(socket)
       unseat(socket, now, now_utc)
@@ -735,17 +743,21 @@ module AmberGameKit::Relay
       watcher = Watcher.new("#{WATCHER_ID_PREFIX}#{Random::Secure.hex(WATCHER_ID_RANDOM_BYTES)}", socket, now)
       room.list_of_watchers << watcher
       @watcher_by_socket[socket.object_id] = {room, watcher}
-      # Like a guest in a hostless room, a watcher gets the world from the
-      # host that arrives, not from the relay.
-      has_a_host = room.host_connected? || room.host_role_held?
-      send_to(socket, Envelope.new("welcome", room.code, watcher.watcher_identifier, role: "watcher",
-        body: has_a_host ? room.latest_world : "", world_order: has_a_host ? room.latest_world_order : 0_i64,
-        webrtc: introduction_for(room), host_player_id: room.host_player_id, host_tenure: room.host_tenure))
+      welcome_watcher(room, watcher)
       Log.info { "a watcher joined room #{room.code} (#{room.list_of_watchers.size} watching)" }
       host_seat = room.host_seat
       return unless host_seat
       renew_credentials_past_half_life(host_seat, room, now)
       send_to(host_seat.socket, Envelope.new("watcher_joined", room.code, watcher.watcher_identifier))
+    end
+
+    # Like a guest in a hostless room, a watcher gets the world from the host
+    # that arrives, not from the relay.
+    private def welcome_watcher(room : Room, watcher : Watcher) : Nil
+      has_a_host = room.host_connected? || room.host_role_held?
+      send_to(watcher.socket, Envelope.new("welcome", room.code, watcher.watcher_identifier, role: "watcher",
+        body: has_a_host ? room.latest_world : "", world_order: has_a_host ? room.latest_world_order : 0_i64,
+        webrtc: introduction_for(room), host_player_id: room.host_player_id, host_tenure: room.host_tenure))
     end
 
     # Ends *socket*'s watch, if it has one, and tells the host.
@@ -884,7 +896,7 @@ module AmberGameKit::Relay
     end
 
     private def count_active_games : Int32
-      @room_by_code.count { |_, room| !room.empty? }
+      @room_by_code.count { |_, room| room.has_a_screen? }
     end
 
     # A socket with no noted address (specs, or a socket admitted without

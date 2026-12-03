@@ -251,6 +251,107 @@ describe Registry do
       HealthSummary.new(registry, "sample_game").text.should contain("screens connected directly 1, through TURN 0, through the relay only 1")
     end
 
+    it "counts a room only a TV watches as an active game under max_active_games" do
+      registry = spec_registry(GameLimits.new(max_active_games: 1))
+      quiet_code, quiet_phones = open_room_with_guests(registry, 0)
+      registry.release(quiet_phones[0][0])
+      registry.active_game_count.should eq(0)
+      welcome_of(watch_with_tv(registry, quiet_code)[1]).role.should eq("watcher")
+      registry.active_game_count.should eq(1)
+      opener = memory_socket
+      registry.handle(Envelope.new("open", player_id: "bhost", world_identifier: "world-2", body: "{}"), opener[0])
+      full = sent_envelopes(opener[1]).last
+      full.kind.should eq("full")
+      full.body.should eq(Registry::EVERY_TABLE_FULL)
+      late = memory_socket
+      registry.handle(Envelope.new("join", quiet_code, "late"), late[0])
+      welcome_of(late[1]).role.should eq("guest")
+      registry.active_game_count.should eq(1)
+    end
+
+    it "sends a watcher back to the relay when a host arrives in a room that had none" do
+      registry = spec_registry
+      code, phones = open_room_with_guests(registry, 0)
+      host_welcome = welcome_of(phones[0][1])
+      tv = watch_with_tv(registry, code)
+      registry.handle(Envelope.new("rtc_status", body: "direct"), tv[0])
+      registry.release(phones[0][0])
+      returned, returned_io = memory_socket
+      registry.handle(Envelope.new("open", code, "host", world_identifier: "world-1", reopen_token: host_welcome.reopen_token,
+        seat_token: host_welcome.seat_token), returned)
+      welcome_of(returned_io).role.should eq("host")
+      registry.screen_count_by_connection_path[ConnectionPath::Direct].should eq(0)
+      registry.screen_count_by_connection_path[ConnectionPath::RelayOnly].should eq(1)
+      registry.handle(Envelope.new("snapshot", body: %({"turn":5}), world_order: 9_i64), returned)
+      relayed = sent_envelopes(tv[1]).find! { |envelope| envelope.kind == "snapshot" }
+      relayed.body.should eq(%({"turn":5}))
+    end
+
+    it "sends a guest back to the relay when its host returns on a new socket" do
+      registry = spec_registry
+      _code, phones = open_room_with_guests(registry, 1)
+      host_welcome = welcome_of(phones[0][1])
+      registry.handle(Envelope.new("rtc_status", body: "direct"), phones[1][0])
+      reloaded, reloaded_io = memory_socket
+      registry.handle(Envelope.new("open", host_welcome.code, "host", world_identifier: "world-1",
+        reopen_token: host_welcome.reopen_token, seat_token: host_welcome.seat_token), reloaded)
+      welcome_of(reloaded_io).role.should eq("host")
+      registry.screen_count_by_connection_path[ConnectionPath::Direct].should eq(0)
+      registry.handle(Envelope.new("snapshot", body: "{}"), reloaded)
+      sent_kinds(phones[1][1]).includes?("snapshot").should be_true
+    end
+
+    it "keeps the watcher of a socket that asks to watch the same room again" do
+      registry = spec_registry
+      code, phones = open_room_with_guests(registry, 0)
+      tv = watch_with_tv(registry, code)
+      registry.handle(Envelope.new("watch", code), tv[0])
+      list_of_welcomes = sent_envelopes(tv[1]).select { |envelope| envelope.kind == "welcome" }
+      list_of_welcomes.size.should eq(2)
+      list_of_welcomes[1].player_id.should eq(list_of_welcomes[0].player_id)
+      host_kinds = sent_kinds(phones[0][1])
+      host_kinds.count("watcher_joined").should eq(1)
+      host_kinds.should_not contain("watcher_left")
+    end
+
+    it "gives the world to a TV that watches while the host role is held, and tells the returning host" do
+      registry = spec_registry(GameLimits.new(host_handoff_grace_seconds: 8))
+      started_at = Time.instant
+      code, phones = open_room_with_guests(registry, 1)
+      host_welcome = welcome_of(phones[0][1])
+      registry.handle(Envelope.new("snapshot", body: %({"turn":4}), world_order: 3_i64), phones[0][0], started_at)
+      registry.release(phones[0][0], started_at)
+      tv = watch_with_tv(registry, code)
+      welcome = welcome_of(tv[1])
+      welcome.body.should eq(%({"turn":4}))
+      welcome.world_order.should eq(3)
+      welcome.host_player_id.should eq("host")
+      sent_kinds(phones[1][1]).should_not contain("watcher_joined")
+      sent_kinds(phones[0][1]).should_not contain("watcher_joined")
+      returned, returned_io = memory_socket
+      registry.handle(Envelope.new("open", code, "host", world_identifier: "world-1", reopen_token: host_welcome.reopen_token,
+        seat_token: host_welcome.seat_token), returned, started_at + 2.seconds)
+      welcome_of(returned_io).role.should eq("host")
+      joined = sent_envelopes(returned_io).find! { |envelope| envelope.kind == "watcher_joined" }
+      joined.player_id.should eq(welcome.player_id)
+    end
+
+    it "drops a guest's addressed message to a watcher, and carries the host's addressed game kind to it" do
+      whisper = MessageKind.new("whisper", 64, SenderRole::Any, Delivery::ToAddressee, 20.0, 40)
+      registry = spec_registry(list_of_game_kinds: [whisper])
+      code, phones = open_room_with_guests(registry, 1)
+      tv = watch_with_tv(registry, code)
+      watcher_id = welcome_of(tv[1]).player_id
+      registry.handle(Envelope.new("direct_link_signal", to_player_id: watcher_id, body: OFFER), phones[1][0])
+      registry.handle(Envelope.new("whisper", to_player_id: watcher_id, body: "psst"), phones[1][0])
+      sent_kinds(tv[1]).should_not contain("direct_link_signal")
+      sent_kinds(tv[1]).should_not contain("whisper")
+      registry.handle(Envelope.new("whisper", to_player_id: watcher_id, body: "hello"), phones[0][0])
+      heard = sent_envelopes(tv[1]).find! { |envelope| envelope.kind == "whisper" }
+      heard.body.should eq("hello")
+      heard.player_id.should eq("host")
+    end
+
     it "tells every watcher no_room when the room is let go" do
       registry = spec_registry(GameLimits.new(room_grace_period_minutes: 0))
       code, phones = open_room_with_guests(registry, 0)
@@ -263,6 +364,51 @@ describe Registry do
       sent_envelopes(tv[1]).last.code.should eq(code)
       registry.screen_count_by_connection_path[ConnectionPath::RelayOnly].should eq(0)
       registry.release(tv[0])
+    end
+  end
+
+  describe "a socket is one screen" do
+    it "frees a watcher's slot when its socket joins as a player" do
+      registry = spec_registry(GameLimits.new(max_watchers_per_room: 1))
+      code, phones = open_room_with_guests(registry, 0)
+      tv = watch_with_tv(registry, code)
+      watcher_id = welcome_of(tv[1]).player_id
+      registry.handle(Envelope.new("join", code, "late"), tv[0])
+      left = sent_envelopes(phones[0][1]).find! { |envelope| envelope.kind == "watcher_left" }
+      left.player_id.should eq(watcher_id)
+      registry.handle(Envelope.new("action", body: "{}"), tv[0])
+      action = sent_envelopes(phones[0][1]).find! { |envelope| envelope.kind == "action" }
+      action.player_id.should eq("late")
+      welcome_of(watch_with_tv(registry, code)[1]).role.should eq("watcher")
+    end
+
+    it "ends a watch when its socket opens a room" do
+      registry = spec_registry
+      code, phones = open_room_with_guests(registry, 0)
+      tv = watch_with_tv(registry, code)
+      registry.handle(Envelope.new("open", player_id: "tvhost", world_identifier: "world-2"), tv[0])
+      sent_kinds(phones[0][1]).should contain("watcher_left")
+      registry.screen_count_by_connection_path[ConnectionPath::RelayOnly].should eq(0)
+    end
+
+    it "frees a player's seat when its socket watches" do
+      registry = spec_registry
+      code, phones = open_room_with_guests(registry, 1)
+      registry.handle(Envelope.new("watch", code), phones[1][0])
+      left = sent_envelopes(phones[0][1]).find! { |envelope| envelope.kind == "peer_left" }
+      left.player_id.should eq("guest0")
+      left.list_of_player_ids.should eq(["host"])
+    end
+
+    it "ends the watch of one room when its socket watches another" do
+      registry = spec_registry
+      first_code, first_phones = open_room_with_guests(registry, 0)
+      second_code, second_phones = open_room_with_guests(registry, 0, "world-2")
+      tv = watch_with_tv(registry, first_code)
+      registry.handle(Envelope.new("watch", second_code), tv[0])
+      sent_kinds(first_phones[0][1]).should contain("watcher_left")
+      sent_kinds(second_phones[0][1]).should contain("watcher_joined")
+      registry.screen_count_by_connection_path[ConnectionPath::RelayOnly].should eq(1)
     end
   end
 end
