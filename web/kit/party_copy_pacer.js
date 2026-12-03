@@ -26,7 +26,9 @@
 // The relay counts per room, not per host: a guest promoted to host calls
 // tookOverRoom(now), and its pacer counts the room's whole allowance as
 // spent by the host before it, so its first copies wait for the refill
-// rather than being dropped.
+// rather than being dropped. A page cannot see the room's bucket otherwise,
+// so a host that reopens or rejoins its own room within a minute of the
+// room's last copies may have its first copy dropped.
 //
 // How the bound is kept: the relay's bucket is a capped bucket, so its
 // deficit when a copy arrives is the largest, over each copy j sent since,

@@ -282,6 +282,10 @@ async function adoptTheRoomsWorld(envelope) {
   state.role = "host";
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
   // The host before this one may have spent the room's party_copy allowance.
+  // Only a promotion counts it as spent: a host that reopens or rejoins its
+  // own room sends its first copy at once (a guest waiting on it would
+  // otherwise wait a minute), and the relay may drop that one copy when the
+  // room's allowance was still spent; the next goes 30 s later.
   partyCopyPacer.tookOverRoom(performance.now());
   if (state.adoption === ADOPTION_REFUSED) return false;
   readWorld();
@@ -441,10 +445,6 @@ function connectRelay() {
   });
   link.on("welcome", async (envelope) => {
     state.welcomeCount += 1;
-    // A host seated in a room that already existed (a reopen, a reconnect, a
-    // return from the back/forward cache) shares the room's party_copy
-    // allowance with whoever hosted it before, so it counts it as spent.
-    if (envelope.role === "host" && state.code) partyCopyPacer.tookOverRoom(performance.now());
     // Seated in a live room: from here on the room's world is the newest, and
     // a later promotion continues the kept save with a fresh reopen token.
     state.keptWorldToReopen = null;
