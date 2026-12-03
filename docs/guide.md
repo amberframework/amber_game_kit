@@ -100,5 +100,6 @@ The playtest drives every action kind on the reference phone profile, has a gues
 - Rules: `src/sample_game/world.cr`, `player_action.cr` and `room.cr`; actions are declared once and the page reads them.
 - Page: `web/js/sample_game.js`, `web/css/`, and `web/game_config.js` for the game id, save keys, bindings and invite text.
 - Relay messages: `relay/config/initializers/game_kit.cr`.
+- Host sends over direct links: `web/kit/snapshot_pacer.js` (`SnapshotPacer` decides when the world goes to the relay and to each link, with an `isMilestone` hook for changes the relay copy must not miss; `WorldOrder` stamps worlds so a screen drops older ones) and `web/kit/position_hub.js` (`PositionHub` gives each link, and the relay, only the positions that changed). The sample game sends on a plain timer and does not use them yet.
 - Budget: lower any number in `config/performance_budget.json`.
 - The name `sample_game` appears in each of these; `grep -rn sample_game --exclude-dir=lib .` lists them all.
