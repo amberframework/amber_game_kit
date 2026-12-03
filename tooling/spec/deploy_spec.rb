@@ -127,3 +127,204 @@ describe "deploy refusals" do
     assert_equal %w[release], AmberGameKit::Tooling.rollback_scripts(config).keys
   end
 end
+
+# Kit issue #11 items 1-2 (GK3 review 73b4643 MAJOR 1, review 180b3ca NIT 5).
+describe "deploy Caddy route check" do
+  include ToolingSpecHelper
+
+  # Answers the given site file for `cat`, as the host would.
+  class StubSshRunner
+    attr_reader :list_of_commands
+
+    def initialize(site_text, is_read: true)
+      @site_text = site_text
+      @is_read = is_read
+      @list_of_commands = []
+    end
+
+    def run(remote_command)
+      @list_of_commands << remote_command
+      [@site_text, @is_read]
+    end
+  end
+
+  def config
+    { "game" => "quest", "host" => "root@host.test", "base_path" => "/quest/", "site_file" => "/etc/caddy/sites/site.caddy",
+      "caddy_block" => "deploy/quest.caddy" }
+  end
+
+  OTHER_GAME = "\t# BEGIN amber-game-kit woodshop\n\tredir /woodshop /woodshop/ 308\n\treverse_proxy /woodshop/* 127.0.0.1:43140\n\t# END amber-game-kit woodshop\n".freeze
+  KIT_BLOCK = "\t# BEGIN amber-game-kit quest\n\t# Amberverse Quest\n\tredir /quest /quest/ 308\n\treverse_proxy /quest/* 127.0.0.1:43130 {\n" \
+              "\t\theader_up X-Quest-Client-Address {client_ip}\n\t}\n\t# END amber-game-kit quest\n".freeze
+
+  def site(body)
+    "agentc.consulting {\n\troot * /srv/site\n#{OTHER_GAME}#{body}\treverse_proxy /questions/* 127.0.0.1:9000\n\tfile_server\n}\n"
+  end
+
+  def check(site_text, out: StringIO.new)
+    AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: StubSshRunner.new(site_text), out: out).perform
+  end
+
+  def refusal_for(site_text)
+    assert_raises(AmberGameKit::Tooling::Refusal) { check(site_text) }.message
+  end
+
+  # Runs the host script's own check against site_text with the system awk; answers whether it passed.
+  def host_check_passes?(site_text)
+    Dir.mktmpdir do |dir|
+      path = write_file(File.join(dir, "site.caddy"), site_text)
+      script = AmberGameKit::Tooling.caddy_route_check_script(config.merge("site_file" => path))
+      _output, status = Open3.capture2e("bash", "-c", "set -euo pipefail\n#{script}\necho checked")
+      status.success?
+    end
+  end
+
+  it "accepts the kit's own block, at preflight and in the host script" do
+    out = StringIO.new
+    assert_match(/PASS .*exactly one marker block/, check(site(KIT_BLOCK), out: out))
+    assert_match(/PASS/, out.string)
+    assert host_check_passes?(site(KIT_BLOCK))
+  end
+
+  it "refuses the bare live route (no markers) at preflight and in the host script" do
+    bare = "\t# Amberverse Quest\n\tredir /quest /quest/ 308\n\treverse_proxy /quest/* 127.0.0.1:43130\n"
+    message = refusal_for(site(bare))
+    assert_match(/0 `# BEGIN amber-game-kit quest` and 0 `# END amber-game-kit quest`/, message)
+    assert_match(%r{2 /quest/ route line\(s\) without their marker block}, message)
+    assert_match(/wrap the live route in the markers by hand/, message)
+    refute host_check_passes?(site(bare))
+  end
+
+  it "refuses two blocks" do
+    message = refusal_for(site(KIT_BLOCK + KIT_BLOCK))
+    assert_match(/it holds 2 `# BEGIN amber-game-kit quest` and 2/, message)
+    refute host_check_passes?(site(KIT_BLOCK + KIT_BLOCK))
+  end
+
+  it "refuses a route outside the block, in every Caddy form that routes the path" do
+    ["\treverse_proxy /quest/* 127.0.0.1:1\n", "\tredir /quest /quest/ 308\n", "\thandle_path /quest/* {\n\t}\n", "\thandle /quest/* {\n\t}\n",
+     "\t@quest path /quest/*\n", "\t@quest {\n\t\tpath /quest/*\n\t}\n", "\troute /quest/* {\n\t}\n"].each do |outside|
+      assert_match(/routes \/quest\/ outside the marker block/, refusal_for(site(KIT_BLOCK + outside)), outside)
+      refute host_check_passes?(site(KIT_BLOCK + outside)), outside
+    end
+  end
+
+  it "refuses a block with no reverse_proxy, and an end marker before the begin marker" do
+    no_proxy = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\t# END amber-game-kit quest\n"
+    assert_match(/holds no reverse_proxy/, refusal_for(site(no_proxy)))
+    refute host_check_passes?(site(no_proxy))
+    reversed = "\t# END amber-game-kit quest\n\treverse_proxy /quest/* 127.0.0.1:1\n\t# BEGIN amber-game-kit quest\n"
+    assert_match(/comes before/, refusal_for(site(reversed)))
+    refute host_check_passes?(site(reversed))
+  end
+
+  it "accepts a site with no route of the game yet (first deploy adds the block), and leaves other paths alone" do
+    out = StringIO.new
+    assert_match(/NOTE .*no quest route yet/, check(site(""), out: out))
+    assert host_check_passes?(site(""))
+    refute_match(/quest/, OTHER_GAME)
+  end
+
+  it "refuses when the site file cannot be read, and a base path the check cannot carry" do
+    runner = StubSshRunner.new("cat: /etc/caddy/sites/site.caddy: No such file or directory", is_read: false)
+    message = assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: runner, out: StringIO.new).perform
+    end.message
+    assert_match(/could not read .*site.caddy on root@host.test/, message)
+    assert_equal ["cat /etc/caddy/sites/site.caddy"], runner.list_of_commands
+    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling.caddy_route_line_pattern("/quest(.*)/") }
+  end
+
+  it "runs the host script's route check before the switch" do
+    deploy_config = config.merge("wasm" => "web/wasm/quest.wasm", "srv_dir" => "/srv/quest", "unit" => "quest-relay.service",
+                                 "service_user" => "quest", "plain_port" => 43130, "tls_port" => nil)
+    script = AmberGameKit::Tooling.remote_deploy_script(deploy_config, "r1", "0" * 64, [])
+    check_at = script.index("awk -v begin_marker=")
+    assert check_at, "the host script checks the route"
+    assert check_at < script.index("ln -sfn /srv/quest/releases/r1 /srv/quest/current")
+    assert check_at < script.index("PREVIOUS=$(readlink")
+  end
+end
+
+describe "deploy live-wasm check over TLS 1.3" do
+  include ToolingSpecHelper
+
+  WASM = "\0asm live release bytes".b.freeze
+
+  # A local HTTPS server with a throwaway certificate for 127.0.0.1, speaking
+  # only the TLS versions given; answers [url, ca_file, server].
+  def start_https_server(dir, min_version:, max_version:)
+    key = OpenSSL::PKey::RSA.new(2048)
+    certificate = OpenSSL::X509::Certificate.new
+    certificate.version = 2
+    certificate.serial = 1
+    certificate.subject = certificate.issuer = OpenSSL::X509::Name.parse("/CN=127.0.0.1")
+    certificate.public_key = key.public_key
+    certificate.not_before = Time.now - 60
+    certificate.not_after = Time.now + 3600
+    extensions = OpenSSL::X509::ExtensionFactory.new(certificate, certificate)
+    certificate.add_extension(extensions.create_extension("subjectAltName", "IP:127.0.0.1"))
+    certificate.add_extension(extensions.create_extension("basicConstraints", "CA:TRUE", true))
+    certificate.sign(key, OpenSSL::Digest::SHA256.new)
+    ca_file = write_file(File.join(dir, "ca.pem"), certificate.to_pem)
+    context = OpenSSL::SSL::SSLContext.new
+    context.cert = certificate
+    context.key = key
+    context.min_version = min_version
+    context.max_version = max_version
+    tcp = TCPServer.new("127.0.0.1", 0)
+    server = OpenSSL::SSL::SSLServer.new(tcp, context)
+    Thread.new do
+      loop do
+        begin
+          connection = server.accept
+        rescue OpenSSL::SSL::SSLError, IOError, SystemCallError
+          break if tcp.closed?
+          next
+        end
+        begin
+          nil until connection.gets.to_s.strip.empty?
+          connection.write("HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: #{WASM.bytesize}\r\nConnection: close\r\n\r\n")
+          connection.write(WASM)
+        rescue IOError, SystemCallError, OpenSSL::SSL::SSLError
+          nil
+        ensure
+          connection.close rescue nil
+        end
+      end
+    end
+    ["https://127.0.0.1:#{tcp.addr[1]}/quest/wasm/quest.wasm", ca_file, tcp]
+  end
+
+  TLS1_3 = AmberGameKit::Tooling::VerifyLiveWasmMatchesRelease::TLS1_3_VERSION_NUMBER
+
+  def verify(url, ca_file, expected_sha256)
+    AmberGameKit::Tooling::VerifyLiveWasmMatchesRelease.new(url: url, expected_sha256: expected_sha256, ca_file: ca_file).perform
+  end
+
+  it "succeeds against a local TLS 1.3 server serving the release's wasm, and refuses a mismatch" do
+    Dir.mktmpdir do |dir|
+      url, ca_file, tcp = start_https_server(dir, min_version: TLS1_3, max_version: TLS1_3)
+      begin
+        assert_equal Digest::SHA256.hexdigest(WASM), verify(url, ca_file, Digest::SHA256.hexdigest(WASM))
+        message = assert_raises(AmberGameKit::Tooling::Refusal) { verify(url, ca_file, "0" * 64) }.message
+        assert_match(/has sha256 #{Digest::SHA256.hexdigest(WASM)}, the release has 0{64}/, message)
+      ensure
+        tcp.close
+      end
+    end
+  end
+
+  it "refuses a server that offers no TLS 1.3, and a plain http URL" do
+    Dir.mktmpdir do |dir|
+      url, ca_file, tcp = start_https_server(dir, min_version: OpenSSL::SSL::TLS1_2_VERSION, max_version: OpenSSL::SSL::TLS1_2_VERSION)
+      begin
+        message = assert_raises(AmberGameKit::Tooling::Refusal) { verify(url, ca_file, Digest::SHA256.hexdigest(WASM)) }.message
+        assert_match(/could not fetch .* over TLS 1.3/, message)
+      ensure
+        tcp.close
+      end
+    end
+    assert_match(/not an https URL/, assert_raises(AmberGameKit::Tooling::Refusal) { verify("http://127.0.0.1:1/x.wasm", nil, "0" * 64) }.message)
+  end
+end
