@@ -194,7 +194,24 @@ function seatSelfOnHost() {
   state.feet = walker ? { x: walker.feet_x, y: walker.feet_y } : { x: 40, y: 42 };
 }
 
+function ownWalkerNow() {
+  return worldNow().list_of_walkers.find((walker) => walker.player_id === state.playerId) || null;
+}
+
+// How many uses this page has sent while seated, counted from its own
+// walker's count at its first use. The soak compares it with ownUseCount to
+// know every use it sent has come back from the host before it taps.
+let ownUsesSent = null;
+
+function noteOwnUseSent() {
+  const walker = ownWalkerNow();
+  if (!walker) return;
+  if (ownUsesSent === null) ownUsesSent = walker.use_count || 0;
+  ownUsesSent += 1;
+}
+
 function useSwitch() {
+  noteOwnUseSent();
   if (state.role === "guest") {
     if (link) link.send("action", { body: JSON.stringify({ act: "use" }) });
     state.world = { ...state.world, lamp_lit: !state.world.lamp_lit, use_count: state.world.use_count + 1 };
@@ -972,6 +989,17 @@ window.sampleGame = {
   get playerId() { return state.playerId; },
   get feet() { return state.feet && { ...state.feet }; },
   get useCount() { return worldNow().use_count; },
+  // This player's own uses as the host's rules counted them; a guest's own
+  // guess never changes it, so it rises only once the host's world comes back.
+  get ownUseCount() {
+    const walker = ownWalkerNow();
+    return walker ? (walker.use_count || 0) : null;
+  },
+  // True when every use this page sent is in the host's count of its own uses.
+  get areOwnUsesAnswered() {
+    const walker = ownWalkerNow();
+    return Boolean(walker) && (ownUsesSent === null || (walker.use_count || 0) === ownUsesSent);
+  },
   get isLampLit() { return worldNow().lamp_lit; },
   get walkerCount() { return worldNow().list_of_walkers.length; },
   get isLinkOpen() { return Boolean(link && link.isOpen()); },

@@ -37,6 +37,33 @@ describe SampleGame::World do
     world.use_count.should eq(2)
   end
 
+  it "counts a use on the walker of the player who used the switch, and only on that walker" do
+    world = SampleGame::World.new
+    world.apply(stand("host", 0.0, 0.0))
+    world.apply(stand("guest", 0.0, 0.0))
+    world.apply(SampleGame::PlayerAction.new("guest", "use"))
+    world.apply(SampleGame::PlayerAction.new("guest", "use"))
+    world.apply(SampleGame::PlayerAction.new("host", "use"))
+    seated_guest = world.walker_for("guest").should_not be_nil
+    world.apply(stand("guest", seated_guest.feet_x + 4.0, seated_guest.feet_y)).accepted?.should be_true
+    world.use_count.should eq(3)
+    host = world.walker_for("host").should_not be_nil
+    host.use_count.should eq(1)
+    guest = world.walker_for("guest").should_not be_nil
+    guest.use_count.should eq(2)
+    guest.feet_x.should eq(seated_guest.feet_x + 4.0)
+  end
+
+  it "reads a walker saved before walkers kept their own use count as having used the switch 0 times" do
+    world = SampleGame::World.from_json(%({"list_of_walkers":[{"player_id":"host","feet_x":40.0,"feet_y":42.0}],"lamp_lit":true,"use_count":5,"elapsed_ms":0.0}))
+    saved_host = world.walker_for("host").should_not be_nil
+    saved_host.use_count.should eq(0)
+    world.apply(SampleGame::PlayerAction.new("host", "use"))
+    host = world.walker_for("host").should_not be_nil
+    host.use_count.should eq(1)
+    world.use_count.should eq(6)
+  end
+
   it "refuses an act it does not know and an action with no player" do
     world = SampleGame::World.new
     world.apply(SampleGame::PlayerAction.new("host", "jump")).accepted?.should be_false

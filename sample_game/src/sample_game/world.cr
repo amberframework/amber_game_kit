@@ -31,7 +31,7 @@ module SampleGame
     def apply(action : PlayerAction) : PlayerActionResult
       return PlayerActionResult.new(false, "No player named") if action.player_id.empty?
       if action.use?
-        flip_lamp
+        flip_lamp(action.player_id)
       elsif action.stand?
         place_walker(action)
       else
@@ -47,9 +47,15 @@ module SampleGame
       list_of_walkers.find { |walker| walker.player_id == player_id }
     end
 
-    private def flip_lamp : PlayerActionResult
+    # The room counts every use; the seated player who used the switch also
+    # counts it on its own walker, so a page can tell its own use from
+    # another player's.
+    private def flip_lamp(player_id : String) : PlayerActionResult
       @lamp_lit = !lamp_lit?
       @use_count += 1
+      if index = list_of_walkers.index { |walker| walker.player_id == player_id }
+        @list_of_walkers = list_of_walkers.dup.tap { |list| list[index] = list[index].having_used_the_switch }
+      end
       PlayerActionResult.new(true)
     end
 
