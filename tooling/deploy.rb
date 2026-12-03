@@ -75,6 +75,7 @@ module AmberGameKit
         if root_kit != relay_kit
           list_of_problems << "shard.lock pins kit #{root_kit.inspect} and relay/shard.lock pins #{relay_kit.inspect}; they must be the same commit"
         end
+        list_of_problems.concat(caddy_block_problems)
         list_of_problems.concat(receipt_problems)
         raise Refusal, "deploy refused:\n  " + list_of_problems.join("\n  ") if list_of_problems.any?
         self
@@ -101,6 +102,19 @@ module AmberGameKit
         [refusal.message]
       end
 
+      # The game's caddy_block file, as the host script will install it, must
+      # itself pass the route check every later deploy runs on the site file.
+      def caddy_block_problems
+        return [] unless @config["caddy_block"]
+        path = File.join(@game_root, @config["caddy_block"])
+        return ["missing #{path}"] unless File.exist?(path)
+        finding = FindCaddyRouteBlockProblems.new(File.read(path), game: @config.fetch("game"), base_path: @config.fetch("base_path"))
+        return ["#{path} holds no amber-game-kit #{@config["game"]} block with a route"] if finding.first_deploy?
+        finding.perform.map { |problem| "#{path}: #{problem}" }
+      rescue Refusal => refusal
+        [refusal.message]
+      end
+
       def receipt_problems
         return ["no git commit to deploy"] if @commit.to_s.empty?
         path = File.join(@game_root, "build", "merge_gate", "#{@commit}.json")
@@ -116,7 +130,7 @@ module AmberGameKit
     end
 
     # Runs one shell command on the deploy host; answers [output, succeeded?].
-    class SshRunner
+    class RunCommandOnDeployHost
       def initialize(config)
         @list_of_ssh_words = ["ssh", "-i", File.expand_path(config.fetch("ssh_key")), "-o", "BatchMode=yes",
                               "-o", "ConnectTimeout=15", config.fetch("host")]
@@ -182,8 +196,11 @@ module AmberGameKit
         return ["`#{@end_marker}` comes before `#{@begin_marker}`"] unless first < last
         list_of_inside, list_of_outside = list_of_route_indexes.partition { |index| index > first && index < last }
         list_of_problems = list_of_outside.map { |index| "line #{index + 1} routes #{@base_path} outside the marker block: #{@list_of_lines[index]}" }
-        unless list_of_inside.any? { |index| @list_of_lines[index].start_with?("reverse_proxy") }
-          list_of_problems << "the marker block holds no reverse_proxy #{@base_path}* line"
+        # The proxy may name the path itself or sit inside a handle or route
+        # block for it (`handle_path /game/* { reverse_proxy ... }`).
+        has_proxy = ((first + 1)...last).any? { |index| @list_of_lines[index].start_with?("reverse_proxy") }
+        unless list_of_inside.any? && has_proxy
+          list_of_problems << "the marker block holds no #{@base_path} route with a reverse_proxy"
         end
         list_of_problems
       end
@@ -239,13 +256,14 @@ module AmberGameKit
       <<~SH
         awk -v begin_marker=#{caddy_marker(game, "BEGIN").shellescape} -v end_marker=#{caddy_marker(game, "END").shellescape} \\
           -v route=#{caddy_route_line_pattern(config.fetch("base_path")).shellescape} '
-          { line = $0; sub(/^[ \\t]+/, "", line); sub(/[ \\t]+$/, "", line) }
+          { line = $0; sub(/\\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
           line == begin_marker { begins++; inside = 1; next }
-          line == end_marker { ends++; inside = 0; next }
-          line ~ route { routes++; if (!inside || begins != 1) outside++; else if (line ~ /^reverse_proxy/) proxies++ }
+          line == end_marker { ends++; if (!inside) misplaced++; inside = 0; next }
+          inside && line ~ /^reverse_proxy/ { proxies++ }
+          line ~ route { routes++; if (!inside || begins != 1) outside++; else inside_routes++ }
           END {
             if (begins == 0 && ends == 0 && routes == 0) exit 0
-            if (begins != 1 || ends != 1 || outside > 0 || proxies == 0) exit 1
+            if (begins != 1 || ends != 1 || misplaced > 0 || outside > 0 || inside_routes == 0 || proxies == 0) exit 1
           }' #{config.fetch("site_file").shellescape} || {
           echo "#{config["site_file"]} does not hold the #{game} route in exactly one amber-game-kit #{game} marker block; stopping before any switch" >&2
           exit 1
@@ -472,7 +490,7 @@ if $PROGRAM_NAME == __FILE__
       is_route_ready = true
       if config["caddy_block"]
         begin
-          AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: AmberGameKit::Tooling::SshRunner.new(config)).perform
+          AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: AmberGameKit::Tooling::RunCommandOnDeployHost.new(config)).perform
         rescue AmberGameKit::Tooling::Refusal => refusal
           puts "FAIL  #{refusal.message}"
           is_route_ready = false
@@ -495,7 +513,7 @@ if $PROGRAM_NAME == __FILE__
                                                    commit: commit, is_dry_run: is_dry_run,
                                                    is_chrome_override_allowed: is_chrome_override_allowed).perform
     if config["caddy_block"]
-      AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: AmberGameKit::Tooling::SshRunner.new(config)).perform
+      AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: AmberGameKit::Tooling::RunCommandOnDeployHost.new(config)).perform
     end
     list_of_ranges = []
     if config["tls_port"]

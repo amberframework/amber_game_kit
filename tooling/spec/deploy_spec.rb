@@ -28,6 +28,7 @@ describe "deploy refusals" do
     write_file(File.join(@game, "web", "wasm", "sample.wasm"), "\0asm")
     write_file(File.join(@game, "build", "relay-linux-amd64"), "ELF")
     write_json(File.join(@game, "build", "merge_gate", "#{COMMIT}.json"), "commit" => COMMIT, "passed" => true)
+    write_file(File.join(@game, "deploy", "sample.caddy"), "\t# BEGIN amber-game-kit sample\n\tredir /sample /sample/ 308\n\treverse_proxy /sample/* 127.0.0.1:43150\n\t# END amber-game-kit sample\n")
     AmberGameKit::Tooling::CopyKitPagesIntoGame.new(game_root: @game, kit_root: @kit, kit_commit: KIT_COMMIT).perform
   end
 
@@ -99,6 +100,18 @@ describe "deploy refusals" do
                                                    is_chrome_override_allowed: true).perform
     write_json(File.join(@game, "build", "merge_gate", "#{COMMIT}.json"), "commit" => COMMIT, "passed" => true, "chrome_override" => nil)
     refuse
+  end
+
+  # Review of PR #13 (m3): the block every later deploy is checked against is checked before packing.
+  it "refuses a caddy_block file the route check would refuse once installed" do
+    write_file(File.join(@game, "deploy", "sample.caddy"), "\tredir /sample /sample/ 308\n\treverse_proxy /sample/* 127.0.0.1:43150\n")
+    assert_match(%r{sample.caddy: 2 /sample/ route line\(s\) without their marker block}, refusal_message)
+    write_file(File.join(@game, "deploy", "sample.caddy"), "# nothing here\n")
+    assert_match(/sample.caddy holds no amber-game-kit sample block with a route/, refusal_message)
+    write_file(File.join(@game, "deploy", "sample.caddy"), "\t# BEGIN amber-game-kit sample\n\tredir /sample /sample/ 308\n\t# END amber-game-kit sample\n")
+    assert_match(/sample.caddy: the marker block holds no \/sample\/ route with a reverse_proxy/, refusal_message)
+    File.delete(File.join(@game, "deploy", "sample.caddy"))
+    assert_match(/missing .*sample.caddy/, refusal_message)
   end
 
   it "refuses a missing relay binary except on a dry run" do
@@ -211,11 +224,26 @@ describe "deploy Caddy route check" do
 
   it "refuses a block with no reverse_proxy, and an end marker before the begin marker" do
     no_proxy = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\t# END amber-game-kit quest\n"
-    assert_match(/holds no reverse_proxy/, refusal_for(site(no_proxy)))
+    assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(no_proxy)))
     refute host_check_passes?(site(no_proxy))
     reversed = "\t# END amber-game-kit quest\n\treverse_proxy /quest/* 127.0.0.1:1\n\t# BEGIN amber-game-kit quest\n"
     assert_match(/comes before/, refusal_for(site(reversed)))
     refute host_check_passes?(site(reversed))
+  end
+
+  it "accepts a block whose proxy sits inside a handle_path for the path (review of PR #13, m3)" do
+    handled = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\thandle_path /quest/* {\n\t\treverse_proxy 127.0.0.1:43130\n\t}\n\t# END amber-game-kit quest\n"
+    assert_match(/PASS/, check(site(handled)))
+    assert host_check_passes?(site(handled))
+  end
+
+  it "agrees with the host script on an end marker before the begin marker and on CRLF line endings (review of PR #13, m4)" do
+    early_end = "\t# END amber-game-kit quest\n\t# BEGIN amber-game-kit quest\n\treverse_proxy /quest/* 127.0.0.1:1\n"
+    assert_match(/comes before|exactly one/, refusal_for(site(early_end)))
+    refute host_check_passes?(site(early_end))
+    crlf = site(KIT_BLOCK).gsub("\n", "\r\n")
+    assert_match(/PASS/, check(crlf))
+    assert host_check_passes?(crlf)
   end
 
   it "accepts a site with no route of the game yet (first deploy adds the block), and leaves other paths alone" do
