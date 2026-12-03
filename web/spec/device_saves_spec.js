@@ -477,7 +477,8 @@ describe("device_saves", () => {
     const newest = await envelope({ changeCount: 9, stints: [["s1", 0], ["s2", 3]] });
     const replaced = await saves.putPartyCopy(partyCopy(newest));
     expect([replaced.outcome, replaced.record.save_id]).toEqual(["replaced", "party-w-1"]);
-    expect((await saves.listOfPartyCopies()).map((record) => record.save_envelope.change_count).sort()).toEqual([2, 9]);
+    // It descends from the older copy too, which it replaces as well (review of PR #13, n2).
+    expect((await saves.listOfPartyCopies()).map((record) => record.save_envelope.change_count).sort()).toEqual([9]);
     saves.close();
   });
 
@@ -500,6 +501,16 @@ describe("device_saves", () => {
     const later = await saves.putPartyCopy(partyCopy(branchLater));
     expect([later.outcome, later.record.save_id]).toEqual(["replaced", answer.record.save_id]);
     expect((await saves.getPartyCopy("party-w-1")).save_envelope).toEqual(first);
+    saves.close();
+  });
+
+  it("stores party copies in the order they were put, so an older one never lands last (review of PR #13, n1)", async () => {
+    const { saves } = await openFresh();
+    const older = await envelope({ changeCount: 3, stints: [["s1", 0]] });
+    const newer = await envelope({ changeCount: 4, stints: [["s1", 0]] });
+    const listOfAnswers = await Promise.all([saves.putPartyCopy(partyCopy(older)), saves.putPartyCopy(partyCopy(newer))]);
+    expect(listOfAnswers.map((answer) => answer.outcome)).toEqual(["stored", "replaced"]);
+    expect((await saves.listOfPartyCopies()).map((record) => record.save_envelope.change_count)).toEqual([4]);
     saves.close();
   });
 

@@ -80,7 +80,7 @@ describe("copy_exchange", () => {
   it("reports the newest of the guest's save and its party copies, and offers or keeps a party copy it reported (kit issue #11 item 3)", async () => {
     const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }) });
     const guest = await phone({ role: "guest" });
-    await keepSave(guest.deviceSaves, await envelope({ changeCount: 2, stints: [["a", 0], ["c", 1]] }));
+    await keepSave(guest.deviceSaves, await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }));
     const party = await envelope({ changeCount: 6, stints: [["a", 0], ["b", 1]] });
     await guest.deviceSaves.putPartyCopy({ save_id: "party-w-1", room_code: "BCDF", list_of_former_room_codes: [], save_envelope: party });
     const reported = await guest.exchange.reportCopy("w-1");
@@ -94,12 +94,22 @@ describe("copy_exchange", () => {
     guest.link.deliver(COPY_REQUEST, { player_id: "p-host", body: JSON.stringify({ answer: SEND_YOUR_COPY }) });
     await guest.exchange.settled();
     expect(JSON.parse(guest.link.sentOf(COPY_OFFER)[0].body)).toEqual(party);
-    // On "keep" the party copy stays where it is, untouched, and no save becomes a branch.
+    // On "keep" the party copy becomes an other-branch save, listed with the
+    // other branches; it leaves the party copies and is never reported again
+    // (review of PR #13, M1).
     guest.link.deliver(COPY_REQUEST, { player_id: "p-host", body: JSON.stringify({ answer: KEEP_YOUR_COPY }) });
     await guest.exchange.settled();
-    expect(guest.heard.listOfKept.map((record) => record.save_id)).toEqual(["party-w-1"]);
-    expect((await guest.deviceSaves.getPartyCopy("party-w-1")).save_envelope).toEqual(party);
-    expect(await guest.deviceSaves.listOfOtherBranches()).toEqual([]);
+    const [kept] = guest.heard.listOfKept;
+    expect([kept.is_other_branch, kept.save_envelope]).toEqual([true, party]);
+    expect(await guest.deviceSaves.getPartyCopy("party-w-1")).toBeNull();
+    expect((await guest.deviceSaves.listOfOtherBranches()).map((record) => record.save_id)).toEqual([kept.save_id]);
+    // The next welcome (a reconnect, a return from the back/forward cache, a
+    // reload) reports the guest's own save, the host's copy, so nothing is asked.
+    const second = await guest.exchange.reportCopy("w-1");
+    expect(second.save_envelope.change_count).toBe(1);
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: guest.link.sentOf(COPY_REPORT)[1].body });
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions.length).toBe(1);
     host.deviceSaves.close();
     guest.deviceSaves.close();
   });

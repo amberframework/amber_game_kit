@@ -23,17 +23,26 @@
 //   // each frame: if (pacer.isCopyWaiting()) sendPartyCopy();
 //   // pagehide:   if (pacer.pagehideMaySpendReserve()) { link.send(...); pacer.copySent(); }
 //
-// The relay counts per room, not per host: a guest promoted to host starts a
-// fresh pacer while the room's bucket may be partly spent by the host before
-// it, so its first copies can still be dropped. It catches up at the next
-// refill.
+// The relay counts per room, not per host: a guest promoted to host calls
+// tookOverRoom(now), and its pacer counts the room's whole allowance as
+// spent by the host before it, so its first copies wait for the refill
+// rather than being dropped.
+//
+// How the bound is kept: the relay's bucket is a capped bucket, so its
+// deficit when a copy arrives is the largest, over each copy j sent since,
+// of (copies from j on) x everyMs - (time since copy j arrived). The pacer
+// takes each copy as reaching the relay as late as marginMs after it was
+// sent, and the copy it is about to send as early as now (but never before
+// the one sent before it, since a socket keeps order), which gives the
+// relay's allowance its lowest possible value; a copy goes only when even
+// that value has room. Each refill counts 1 ms short, for the relay's
+// floating-point sums.
 
 export const PARTY_COPY_EVERY_MS = 30_000;
 export const PARTY_COPY_BURST = 2;
-// How much later than the page sent it a copy may reach the relay. The pacer
-// counts every copy it sent as spent that much later, so a copy that was
-// slow on the way never makes the next one arrive early.
+// How much later than the page sent it a copy may reach the relay.
 export const PARTY_COPY_MARGIN_MS = 500;
+const SLACK_MS = 1;
 
 export class PartyCopyPacer {
   // everyMs: one copy refills per everyMs; burst: the most the room may send
@@ -47,20 +56,27 @@ export class PartyCopyPacer {
     this.keepOneForHandoff = keepOneForHandoff;
     this.marginMs = marginMs;
     this.now = now;
-    // The bucket as the moment it is full again: at fullAt the room may send
-    // the whole burst, and each everyMs before it is one copy fewer. Kept as
-    // a time, not a running fraction, so no rounding drifts it ahead of the relay.
-    this.fullAt = now();
-    this.lastSentAt = -Infinity;
+    // When each recent copy was sent (the room's, as far as this page knows), oldest first.
+    this.listOfSentAt = [];
     this.isWaiting = false;
     this.sentCount = 0;
   }
 
-  // Whether *count* copies may go at *now*, counted at the earliest moment a
-  // copy sent now can reach the relay after the last one did.
+  // The most the relay's bucket can be short of full (in ms of refill) when
+  // a copy sent at *now* reaches it.
+  worstDeficitMsAt(now) {
+    const list = this.listOfSentAt;
+    let deficit = 0;
+    for (let index = 0; index < list.length; index += 1) {
+      const sinceArrivalMs = Math.max(0, now - list[index] - this.marginMs - SLACK_MS);
+      deficit = Math.max(deficit, (list.length - index) * this.everyMs - sinceArrivalMs);
+    }
+    return deficit;
+  }
+
+  // Whether *count* copies may go at *now*.
   hasAllowanceFor(count, now = this.now()) {
-    const reachesRelayAt = Math.max(now, this.lastSentAt + this.marginMs);
-    return this.fullAt - reachesRelayAt <= (this.burst - count) * this.everyMs;
+    return this.worstDeficitMsAt(now) <= (this.burst - count) * this.everyMs;
   }
 
   // Whether an ordinary copy may go at *now*. One that may not is held
@@ -74,10 +90,20 @@ export class PartyCopyPacer {
   // The page sent a copy at *now*: it spends one, and any held copy is
   // answered by it.
   copySent(now = this.now()) {
-    this.fullAt = Math.max(this.fullAt, now + this.marginMs) + this.everyMs;
-    this.lastSentAt = now;
+    this.listOfSentAt.push(now);
+    // The oldest copy stops counting once a later copy k places on always
+    // weigh at least as much (it was sent k refills or more after it): the
+    // two weights fall at the same pace, and every new copy adds to both.
+    const list = this.listOfSentAt;
+    while (list.length > 1 && list.some((sentAt, k) => k > 0 && sentAt - list[0] >= k * this.everyMs)) list.shift();
     this.isWaiting = false;
     this.sentCount += 1;
+  }
+
+  // This page became host of a room another host was playing in at *now*:
+  // the room's allowance may be spent, so it counts as spent.
+  tookOverRoom(now = this.now()) {
+    for (let count = 0; count < this.burst; count += 1) this.listOfSentAt.push(now - this.marginMs);
   }
 
   // True while a copy was held back and none has gone since.

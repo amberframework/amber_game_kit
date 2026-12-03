@@ -215,8 +215,9 @@ export class CopyExchange {
     }
     if (answer === KEEP_YOUR_COPY) {
       this.reportedSaveId = null;
-      // A party copy already stays apart from every save, as it is.
-      const kept = found.isPartyCopy ? record : await this.deviceSaves.keepAsOtherBranch(record.save_id);
+      // A declined party copy becomes an other-branch save, so it is listed
+      // with the other branches and not reported again.
+      const kept = found.isPartyCopy ? await this.deviceSaves.keepPartyCopyAsOtherBranch(record.save_id) : await this.deviceSaves.keepAsOtherBranch(record.save_id);
       this.onCopyKept(kept);
       return "kept";
     }

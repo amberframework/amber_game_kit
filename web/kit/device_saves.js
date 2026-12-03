@@ -130,6 +130,8 @@ export class DeviceSaves {
     this.storage = storage;
     this.persistAnswer = null; // true / false once asked, after the first save
     this.hasAskedToPersist = false;
+    // Party copies are stored one after another, in the order they arrive.
+    this.partyCopyWriting = Promise.resolve();
   }
 
   close() { this.db.close(); }
@@ -175,8 +177,16 @@ export class DeviceSaves {
   // branch of them, is stored under a save_id of its own, so both stay.
   // Answers { outcome, record } with outcome "replaced" (over a stored copy
   // it descends from, its own save_id first), "stored" (a new entry) or
-  // "already_have" (the same copy is stored).
-  async putPartyCopy(record) {
+  // "already_have" (the same copy is stored). A replacing copy also takes
+  // the place of every other stored copy it descends from. Calls are stored
+  // in the order they were made, so a later copy never lands first.
+  putPartyCopy(record) {
+    const writing = this.partyCopyWriting.then(() => this.storePartyCopy(record));
+    this.partyCopyWriting = writing.catch(() => null);
+    return writing;
+  }
+
+  async storePartyCopy(record) {
     const worldIdentifier = record.save_envelope.world_identifier;
     const listOfStored = (await this.listOfPartyCopies())
       .filter((stored) => stored.save_envelope && stored.save_envelope.world_identifier === worldIdentifier);
@@ -190,6 +200,9 @@ export class DeviceSaves {
     if (overwritten) {
       const replaced = { ...record, save_id: overwritten.stored.save_id };
       await this.put(PARTY_COPIES, replaced);
+      for (const { stored, relation } of listOfRelations) {
+        if (stored !== overwritten.stored && relation === "descendant") await this.remove(PARTY_COPIES, stored.save_id);
+      }
       return { outcome: "replaced", record: replaced };
     }
     const isSaveIdTaken = Boolean(ownEntry || (await this.getPartyCopy(record.save_id)));
@@ -255,6 +268,20 @@ export class DeviceSaves {
     return record;
   }
 
+  // The party copy *saveId* a host declined to play from (the guest
+  // reported it as its newest copy and the host kept its own): it moves to
+  // the saves as an other-branch entry, listed with the other branches and
+  // never reported again, and leaves the party copies. Answers the new save
+  // record, or null when no such party copy is stored.
+  async keepPartyCopyAsOtherBranch(saveId, now = Date.now()) {
+    const partyCopy = await this.getPartyCopy(saveId);
+    if (!partyCopy) return null;
+    const record = { ...partyCopy, save_id: newSaveId(), is_other_branch: true, kept_at_unix_ms: now };
+    await this.putSave(record);
+    await this.remove(PARTY_COPIES, saveId);
+    return record;
+  }
+
   // An other-branch entry the player chose to play is an ordinary save again.
   async takeBackFromOtherBranches(saveId) {
     const record = await this.getSave(saveId);
@@ -267,9 +294,10 @@ export class DeviceSaves {
   // This phone's newest copy of world *worldIdentifier* (most changes, then
   // the latest written) among its saves and the party copies it holds, other
   // branches left out: the copy a joining phone reports (design 5.4; kit
-  // issue #11 item 3). It may be a party copy: a guest that played on as
-  // host after the first host left holds a newer copy than the one that host
-  // comes back with. Null when it keeps none.
+  // issue #11 item 3). It may be a party copy: when the first host leaves and
+  // a guest plays on as host, the other guests hold that new host's party
+  // copies, newer than the save the first host comes back with. Null when it
+  // keeps none.
   async findNewestSaveOfWorld(worldIdentifier) {
     let newest = null;
     for (const record of [...(await this.listOfSaves()), ...(await this.listOfPartyCopies())]) {

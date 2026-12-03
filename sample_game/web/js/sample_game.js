@@ -282,6 +282,8 @@ async function adoptTheRoomsWorld(envelope) {
   state.role = "host";
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
   if (state.adoption === ADOPTION_REFUSED) return false;
+  // The host before this one may have spent the room's party_copy allowance.
+  partyCopyPacer.tookOverRoom(performance.now());
   readWorld();
   state.worldIdentifier = envelope.world_identifier;
   // The old writer stops first: no write of the adopted world reaches the old save.
