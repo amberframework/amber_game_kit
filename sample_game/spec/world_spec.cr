@@ -44,17 +44,23 @@ describe SampleGame::World do
     world.apply(SampleGame::PlayerAction.new("guest", "use"))
     world.apply(SampleGame::PlayerAction.new("guest", "use"))
     world.apply(SampleGame::PlayerAction.new("host", "use"))
-    world.apply(stand("guest", 70.0, 42.0))
+    seated_guest = world.walker_for("guest").should_not be_nil
+    world.apply(stand("guest", seated_guest.feet_x + 4.0, seated_guest.feet_y)).accepted?.should be_true
     world.use_count.should eq(3)
-    world.walker_for("host").try(&.use_count).should eq(1)
-    world.walker_for("guest").try(&.use_count).should eq(2)
+    host = world.walker_for("host").should_not be_nil
+    host.use_count.should eq(1)
+    guest = world.walker_for("guest").should_not be_nil
+    guest.use_count.should eq(2)
+    guest.feet_x.should eq(seated_guest.feet_x + 4.0)
   end
 
   it "reads a walker saved before walkers kept their own use count as having used the switch 0 times" do
     world = SampleGame::World.from_json(%({"list_of_walkers":[{"player_id":"host","feet_x":40.0,"feet_y":42.0}],"lamp_lit":true,"use_count":5,"elapsed_ms":0.0}))
-    world.walker_for("host").try(&.use_count).should eq(0)
+    saved_host = world.walker_for("host").should_not be_nil
+    saved_host.use_count.should eq(0)
     world.apply(SampleGame::PlayerAction.new("host", "use"))
-    world.walker_for("host").try(&.use_count).should eq(1)
+    host = world.walker_for("host").should_not be_nil
+    host.use_count.should eq(1)
     world.use_count.should eq(6)
   end
 
