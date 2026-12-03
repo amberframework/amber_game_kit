@@ -111,6 +111,30 @@ class ChromePipeBinarySpec < Minitest::Test
   end
 end
 
+# Issue #3: every harness Chrome stays off the macOS login keychain, and
+# AMBER_GAME_KIT_CHROME_FLAGS adds its switches after the kit's own.
+class ChromePipeLaunchArgumentsSpec < Minitest::Test
+  def arguments(env = {})
+    ChromePipe.list_of_launch_arguments(profile_dir: "/tmp/profile", width: 390, height: 844, env: env)
+  end
+
+  def test_launches_with_the_mock_keychain_and_the_basic_password_store
+    list = arguments
+    assert_includes list, "--use-mock-keychain"
+    assert_includes list, "--password-store=basic"
+    assert_equal ["--headless=new", "--remote-debugging-pipe", "--user-data-dir=/tmp/profile"], list.first(3)
+    assert_equal "--window-size=390,844", list.last
+  end
+
+  def test_extra_flags_come_after_the_kits_own
+    list = arguments({ "AMBER_GAME_KIT_CHROME_FLAGS" => "--use-angle=metal  --enable-gpu-rasterization",
+                       "AMBER_GAME_KIT_CHROME_TRUSTED_SPKI" => "abc=" })
+    assert_equal ["--ignore-certificate-errors-spki-list=abc=", "--use-angle=metal", "--enable-gpu-rasterization"], list.last(3)
+    assert_operator list.index("--password-store=basic"), :<, list.index("--use-angle=metal")
+    assert_equal 1, list.count("--use-mock-keychain")
+  end
+end
+
 # Review 4 (R4-1): a second window of the same Chrome shares its profile.
 class ChromePipeTabSpec < Minitest::Test
   class CommandRecordingPipe < ChromePipe

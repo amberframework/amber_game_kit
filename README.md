@@ -136,6 +136,8 @@ Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`,
 
 `tooling/fetch_wasm_toolchain.rb` downloads the WASI SDK, the wasm32 libraries, binaryen and (with `--chrome`) Chrome for Testing into `~/.amber_game_kit/toolchain/` and checks each sha256. The WebAssembly toolchain is published for Apple silicon Macs; `tooling/build_linux_relay.rb` cross-builds the relay for a Linux server. Only that build and `deploy.rb` need lld@21 and the Linux sysroot: they run `verify_toolchain.rb --linux-relay`, and a wasm-only build checks everything else.
 
+The playtest, soak and page specs start that Chrome through `tooling/chrome_pipe.rb`, always with `--use-mock-keychain --password-store=basic`, so it runs the same on a CI runner whose user has no login session as on your own Mac. `AMBER_GAME_KIT_CHROME_FLAGS` adds Chrome switches (space-separated) after the kit's own.
+
 ## Performance budget
 
 <picture>

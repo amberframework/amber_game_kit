@@ -20,6 +20,7 @@ import { RelayLink, relayRoutes, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } fr
 import { chooseGuestSeat, keepGuestSeat, tokenExpiresAtMs } from "../kit/guest_seat.js";
 import { CopyExchange, copyReportFor, withQuestion } from "../kit/copy_exchange.js";
 import { PLAYER_ID_PATTERN } from "../kit/player_id.js";
+import { OwnUseTally } from "./own_use_tally.js";
 
 const ROOM_ROWS = [
   "############",
@@ -198,27 +199,23 @@ function ownWalkerNow() {
   return worldNow().list_of_walkers.find((walker) => walker.player_id === state.playerId) || null;
 }
 
-// How many uses this page has sent while seated, counted from its own
-// walker's count at its first use. The soak compares it with ownUseCount to
-// know every use it sent has come back from the host before it taps.
-let ownUsesSent = null;
-
-function noteOwnUseSent() {
-  const walker = ownWalkerNow();
-  if (!walker) return;
-  if (ownUsesSent === null) ownUsesSent = walker.use_count || 0;
-  ownUsesSent += 1;
-}
+// How many uses this page has sent while seated (issue #5). The soak compares
+// it with ownUseCount to know every use it sent has come back from the host
+// before it taps.
+const ownUseTally = new OwnUseTally();
 
 function useSwitch() {
-  noteOwnUseSent();
+  const walker = ownWalkerNow();
+  const ownUseCountBefore = walker ? (walker.use_count || 0) : null;
+  let isDelivered = false;
   if (state.role === "guest") {
-    if (link) link.send("action", { body: JSON.stringify({ act: "use" }) });
+    isDelivered = Boolean(link) && link.send("action", { body: JSON.stringify({ act: "use" }) });
     state.world = { ...state.world, lamp_lit: !state.world.lamp_lit, use_count: state.world.use_count + 1 };
     state.isDrawNeeded = true;
   } else {
-    applyOnHost({ player_id: state.playerId, act: "use" });
+    isDelivered = applyOnHost({ player_id: state.playerId, act: "use" }).accepted;
   }
+  if (walker) ownUseTally.noteUse(ownUseCountBefore, isDelivered);
 }
 
 // --- The relay ---
@@ -264,6 +261,7 @@ function keepPartyCopy(body) {
 // adoption then makes no writer (review 6, R6-n1).
 async function adoptTheRoomsWorld(envelope) {
   state.role = "host";
+  ownUseTally.tookOverAsHost();
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
   if (state.adoption === ADOPTION_REFUSED) return false;
   readWorld();
@@ -355,6 +353,7 @@ function reopenKeptWorld() {
   state.keptWorldToReopen = null;
   if (state.isStopped || rules.loadSave(kept.record.save_envelope) !== SAVE_LOADED) return false;
   state.role = "host";
+  ownUseTally.tookOverAsHost();
   state.saveId = kept.record.save_id;
   state.reopenToken = kept.tokens.reopen_token;
   if (kept.tokens.seat_token) state.seatToken = kept.tokens.seat_token;
@@ -423,6 +422,8 @@ function connectRelay() {
   });
   link.on("welcome", async (envelope) => {
     state.welcomeCount += 1;
+    // A use in flight across a welcome may never come back (issue #5).
+    ownUseTally.welcomeArrived();
     // Seated in a live room: from here on the room's world is the newest, and
     // a later promotion continues the kept save with a fresh reopen token.
     state.keptWorldToReopen = null;
@@ -995,10 +996,13 @@ window.sampleGame = {
     const walker = ownWalkerNow();
     return walker ? (walker.use_count || 0) : null;
   },
+  // How many of this player's uses the page counts as sent (null until the
+  // first sent use after a welcome or a takeover as host).
+  get ownUsesSent() { return ownUseTally.sentCount; },
   // True when every use this page sent is in the host's count of its own uses.
   get areOwnUsesAnswered() {
     const walker = ownWalkerNow();
-    return Boolean(walker) && (ownUsesSent === null || (walker.use_count || 0) === ownUsesSent);
+    return ownUseTally.areUsesAnswered(walker ? (walker.use_count || 0) : null);
   },
   get isLampLit() { return worldNow().lamp_lit; },
   get walkerCount() { return worldNow().list_of_walkers.length; },

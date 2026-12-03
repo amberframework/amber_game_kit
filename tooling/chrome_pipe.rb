@@ -121,6 +121,27 @@ class ChromePipe
     raise AmberGameKit::Tooling::Refusal, "the pinned #{expected} is not at #{pinned}; run /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome"
   end
 
+  # The switches every harness Chrome starts with, after the binary.
+  # --use-mock-keychain --password-store=basic keep Chrome off the macOS login
+  # keychain: a runner user with no login session otherwise leaves headless
+  # Chrome waiting on the keychain, and the DevTools pipe never answers
+  # (issue #3). The harness never needs stored passwords.
+  # AMBER_GAME_KIT_CHROME_TRUSTED_SPKI (a base64 SHA-256 of a test certificate's public
+  # key) lets this Chrome trust that one self-signed certificate, for a local
+  # run of the relay's TLS listener; no other certificate check changes.
+  # AMBER_GAME_KIT_CHROME_FLAGS adds Chrome switches (space-separated) after
+  # these, such as a compositing switch to compare on a runner (the render
+  # experiment).
+  def self.list_of_launch_arguments(profile_dir:, width:, height:, env: ENV)
+    trusted_spki = env["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"].to_s
+    list_of_trust_flags = trusted_spki.empty? ? [] : ["--ignore-certificate-errors-spki-list=#{trusted_spki}"]
+    list_of_extra_flags = env["AMBER_GAME_KIT_CHROME_FLAGS"].to_s.split
+    ["--headless=new", "--remote-debugging-pipe", "--user-data-dir=#{profile_dir}",
+     "--no-first-run", "--no-default-browser-check", "--disable-gpu-sandbox", "--mute-audio",
+     "--use-mock-keychain", "--password-store=basic",
+     "--autoplay-policy=no-user-gesture-required", "--window-size=#{width},#{height}", *list_of_trust_flags, *list_of_extra_flags]
+  end
+
   # The first line path prints for --version, or nil when it does not run.
   def self.version_line_of(path)
     output, status = Open3.capture2e(path, "--version")
@@ -162,17 +183,8 @@ class ChromePipe
     @profile_dir = Dir.mktmpdir("amber_game_kit-#{label}-")
     to_chrome_read, @to_chrome = IO.pipe
     @from_chrome, from_chrome_write = IO.pipe
-    # AMBER_GAME_KIT_CHROME_TRUSTED_SPKI (a base64 SHA-256 of a test certificate's public
-    # key) lets this Chrome trust that one self-signed certificate, for a local
-    # run of the relay's TLS listener; no other certificate check changes.
-    list_of_trust_flags = ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"].to_s.empty? ? [] : ["--ignore-certificate-errors-spki-list=#{ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"]}"]
-    # AMBER_GAME_KIT_CHROME_FLAGS adds Chrome switches (space-separated), such as
-    # a compositing switch to compare on a runner (the render experiment).
-    list_of_extra_flags = ENV["AMBER_GAME_KIT_CHROME_FLAGS"].to_s.split
     @pid = Process.spawn(
-      ChromePipe.chrome_binary, "--headless=new", "--remote-debugging-pipe", "--user-data-dir=#{@profile_dir}",
-      "--no-first-run", "--no-default-browser-check", "--disable-gpu-sandbox", "--mute-audio",
-      "--autoplay-policy=no-user-gesture-required", "--window-size=#{width},#{height}", *list_of_trust_flags, *list_of_extra_flags,
+      ChromePipe.chrome_binary, *ChromePipe.list_of_launch_arguments(profile_dir: @profile_dir, width: width, height: height),
       3 => to_chrome_read, 4 => from_chrome_write, :err => File::NULL, :out => File::NULL
     )
     to_chrome_read.close
