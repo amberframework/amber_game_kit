@@ -107,7 +107,8 @@ amber_game_kit/
   toolchain.lock.json       every tool pinned by version and sha256
   src/amber_game_kit.cr     rules side (bridge, saves, input, movement, physics); never requires Amber
   src/amber_game_kit/relay  relay base for a game's Amber V2 relay
-  web/kit/                  page modules: rules loader, input, invite, device saves, copy exchange, relay link, probe
+  web/kit/                  page modules: rules loader, input, invite, device saves, copy exchange, relay link,
+                            direct links, snapshot pacer, position hub, probe
   tooling/                  Ruby tools: wasm build, Chrome harness, playtest, soak, budget check, deploy
   spec/  tooling/spec/  web/spec/
   sample_game/              a one-room co-op game CI builds, plays and holds to the budget
