@@ -236,10 +236,14 @@ function snapshotNow() {
 // A copy the relay's allowance has no room for is held and sent by the
 // frame loop once there is; the final copy (pagehide) may spend the reserve.
 // Answers true when a copy went out.
-function sendPartyCopy({ isFinal = false } = {}) {
+// isUrgent: a copy the party must hear at once (a new hosting stint) may
+// spend the reserve too.
+function sendPartyCopy({ isFinal = false, isUrgent = false } = {}) {
   if (state.role !== "host" || !link || !state.code) return false;
   const now = performance.now();
-  if (isFinal ? !partyCopyPacer.pagehideMaySpendReserve(now) : !partyCopyPacer.isCopyDue(now)) return false;
+  const isAllowed = isFinal ? partyCopyPacer.pagehideMaySpendReserve(now)
+    : (partyCopyPacer.isCopyDue(now) || (isUrgent && partyCopyPacer.isReserveCopyDue(now)));
+  if (!isAllowed) return false;
   if (!link.send("party_copy", { body: JSON.stringify(rules.saveEnvelope(state.code)) })) return false;
   partyCopyPacer.copySent(now);
   state.lastPartyCopyAt = now;
@@ -620,7 +624,7 @@ async function playFromOfferedCopy(offered, { playerId }) {
   state.isWorldDrawPending = true;
   showRoomStatus();
   snapshotNow();
-  sendPartyCopy();
+  sendPartyCopy({ isUrgent: true });
   element("save-note").textContent = `Playing from Player ${playerId}'s save; yours is kept under Other branches`;
   renderOtherBranches();
 }

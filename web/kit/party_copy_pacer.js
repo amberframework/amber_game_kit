@@ -122,6 +122,14 @@ export class PartyCopyPacer {
   // Whether the final copy on pagehide may go at *now*: it may spend the
   // copy kept in reserve.
   pagehideMaySpendReserve(now = this.now()) {
+    return this.isReserveCopyDue(now);
+  }
+
+  // Whether a copy the party must hear at once may spend the reserve at
+  // *now*: the copy that starts a new hosting stint (the host played from a
+  // guest's save), which every guest compares its own copy against. A
+  // pagehide soon after it may then find no copy left until the next refill.
+  isReserveCopyDue(now = this.now()) {
     return this.hasAllowanceFor(1, now);
   }
 }

@@ -195,3 +195,16 @@ describe("party_copy_pacer tookOverRoom (review of PR #13, P1)", () => {
     expect(pacer.isCopyDue(clock)).toBeTruthy();
   });
 });
+
+describe("party_copy_pacer isReserveCopyDue", () => {
+  it("lets a copy the party must hear at once spend the reserve, and never more than the relay allows", () => {
+    const host = hostAt();
+    host.ordinaryCopy("join");
+    host.advance(3000);
+    expect(host.ordinaryCopy("new stint")).toBeFalsy();
+    expect(host.pacer.isReserveCopyDue()).toBeTruthy();
+    host.finalCopy();
+    expect(host.pacer.isReserveCopyDue()).toBeFalsy();
+    expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
+  });
+});
