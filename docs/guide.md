@@ -99,6 +99,7 @@ The playtest drives every action kind on the reference phone profile, has a gues
 
 - Rules: `src/sample_game/world.cr`, `player_action.cr` and `room.cr`; actions are declared once and the page reads them.
 - Page: `web/js/sample_game.js`, `web/css/`, and `web/game_config.js` for the game id, save keys, bindings and invite text.
-- Relay messages: `relay/config/initializers/game_kit.cr`.
+- Relay messages: `relay/config/initializers/game_kit.cr`. A kind for screens the relay still feeds uses `Delivery::ToEveryoneElseTheRelayFeeds`; add `watcher_delivery: WatcherDelivery::LikeGuests` when TVs should get it too.
+- TV screens: a page that sends `{"kind":"watch","code":"BCDF"}` watches the room as a TV. Its `welcome` has role `watcher`, a relay-made id starting `tv-`, the latest world and its `world_order`; the host hears `watcher_joined` and `watcher_left`. Set how many TVs one room takes with `game_limits.max_watchers_per_room` (4 by default).
 - Budget: lower any number in `config/performance_budget.json`.
 - The name `sample_game` appears in each of these; `grep -rn sample_game --exclude-dir=lib .` lists them all.

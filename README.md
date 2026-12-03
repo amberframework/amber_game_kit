@@ -97,7 +97,7 @@ flowchart LR
   class Saves store
 ```
 
-The host phone runs the rules; guests send their actions and draw the host's snapshots. The relay seats phones in rooms and passes messages; it keeps no saves.
+The host phone runs the rules; guests send their actions and draw the host's snapshots. A TV can watch a room without a seat (`watch`) and draws the same snapshots. The relay seats phones in rooms and passes messages; it keeps no saves.
 
 ## Layout
 
