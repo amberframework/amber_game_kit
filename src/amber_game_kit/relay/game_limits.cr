@@ -55,6 +55,9 @@ module AmberGameKit::Relay
     # had no room (design 5.4 step 5). Past it a miss answers "try again in a
     # few minutes" until the hour rolls over; codes with a room still join.
     getter max_wrong_join_codes_per_hour : Int32 = 200
+    # Watcher screens (TVs) one room lets watch at once, beside its players.
+    # One more gets a `full` reply with body "every_screen_taken".
+    getter max_watchers_per_room : Int32 = 4
     # Per-kind overrides of the `MessageKindSet` numbers, keyed by kind name.
     getter message_kind_overrides : Hash(String, MessageKindOverride) = {} of String => MessageKindOverride
 
@@ -65,7 +68,7 @@ module AmberGameKit::Relay
                    @seat_token_lifetime_hours = 24 * 7, @max_connections_per_network = 32,
                    @max_new_rooms_per_network_per_hour = 30, @max_wrong_join_codes_per_network_per_hour = 20,
                    @message_kind_overrides = {} of String => MessageKindOverride, @max_wrong_join_codes_per_hour = 200,
-                   @host_handoff_grace_seconds = 8)
+                   @host_handoff_grace_seconds = 8, @max_watchers_per_room = 4)
     end
 
     def room_grace_period : Time::Span

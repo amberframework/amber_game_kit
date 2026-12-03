@@ -3,9 +3,11 @@ module AmberGameKit::Relay
   # inside `body` as an opaque string, so the relay never needs to know the
   # rules.
   #
-  # Screens send the relay's control kinds (`open`, `join`, `rtc_status`,
-  # `rtc_open_time`) and the kinds in the game's `MessageKindSet`. The relay
-  # sends `welcome`, `role`, `host_changed`, `peer_joined`, `peer_left`,
+  # Screens send the relay's control kinds (`open`, `join`, `watch`,
+  # `rtc_status`, `rtc_open_time`) and the kinds in the game's
+  # `MessageKindSet`. The relay sends `welcome` (role "host", "guest" or
+  # "watcher"), `role`, `host_changed`, `peer_joined`, `peer_left`,
+  # `watcher_joined` and `watcher_left` (to the host only), `screen_path`,
   # `reopen_token`, `webrtc`, `refused`, `full`, `no_room` and `seat_moved`
   # (this socket's player sat down on a newer socket; the relay then closes
   # this one), and passes each accepted game kind on under its own name with
@@ -43,10 +45,17 @@ module AmberGameKit::Relay
     # back a protected hero.
     @[JSON::Field(key: "seat_proven")]
     getter? seat_proven : Bool = false
+    # The host's running count of the worlds it sends, on `snapshot` (and
+    # `open`). The relay keeps the order of the latest world it holds and
+    # sends it with that world in `welcome`, `role` and a fall-back
+    # `snapshot`, so a screen that gets worlds over two paths (the relay and
+    # a data channel) drops an older one, and a promoted host picks the newer.
+    getter world_order : Int64 = 0
 
     def initialize(@kind, @code = "", @player_id = "", @to_player_id = "", @role = "", @body = "",
                    @list_of_player_ids = [] of String, @webrtc = nil, @host_player_id = "", @host_tenure = 0_i64,
-                   @world_identifier = "", @reopen_token = "", @seat_token = "", @seat_proven = false)
+                   @world_identifier = "", @reopen_token = "", @seat_token = "", @seat_proven = false,
+                   @world_order = 0_i64)
     end
   end
 end

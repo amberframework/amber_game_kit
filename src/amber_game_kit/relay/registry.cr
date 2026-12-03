@@ -13,8 +13,16 @@ module AmberGameKit::Relay
   # a kind from the wrong role, over its size, or past its allowance is
   # dropped. Direct links: the host and one other phone trade
   # `direct_link_signal` messages through the relay; a phone that reports a
-  # working data channel in `rtc_status` stops getting `snapshot` and
-  # `position` from the relay, since the host feeds it.
+  # working data channel in `rtc_status` stops getting the
+  # `Delivery::ToEveryoneElseTheRelayFeeds` kinds (`snapshot`, `position`)
+  # from the relay, since the host feeds it.
+  #
+  # Watchers: a screen that sends `watch` with a room code (a TV) gets a
+  # relay-made id (`WATCHER_ID_PREFIX`), the latest world, and the kinds
+  # whose `MessageKind#watcher_delivery` is `LikeGuests`, as a guest would.
+  # It holds no seat, may send only `direct_link_signal` to the host,
+  # `rtc_status` and `rtc_open_time`, and the host hears `watcher_joined`
+  # and `watcher_left`. At most `GameLimits#max_watchers_per_room` watch.
   class Registry
     Log = ::Log.for(self)
 
@@ -24,10 +32,15 @@ module AmberGameKit::Relay
     SCREEN_ID_PATTERN = /\A[a-z0-9-]{1,32}\z/
     # World ids come from the phone too.
     WORLD_IDENTIFIER_PATTERN = /\A[A-Za-z0-9_-]{1,64}\z/
-    # Kinds a phone on a working data channel gets from the host, not the relay.
-    LIST_OF_KINDS_CARRIED_BY_DIRECT_LINKS = %w[snapshot position]
+    # Every watcher id starts with this; a player id never may.
+    WATCHER_ID_PREFIX = "tv-"
+    # Random bytes after `WATCHER_ID_PREFIX` (twice as many hex digits).
+    WATCHER_ID_RANDOM_BYTES = 6
+    # The one game kind a watcher may send, and only to the host.
+    DIRECT_LINK_SIGNAL_KIND = "direct_link_signal"
     # Replies that turn a phone away (in `body`).
     EVERY_TABLE_FULL           = "every_table_full"
+    EVERY_SCREEN_TAKEN         = "every_screen_taken"
     TOO_MANY_ROOMS_FROM_HERE   = "too_many_rooms_from_this_network"
     TOO_MANY_WRONG_CODES       = "too_many_wrong_codes"
     TRY_AGAIN_IN_A_FEW_MINUTES = "try_again_in_a_few_minutes"
@@ -67,6 +80,7 @@ module AmberGameKit::Relay
     @visitor_limits : VisitorLimits
     @room_by_code = {} of String => Room
     @seat_by_socket = {} of UInt64 => {Room, Seat}
+    @watcher_by_socket = {} of UInt64 => {Room, Watcher}
     @network_key_by_socket = {} of UInt64 => String
     @message_allowance_by_socket = {} of UInt64 => MessageAllowance
     @listener_route_by_socket = {} of UInt64 => ListenerRoute
@@ -143,6 +157,7 @@ module AmberGameKit::Relay
         case envelope.kind
         when "open"          then open_room(envelope, socket, now, now_utc)
         when "join"          then join_room(envelope, socket, now, now_utc)
+        when "watch"         then watch_room(envelope, socket, now, now_utc)
         when "rtc_status"    then record_connection_path(envelope, socket, now)
         when "rtc_open_time" then record_open_time(envelope, socket)
         else                      forward_message(envelope, socket, now, now_utc)
@@ -150,7 +165,7 @@ module AmberGameKit::Relay
       end
     end
 
-    # Frees this socket's seat, if it has one. A host's room keeps the host
+    # Frees this socket's seat or watch, if it has one. A host's room keeps the host
     # role for it through `GameLimits#host_handoff_grace_seconds` while
     # another phone is seated (`hand_host_roles_past_handoff_grace` hands it on
     # after), or gets a new host at once when that grace is 0.
@@ -162,6 +177,7 @@ module AmberGameKit::Relay
         if network_key = @network_key_by_socket.delete(key)
           @visitor_limits.release_connection(network_key)
         end
+        stop_watching(socket)
         unseat(socket, now, now_utc)
       end
     end
@@ -241,18 +257,18 @@ module AmberGameKit::Relay
       @lock.synchronize { count_active_games }
     end
 
-    # Guests by how they reach their host. Hosts are not counted: each one is
-    # the far end of its room's links.
+    # Guests and watchers by how they reach their host. Hosts are not
+    # counted: each one is the far end of its room's links.
     def screen_count_by_connection_path : Hash(ConnectionPath, Int32)
       @lock.synchronize do
         count_by_path = ConnectionPath.values.to_h { |path| {path, 0} }
-        each_guest_seat { |seat| count_by_path[seat.connection_path] += 1 }
+        each_guest_screen { |screen| count_by_path[screen.connection_path] += 1 }
         count_by_path
       end
     end
 
-    # Every seated phone with an open socket, hosts included, by the listener
-    # it came in on.
+    # Every seated phone and watcher with an open socket, hosts included, by
+    # the listener it came in on.
     def screen_count_by_listener_route : Hash(ListenerRoute, Int32)
       @lock.synchronize do
         count_by_route = ListenerRoute.values.to_h { |route| {route, 0} }
@@ -268,15 +284,15 @@ module AmberGameKit::Relay
       @lock.synchronize { sum_game_costs }
     end
 
-    # The share of guests on the relay WebSocket only, over every room (1.0
-    # while there are none).
+    # The share of guests and watchers on the relay WebSocket only, over
+    # every room (1.0 while there are none).
     def relay_only_screen_share : Float64
       @lock.synchronize do
         screen_count = 0
         relay_only_count = 0
-        each_guest_seat do |seat|
+        each_guest_screen do |screen|
           screen_count += 1
-          relay_only_count += 1 if seat.relay_feeds?
+          relay_only_count += 1 if screen.relay_feeds?
         end
         screen_count.zero? ? 1.0 : relay_only_count / screen_count
       end
@@ -323,6 +339,7 @@ module AmberGameKit::Relay
       code = is_reopening ? requested : fresh_code
       room = Room.new(code, world_identifier, now, network_key)
       room.latest_world = envelope.body
+      room.latest_world_order = envelope.world_order
       remember_players_of_the_save(room, envelope.list_of_player_ids) if is_reopening
       @room_by_code[code] = room
       @visitor_limits.note_room_opened(network_key, now)
@@ -336,15 +353,22 @@ module AmberGameKit::Relay
         take_a_seat(room, envelope, socket, now, now_utc)
         return
       end
+      answer_missing_room(socket, code, now)
+    end
+
+    # Answers a `join` or `watch` that named *code*, which has no room:
+    # `no_room`, counted as one wrong code for the sender's network, or
+    # `full` once that network or the whole relay has named too many.
+    private def answer_missing_room(socket : HTTP::WebSocket, code : String, now : Time::Instant) : Nil
       network_key = network_key_of(socket)
       unless @visitor_limits.may_try_a_join_code?(network_key, code, now)
         send_to(socket, Envelope.new("full", body: TOO_MANY_WRONG_CODES))
-        Log.warn { "turned a join away: #{network_key} named #{@game_limits.max_wrong_join_codes_per_network_per_hour} wrong codes this hour" }
+        Log.warn { "turned a join or watch away: #{network_key} named #{@game_limits.max_wrong_join_codes_per_network_per_hour} wrong codes this hour" }
         return
       end
       unless @visitor_limits.relay_wide_miss_allowed?(network_key, code, now)
         send_to(socket, Envelope.new("full", body: TRY_AGAIN_IN_A_FEW_MINUTES))
-        Log.warn { "turned a join away: the relay heard #{@game_limits.max_wrong_join_codes_per_hour} wrong codes this hour" }
+        Log.warn { "turned a join or watch away: the relay heard #{@game_limits.max_wrong_join_codes_per_hour} wrong codes this hour" }
         return
       end
       @visitor_limits.note_wrong_join_code(network_key, code, now)
@@ -386,7 +410,9 @@ module AmberGameKit::Relay
 
     private def seat(room : Room, player_id : String, socket : HTTP::WebSocket, envelope : Envelope, now : Time::Instant,
                      now_utc : Time, is_seat_proven : Bool = false, may_take_host_role : Bool = true) : Nil
-      # A socket holds one seat: taking another first frees this one.
+      # A socket is one screen: sitting down ends its watch, and taking
+      # another seat first frees this one.
+      stop_watching(socket)
       if seated = @seat_by_socket[socket.object_id]?
         unseat(socket, now, now_utc) unless seated[0] == room && seated[1].player_id == player_id
       end
@@ -423,23 +449,22 @@ module AmberGameKit::Relay
         # A host back inside its handoff grace is no news to the room: the
         # others never heard it leave, so they hear no host_changed now.
         room.release_held_host_role
-        # Every direct link ran to a host that is gone, so each phone goes
-        # back to the relay until its link to this host reports in.
-        if is_new_host || was_host_role_held
-          room.list_of_seats.each { |seat| seat.connection_path = ConnectionPath::RelayOnly }
-        end
+        # Every direct link ran to a host that is gone, so each phone and
+        # watcher goes back to the relay until its link to this host reports in.
+        room.feed_every_screen_through_the_relay if is_new_host || was_host_role_held
         if is_new_host
           send_to_others(room, player_id, Envelope.new("host_changed", room.code, player_id, host_player_id: player_id))
         end
       end
       # A guest waiting in a hostless room gets the world from the host that
       # arrives, not from the relay.
-      welcome_world = is_hosting || has_a_host ? room.latest_world : ""
+      is_sent_the_world = is_hosting || has_a_host
+      welcome_world = is_sent_the_world ? room.latest_world : ""
       send_to(socket, Envelope.new("welcome", room.code, player_id, role: is_hosting ? "host" : "guest", body: welcome_world,
         list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: room.host_player_id,
         host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: reopen_token_text,
         seat_token: @seat_token.issue(room.code, room.world_identifier, player_id, now_utc + @game_limits.seat_token_lifetime),
-        seat_proven: is_seat_proven))
+        seat_proven: is_seat_proven, world_order: is_sent_the_world ? room.latest_world_order : 0_i64))
       if is_hosting
         introduce_everyone_to_host(room)
       else
@@ -503,7 +528,11 @@ module AmberGameKit::Relay
       new_host_seat.credentials_minted_at = now
       send_to(new_host_seat.socket, Envelope.new("role", room.code, new_host_seat.player_id, role: "host", body: room.latest_world,
         list_of_player_ids: room.list_of_player_ids, webrtc: introduction_for(room), host_player_id: new_host_seat.player_id,
-        host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: issue_reopen_token(room, now, now_utc)))
+        host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: issue_reopen_token(room, now, now_utc),
+        world_order: room.latest_world_order))
+      # Watchers' links ran to the old host too (`HandHostRoleToNextScreen`
+      # already sent every seated phone back to the relay).
+      room.feed_every_screen_through_the_relay
       send_to_others(room, new_host_seat.player_id, Envelope.new("host_changed", room.code, new_host_seat.player_id,
         host_player_id: new_host_seat.player_id))
       introduce_everyone_to_host(room)
@@ -519,8 +548,13 @@ module AmberGameKit::Relay
     # wrong role, the body is over the kind's size, or the allowance is spent.
     private def forward_message(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
       kind = @message_kind_set[envelope.kind]?
+      return unless kind
+      if watching = @watcher_by_socket[socket.object_id]?
+        forward_watcher_signal(envelope, kind, watching[0], watching[1], now)
+        return
+      end
       seated = @seat_by_socket[socket.object_id]?
-      return unless kind && seated
+      return unless seated
       room, sender = seated
       is_hosting = room.host_player_id == sender.player_id
       unless kind.sender_role.allows?(is_hosting)
@@ -536,14 +570,42 @@ module AmberGameKit::Relay
         Log.debug { "dropped #{kind.name} past its allowance in #{room.code}" }
         return
       end
-      if kind.name == "direct_link_signal"
+      if kind.name == DIRECT_LINK_SIGNAL_KIND
         direct_link_signal = DirectLinkSignal.from_body?(envelope.body)
         return unless direct_link_signal
         renew_link_credentials(room, sender, envelope.to_player_id, now) if is_hosting && direct_link_signal.offer?
       end
-      room.latest_world = envelope.body if kind.name == "snapshot"
-      outgoing = Envelope.new(kind.name, room.code, sender.player_id, to_player_id: envelope.to_player_id, body: envelope.body).to_json
+      world_order = 0_i64
+      if kind.name == "snapshot"
+        room.latest_world = envelope.body
+        room.latest_world_order = envelope.world_order
+        world_order = envelope.world_order
+      end
+      outgoing = Envelope.new(kind.name, room.code, sender.player_id, to_player_id: envelope.to_player_id, body: envelope.body,
+        world_order: world_order).to_json
       deliver(room, sender, kind, envelope.to_player_id, outgoing, is_hosting)
+    end
+
+    # A watcher sends one game kind only: `direct_link_signal`, addressed to
+    # the host, within its own allowance. Every other kind is dropped.
+    private def forward_watcher_signal(envelope : Envelope, kind : MessageKind, room : Room, watcher : Watcher, now : Time::Instant) : Nil
+      unless kind.name == DIRECT_LINK_SIGNAL_KIND
+        Log.debug { "dropped #{kind.name} from a watcher in #{room.code}" }
+        return
+      end
+      host_seat = room.host_seat
+      return unless host_seat && envelope.to_player_id == host_seat.player_id
+      if envelope.body.bytesize > kind.max_bytes
+        Log.debug { "dropped #{kind.name} over #{kind.max_bytes} bytes from a watcher in #{room.code}" }
+        return
+      end
+      unless watcher.kind_allowance(kind, now).spend?(now)
+        Log.debug { "dropped #{kind.name} past a watcher's allowance in #{room.code}" }
+        return
+      end
+      return unless DirectLinkSignal.from_body?(envelope.body)
+      send_to(host_seat.socket, Envelope.new(kind.name, room.code, watcher.watcher_identifier, to_player_id: host_seat.player_id,
+        body: envelope.body))
     end
 
     private def deliver(room : Room, sender : Seat, kind : MessageKind, to_player_id : String, message : String, is_hosting : Bool) : Nil
@@ -552,62 +614,164 @@ module AmberGameKit::Relay
         host_seat = room.host_seat
         send_text(host_seat.socket, message) if host_seat && host_seat != sender
       in .to_everyone_else?
-        is_carried_by_links = LIST_OF_KINDS_CARRIED_BY_DIRECT_LINKS.includes?(kind.name)
-        room.list_of_seats.each do |seat|
-          next if seat == sender || (is_carried_by_links && !seat.relay_feeds?)
-          send_text(seat.socket, message)
-        end
+        room.list_of_seats.each { |seat| send_text(seat.socket, message) unless seat == sender }
+        deliver_to_watchers(room, kind, message, is_only_relay_fed: false)
+      in .to_everyone_else_the_relay_feeds?
+        room.list_of_seats.each { |seat| send_text(seat.socket, message) unless seat == sender || !seat.relay_feeds? }
+        deliver_to_watchers(room, kind, message, is_only_relay_fed: true)
       in .to_addressee?
-        # The host may address anyone; any other phone only the host.
+        # The host may address anyone, watchers included; any other phone only the host.
         return unless is_hosting || to_player_id == room.host_player_id
         target = room.seat_for(to_player_id)
-        send_text(target.socket, message) if target && target != sender
+        if target
+          send_text(target.socket, message) unless target == sender
+        elsif is_hosting && (watcher = room.watcher_for(to_player_id))
+          send_text(watcher.socket, message)
+        end
       end
     end
 
-    # A phone says how it reaches the host now. One that falls back to the
-    # relay gets the latest world at once; the host hears every change.
+    # Sends a kind to everyone else on to the room's watchers when its
+    # `watcher_delivery` says they get it as guests do.
+    private def deliver_to_watchers(room : Room, kind : MessageKind, message : String, is_only_relay_fed : Bool) : Nil
+      return unless kind.watcher_delivery.like_guests?
+      room.list_of_watchers.each do |watcher|
+        send_text(watcher.socket, message) unless is_only_relay_fed && !watcher.relay_feeds?
+      end
+    end
+
+    # A guest or watcher says how it reaches the host now. One that falls
+    # back to the relay gets the latest world at once; the host hears every
+    # change.
     private def record_connection_path(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant) : Nil
-      seated = @seat_by_socket[socket.object_id]?
-      return unless seated
-      room, seat = seated
-      return if room.host_player_id == seat.player_id
-      unless seat.kind_allowance(RTC_STATUS_ALLOWANCE_KIND, now).spend?(now)
+      found = room_and_guest_screen_for(socket)
+      return unless found
+      room, screen = found
+      unless screen.kind_allowance(RTC_STATUS_ALLOWANCE_KIND, now).spend?(now)
         Log.debug { "dropped rtc_status past its allowance in #{room.code}" }
         return
       end
 
       path = ConnectionPath.from_status(envelope.body)
       return unless path
-      previous_path = seat.connection_path
-      seat.connection_path = path
+      previous_path = screen.connection_path
+      screen.connection_path = path
       if previous_path.data_channel? && !path.data_channel?
-        send_to(socket, Envelope.new("snapshot", room.code, room.host_player_id, body: room.latest_world))
+        send_to(socket, Envelope.new("snapshot", room.code, room.host_player_id, body: room.latest_world,
+          world_order: room.latest_world_order))
       end
       return if path == previous_path
       if host_seat = room.host_seat
-        send_to(host_seat.socket, Envelope.new("screen_path", room.code, seat.player_id, body: envelope.body))
+        send_to(host_seat.socket, Envelope.new("screen_path", room.code, screen_identifier_of(screen), body: envelope.body))
       end
     end
 
-    # A guest reports how long its link took to open. It counts only for the
-    # path the phone last reported, so a phone cannot add figures for a path
-    # it is not on.
+    # A guest or watcher reports how long its link took to open. It counts
+    # only for the path the screen last reported, so a screen cannot add
+    # figures for a path it is not on.
     private def record_open_time(envelope : Envelope, socket : HTTP::WebSocket) : Nil
-      seated = @seat_by_socket[socket.object_id]?
-      return unless seated
-      room, seat = seated
-      return if room.host_player_id == seat.player_id
+      found = room_and_guest_screen_for(socket)
+      return unless found
+      _room, screen = found
       report = OpenTimeReport.from_json(envelope.body)
       path = ConnectionPath.from_status(report.path)
-      return unless path && path.data_channel? && seat.connection_path == path
+      return unless path && path.data_channel? && screen.connection_path == path
       @open_time_histogram.record(path, report.ms)
     rescue JSON::ParseException | JSON::SerializableError
       Log.debug { "ignored an rtc_open_time body that was not a report" }
     end
 
-    # Tells the host about every other phone, so a new or promoted host can
-    # open a direct link to each and knows which proved their seats.
+    # The room and screen of *socket* when it is a seated guest or a watcher;
+    # nil for a host or a socket with neither.
+    private def room_and_guest_screen_for(socket : HTTP::WebSocket) : {Room, Seat | Watcher}?
+      if seated = @seat_by_socket[socket.object_id]?
+        room, seat = seated
+        return nil if room.host_player_id == seat.player_id
+        return {room, seat}
+      end
+      if watching = @watcher_by_socket[socket.object_id]?
+        return watching
+      end
+      nil
+    end
+
+    private def screen_identifier_of(screen : Seat | Watcher) : String
+      if screen.is_a?(Watcher)
+        screen.watcher_identifier
+      else
+        screen.player_id
+      end
+    end
+
+    # Answers `watch`: the screen watches the room *envelope* names as a TV,
+    # under an id the relay makes. A missing room answers like a `join` to
+    # one (`answer_missing_room`); a room whose watcher slots are all taken
+    # by live screens answers `full` with `EVERY_SCREEN_TAKEN`; a room with
+    # no live socket admits the watcher only when a new game would fit. The
+    # watcher gets the latest world and its order while the room has a host
+    # (connected or held for its return), and the host hears `watcher_joined`.
+    private def watch_room(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
+      code = envelope.code.upcase
+      room = @room_by_code[code]?
+      unless room
+        answer_missing_room(socket, code, now)
+        return
+      end
+      # A socket is one screen: watching ends its last watch or seat first.
+      stop_watching(socket)
+      unseat(socket, now, now_utc)
+      # A watcher whose socket has closed gives its slot back now, without
+      # waiting for its release.
+      room.list_of_watchers.select(&.socket.closed?).each { |closed_watcher| stop_watching(closed_watcher.socket) }
+      if room.list_of_watchers.size >= @game_limits.max_watchers_per_room
+        send_to(socket, Envelope.new("full", room.code, body: EVERY_SCREEN_TAKEN))
+        return
+      end
+      # A TV coming back to a room nobody is in is priced like a new game.
+      unless room.has_a_live_socket? || admits_another_game?(socket)
+        send_to(socket, Envelope.new("full", room.code, body: EVERY_TABLE_FULL))
+        return
+      end
+      watcher = Watcher.new("#{WATCHER_ID_PREFIX}#{Random::Secure.hex(WATCHER_ID_RANDOM_BYTES)}", socket, now)
+      room.list_of_watchers << watcher
+      @watcher_by_socket[socket.object_id] = {room, watcher}
+      # Like a guest in a hostless room, a watcher gets the world from the
+      # host that arrives, not from the relay.
+      has_a_host = room.host_connected? || room.host_role_held?
+      send_to(socket, Envelope.new("welcome", room.code, watcher.watcher_identifier, role: "watcher",
+        body: has_a_host ? room.latest_world : "", world_order: has_a_host ? room.latest_world_order : 0_i64,
+        webrtc: introduction_for(room), host_player_id: room.host_player_id, host_tenure: room.host_tenure))
+      Log.info { "a watcher joined room #{room.code} (#{room.list_of_watchers.size} watching)" }
+      host_seat = room.host_seat
+      return unless host_seat
+      renew_credentials_past_half_life(host_seat, room, now)
+      send_to(host_seat.socket, Envelope.new("watcher_joined", room.code, watcher.watcher_identifier))
+    end
+
+    # Ends *socket*'s watch, if it has one, and tells the host.
+    private def stop_watching(socket : HTTP::WebSocket) : Nil
+      watching = @watcher_by_socket.delete(socket.object_id)
+      return unless watching
+      room, watcher = watching
+      return unless room.list_of_watchers.delete(watcher)
+      if host_seat = room.host_seat
+        send_to(host_seat.socket, Envelope.new("watcher_left", room.code, watcher.watcher_identifier))
+      end
+    end
+
+    # A room the registry let go tells each of its watchers `no_room` and
+    # frees them; a TV then asks again on its own timer.
+    private def send_watchers_away(room : Room) : Nil
+      room.list_of_watchers.each do |watcher|
+        @watcher_by_socket.delete(watcher.socket.object_id)
+        send_to(watcher.socket, Envelope.new("no_room", room.code))
+      end
+      room.list_of_watchers.clear
+    end
+
+    # Tells the host about every other phone and every watcher, so a new or
+    # promoted host can open a direct link to each and knows which proved
+    # their seats.
     private def introduce_everyone_to_host(room : Room) : Nil
       host_seat = room.host_seat
       return unless host_seat
@@ -617,10 +781,13 @@ module AmberGameKit::Relay
         send_to(host_seat.socket, Envelope.new("peer_joined", room.code, seat.player_id, list_of_player_ids: list_of_present,
           seat_proven: seat.seat_proven?))
       end
+      room.list_of_watchers.each do |watcher|
+        send_to(host_seat.socket, Envelope.new("watcher_joined", room.code, watcher.watcher_identifier))
+      end
     end
 
-    # Tells everyone a guest arrived; only the host's copy says whether it
-    # proved its seat.
+    # Tells everyone, watchers included, a guest arrived; only the host's
+    # copy says whether it proved its seat.
     private def announce_arrival(room : Room, new_seat : Seat) : Nil
       list_of_present = room.list_of_player_ids
       room.list_of_seats.each do |seat|
@@ -629,6 +796,8 @@ module AmberGameKit::Relay
         send_to(seat.socket, Envelope.new("peer_joined", room.code, new_seat.player_id, list_of_player_ids: list_of_present,
           seat_proven: is_host && new_seat.seat_proven?))
       end
+      message = Envelope.new("peer_joined", room.code, new_seat.player_id, list_of_player_ids: list_of_present).to_json
+      room.list_of_watchers.each { |watcher| send_text(watcher.socket, message) }
     end
 
     private def introduction_for(room : Room) : WebrtcIntroduction
@@ -639,30 +808,39 @@ module AmberGameKit::Relay
     # theirs are past half their life.
     private def renew_link_credentials(room : Room, host_seat : Seat, to_player_id : String, now : Time::Instant) : Nil
       renew_credentials_past_half_life(host_seat, room, now)
-      renew_credentials_past_half_life(room.seat_for(to_player_id), room, now)
+      renew_credentials_past_half_life(room.seat_for(to_player_id) || room.watcher_for(to_player_id), room, now)
     end
 
-    private def renew_credentials_past_half_life(seat : Seat?, room : Room, now : Time::Instant) : Nil
-      return unless seat
+    private def renew_credentials_past_half_life(screen : Seat | Watcher | Nil, room : Room, now : Time::Instant) : Nil
+      return unless screen
       half_life = {(@webrtc_settings.turn_credential_seconds // 2).seconds, MIN_TURN_CREDENTIAL_RENEWAL}.max
-      return if now - seat.credentials_minted_at < half_life
-      seat.credentials_minted_at = now
+      return if now - screen.credentials_minted_at < half_life
+      screen.credentials_minted_at = now
       # The TURN login carries a wall-clock expiry, so it is minted from Time.utc.
-      send_to(seat.socket, Envelope.new("webrtc", room.code, webrtc: WebrtcIntroduction.for_game(@webrtc_settings, room.code, Time.utc)))
+      send_to(screen.socket, Envelope.new("webrtc", room.code, webrtc: WebrtcIntroduction.for_game(@webrtc_settings, room.code, Time.utc)))
     end
 
+    # Lets go of every room past its grace period; watchers never keep a
+    # room, so each of its watchers hears `no_room`.
     private def drop_idle_rooms(now : Time::Instant) : Nil
       grace_period = @game_limits.room_grace_period
+      list_of_dropped_rooms = [] of Room
       @room_by_code.reject! do |code, room|
         is_past = room.past_grace_period?(grace_period, now)
-        Log.info { "room #{code} let go after its grace period" } if is_past
+        if is_past
+          Log.info { "room #{code} let go after its grace period" }
+          list_of_dropped_rooms << room
+        end
         is_past
       end
+      list_of_dropped_rooms.each { |room| send_watchers_away(room) }
     end
 
-    private def each_guest_seat(& : Seat ->) : Nil
+    # Every seated guest and every watcher, over every room.
+    private def each_guest_screen(& : Seat | Watcher ->) : Nil
       @room_by_code.each_value do |room|
         room.list_of_seats.each { |seat| yield seat unless seat.player_id == room.host_player_id }
+        room.list_of_watchers.each { |watcher| yield watcher }
       end
     end
 
@@ -670,16 +848,21 @@ module AmberGameKit::Relay
       @room_by_code.each_value.sum { |room| @game_cost.cost_of_room(list_of_routes_in(room), relay_only_share_of(room)) }
     end
 
-    # The share of *room*'s own guests the relay feeds (1.0 while it has
-    # none). A socket that has closed but is not released yet is left out.
+    # The share of *room*'s own guests and watchers the relay feeds (1.0
+    # while it has none). A socket that has closed but is not released yet
+    # is left out.
     private def relay_only_share_of(room : Room) : Float64
       list_of_guests = room.list_of_seats.reject { |seat| seat.player_id == room.host_player_id || seat.socket.closed? }
-      return 1.0 if list_of_guests.empty?
-      list_of_guests.count(&.relay_feeds?) / list_of_guests.size
+      list_of_watchers = room.list_of_watchers.reject(&.socket.closed?)
+      screen_count = list_of_guests.size + list_of_watchers.size
+      return 1.0 if screen_count.zero?
+      (list_of_guests.count(&.relay_feeds?) + list_of_watchers.count(&.relay_feeds?)) / screen_count
     end
 
+    # The route of every open socket in *room*, seats and watchers alike.
     private def list_of_routes_in(room : Room) : Array(ListenerRoute)
-      room.list_of_seats.reject(&.socket.closed?).map { |seat| listener_route_of(seat.socket) }
+      list_of_sockets = room.list_of_seats.map(&.socket) + room.list_of_watchers.map(&.socket)
+      list_of_sockets.reject(&.closed?).map { |socket| listener_route_of(socket) }
     end
 
     private def listener_route_of(socket : HTTP::WebSocket) : ListenerRoute
@@ -710,8 +893,9 @@ module AmberGameKit::Relay
       @network_key_by_socket[socket.object_id]? || "unknown"
     end
 
+    # A plain short id outside the relay's own watcher namespace.
     private def player_id_acceptable?(player_id : String) : Bool
-      SCREEN_ID_PATTERN.matches?(player_id)
+      SCREEN_ID_PATTERN.matches?(player_id) && !player_id.starts_with?(WATCHER_ID_PREFIX)
     end
 
     private def valid_code?(code : String) : Bool
@@ -731,14 +915,18 @@ module AmberGameKit::Relay
       send_to(socket, Envelope.new("refused", code, body: reason))
     end
 
+    # To every seated phone and watcher in *room*.
     private def send_to_room(room : Room, envelope : Envelope) : Nil
       message = envelope.to_json
       room.list_of_seats.each { |seat| send_text(seat.socket, message) }
+      room.list_of_watchers.each { |watcher| send_text(watcher.socket, message) }
     end
 
+    # To every seated phone but *sender_id*'s, and every watcher, in *room*.
     private def send_to_others(room : Room, sender_id : String, envelope : Envelope) : Nil
       message = envelope.to_json
       room.list_of_seats.each { |seat| send_text(seat.socket, message) unless seat.player_id == sender_id }
+      room.list_of_watchers.each { |watcher| send_text(watcher.socket, message) }
     end
 
     private def send_to(socket : HTTP::WebSocket, envelope : Envelope) : Nil

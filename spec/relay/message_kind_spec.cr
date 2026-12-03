@@ -14,6 +14,27 @@ describe MessageKindSet do
     kind_set["copy_request"].delivery.should eq(Delivery::ToAddressee)
   end
 
+  it "sends snapshot and position only to the screens the relay feeds, watchers included" do
+    kind_set = MessageKindSet.new(24_576)
+    %w[snapshot position].each do |name|
+      kind_set[name].delivery.should eq(Delivery::ToEveryoneElseTheRelayFeeds)
+      kind_set[name].watcher_delivery.should eq(WatcherDelivery::LikeGuests)
+    end
+    (MessageKindSet::LIST_OF_KIT_KIND_NAMES - %w[snapshot position]).each do |name|
+      kind_set[name].delivery.should_not eq(Delivery::ToEveryoneElseTheRelayFeeds)
+      kind_set[name].watcher_delivery.should eq(WatcherDelivery::Skipped)
+    end
+  end
+
+  it "gives a game kind no watcher delivery unless it asks for one" do
+    MessageKind.new("emote", 64, SenderRole::Any, Delivery::ToEveryoneElse, 2.0, 4).watcher_delivery.should eq(WatcherDelivery::Skipped)
+  end
+
+  it "keeps a kind's watcher delivery under an override" do
+    overrides = {"snapshot" => MessageKindOverride.new(burst: 5)}
+    MessageKindSet.new(1000, overrides: overrides)["snapshot"].watcher_delivery.should eq(WatcherDelivery::LikeGuests)
+  end
+
   it "gives a copy_report room for a copy's stints, as much as a party copy has beside its world" do
     MessageKindSet.new(1000)["copy_report"].max_bytes.should eq(MessageKindSet::SAVE_ENVELOPE_ALLOWANCE_BYTES)
   end
@@ -113,6 +134,48 @@ describe Registry do
       _code, phones = open_room_with_guests(registry, 1)
       registry.handle(Envelope.new("emote", body: "wave"), phones[1][0])
       sent_kinds(phones[0][1]).includes?("emote").should be_true
+    end
+
+    it "sends a game kind for the screens the relay feeds only to those, not to phones on a data channel" do
+      relayed_positions = MessageKind.new("relayed_positions", 800, SenderRole::Host, Delivery::ToEveryoneElseTheRelayFeeds, 20.0, 40,
+        watcher_delivery: WatcherDelivery::LikeGuests)
+      registry = spec_registry(list_of_game_kinds: [relayed_positions])
+      code, phones = open_room_with_guests(registry, 2)
+      tv = memory_socket
+      registry.handle(Envelope.new("watch", code), tv[0])
+      registry.handle(Envelope.new("rtc_status", body: "direct"), phones[1][0])
+      registry.handle(Envelope.new("relayed_positions", body: "{}"), phones[0][0])
+      sent_kinds(phones[1][1]).includes?("relayed_positions").should be_false
+      sent_kinds(phones[2][1]).includes?("relayed_positions").should be_true
+      sent_kinds(tv[1]).includes?("relayed_positions").should be_true
+      sent_kinds(phones[0][1]).includes?("relayed_positions").should be_false
+    end
+
+    it "keeps a watcher on a data channel off a relay-fed game kind" do
+      relayed_positions = MessageKind.new("relayed_positions", 800, SenderRole::Host, Delivery::ToEveryoneElseTheRelayFeeds, 20.0, 40,
+        watcher_delivery: WatcherDelivery::LikeGuests)
+      registry = spec_registry(list_of_game_kinds: [relayed_positions])
+      code, phones = open_room_with_guests(registry, 0)
+      tv = memory_socket
+      registry.handle(Envelope.new("watch", code), tv[0])
+      registry.handle(Envelope.new("rtc_status", body: "turn"), tv[0])
+      registry.handle(Envelope.new("relayed_positions", body: "{}"), phones[0][0])
+      sent_kinds(tv[1]).includes?("relayed_positions").should be_false
+    end
+
+    it "sends a game kind to everyone else, and to watchers only when it asks for them" do
+      emote = MessageKind.new("emote", 64, SenderRole::Any, Delivery::ToEveryoneElse, 2.0, 4)
+      cheer = MessageKind.new("cheer", 64, SenderRole::Any, Delivery::ToEveryoneElse, 2.0, 4, watcher_delivery: WatcherDelivery::LikeGuests)
+      registry = spec_registry(list_of_game_kinds: [emote, cheer])
+      code, phones = open_room_with_guests(registry, 1)
+      tv = memory_socket
+      registry.handle(Envelope.new("watch", code), tv[0])
+      registry.handle(Envelope.new("rtc_status", body: "direct"), phones[1][0])
+      registry.handle(Envelope.new("emote", body: "wave"), phones[0][0])
+      registry.handle(Envelope.new("cheer", body: "yay"), phones[0][0])
+      sent_kinds(phones[1][1]).count { |kind| kind.in?("emote", "cheer") }.should eq(2)
+      sent_kinds(tv[1]).includes?("emote").should be_false
+      sent_kinds(tv[1]).includes?("cheer").should be_true
     end
 
     it "stops sending snapshots to a phone on a working data channel" do

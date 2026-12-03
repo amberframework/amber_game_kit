@@ -21,8 +21,21 @@ module AmberGameKit::Relay
     ToHost
     # To every other seated screen in the room.
     ToEveryoneElse
+    # To every other seated screen the relay itself still feeds: a screen
+    # that reported a working data channel in `rtc_status` gets the kind from
+    # the host over that channel instead.
+    ToEveryoneElseTheRelayFeeds
     # To the one screen `to_player_id` names. A guest may name only the host.
     ToAddressee
+  end
+
+  # Whether a kind sent to everyone else also reaches the room's watcher
+  # screens (TVs). An addressed kind reaches the watcher it names either way.
+  enum WatcherDelivery
+    # Watchers never get the kind.
+    Skipped
+    # Watchers get the kind as a guest would, under the same delivery rule.
+    LikeGuests
   end
 
   # Whose allowance a message kind spends.
@@ -34,7 +47,8 @@ module AmberGameKit::Relay
   end
 
   # One message kind the relay forwards: its name, the largest `body` it
-  # carries, who may send it, where it goes, and how often. A kind whose
+  # carries, who may send it, where it goes (and whether watchers get it),
+  # and how often. A kind whose
   # `messages_per_second` is 0 never refills, so `burst` is all it ever gets
   # for as long as the room is open (or the phone is seated, per screen).
   record MessageKind,
@@ -44,7 +58,8 @@ module AmberGameKit::Relay
     delivery : Delivery,
     messages_per_second : Float64,
     burst : Int32,
-    allowance_scope : AllowanceScope = AllowanceScope::PerScreen do
+    allowance_scope : AllowanceScope = AllowanceScope::PerScreen,
+    watcher_delivery : WatcherDelivery = WatcherDelivery::Skipped do
     # This kind with the numbers *override* names; the rest stay.
     def with_override(override : MessageKindOverride) : MessageKind
       copy_with(max_bytes: override.max_bytes || max_bytes,
@@ -58,9 +73,11 @@ module AmberGameKit::Relay
   # handed to `Registry.new`; nothing adds a kind afterwards.
   #
   # The kit's kinds and their limits (design section 3):
-  # - `snapshot` (host to everyone): the world, up to `max_world_bytes`.
+  # - `snapshot` (host to every screen the relay feeds, watchers included):
+  #   the world, up to `max_world_bytes`, with its `world_order`.
   # - `action` (any screen to the host): one player's input.
-  # - `position` (any screen to everyone): one player's place on screen.
+  # - `position` (any screen to every screen the relay feeds, watchers
+  #   included): one player's place on screen.
   # - `invite` (host to everyone): the invite panel's code and link.
   # - `party_copy` (host to everyone): the host's save for each guest, at
   #   most one per 30 s per room, with one more for the copy the old host
@@ -123,9 +140,11 @@ module AmberGameKit::Relay
     def self.list_of_kit_kinds(max_world_bytes : Int32) : Array(MessageKind)
       party_copy_bytes = party_copy_max_bytes(max_world_bytes)
       [
-        MessageKind.new("snapshot", max_world_bytes, SenderRole::Host, Delivery::ToEveryoneElse, 20.0, 40),
+        MessageKind.new("snapshot", max_world_bytes, SenderRole::Host, Delivery::ToEveryoneElseTheRelayFeeds, 20.0, 40,
+          watcher_delivery: WatcherDelivery::LikeGuests),
         MessageKind.new("action", 2048, SenderRole::Any, Delivery::ToHost, 30.0, 60),
-        MessageKind.new("position", MAX_POSITION_BYTES, SenderRole::Any, Delivery::ToEveryoneElse, 20.0, 40),
+        MessageKind.new("position", MAX_POSITION_BYTES, SenderRole::Any, Delivery::ToEveryoneElseTheRelayFeeds, 20.0, 40,
+          watcher_delivery: WatcherDelivery::LikeGuests),
         MessageKind.new("invite", 1024, SenderRole::Host, Delivery::ToEveryoneElse, 1.0, 3),
         MessageKind.new("party_copy", party_copy_bytes, SenderRole::Host, Delivery::ToEveryoneElse, 1.0 / 30, 2, AllowanceScope::PerRoom),
         MessageKind.new("direct_link_signal", MAX_SIGNAL_BYTES, SenderRole::Any, Delivery::ToAddressee, 20.0, 60),
