@@ -263,15 +263,17 @@ module AmberGameKit
         is_wasm_on_disk = !@identity.nil? && !@identity["wasm_loaded_sha256"].nil? && @identity["wasm_loaded_sha256"] == @identity["wasm_on_disk_sha256"]
         passed = records.size >= @planned_minutes && list_of_failed_minutes.empty? && list_of_traps.empty? && is_memory_steady &&
                  list_of_stalled_from.empty? && is_wasm_on_disk
+        # A run that played no minute reads as the failure it is: no minute
+        # passed and no progress came (issue #3).
         @summary = {
           "summary" => true, "passed" => passed, "minutes" => records.size, "planned_minutes" => @planned_minutes,
-          "every_minute_passed" => list_of_failed_minutes.empty?, "failed_minutes" => list_of_failed_minutes,
+          "every_minute_passed" => records.any? && list_of_failed_minutes.empty?, "failed_minutes" => list_of_failed_minutes,
           "wasm_traps" => list_of_traps.first(5),
           "memory_steady_from_minute" => steady_record["minute"],
           "memory_steady_from_note" => steady_record["minute"] == SoakRules::MEMORY_STEADY_FROM_MINUTE ? "minute 30" : "the run has no minute 30, so it compares against minute #{steady_record["minute"]}",
           "memory_bytes_at_steady_from_minute" => steady_record["wasm_linear_memory_bytes"], "memory_bytes_at_end" => last_record["wasm_linear_memory_bytes"],
           "memory_peak_bytes" => peak, "memory_peak_limit_bytes" => SoakRules::MEMORY_PEAK_LIMIT_BYTES, "memory_steady" => is_memory_steady,
-          "stalled_from_minutes" => list_of_stalled_from.first(5), "progress_kept_coming" => list_of_stalled_from.empty?,
+          "stalled_from_minutes" => list_of_stalled_from.first(5), "progress_kept_coming" => records.any? && list_of_stalled_from.empty?,
           "wasm_loaded_is_on_disk" => is_wasm_on_disk,
           "git_head" => @identity && @identity["git_head"], "wasm_loaded_sha256" => @identity && @identity["wasm_loaded_sha256"],
           "utc" => Time.now.utc.iso8601,

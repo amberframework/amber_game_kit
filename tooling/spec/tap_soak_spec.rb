@@ -42,6 +42,14 @@ describe "tap_soak judgment" do
     refute judge(stalled, planned: 12, stall: 10).passed?
     assert judge(stalled, planned: 12).passed?, "no stall rule without stall_minutes"
   end
+
+  it "reports a run that played no minute as no minute passed and no progress (issue #3)" do
+    result = judge([], planned: 1, stall: 10)
+    refute result.passed?
+    assert_equal 0, result.summary["minutes"]
+    assert_equal false, result.summary["every_minute_passed"]
+    assert_equal false, result.summary["progress_kept_coming"]
+  end
 end
 
 # Review 3 (R3-m2): a soak minute is a round of 60 s of wall time, play plus
