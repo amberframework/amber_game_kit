@@ -77,6 +77,33 @@ describe("copy_exchange", () => {
     guest.deviceSaves.close();
   });
 
+  it("reports the newest of the guest's save and its party copies, and offers or keeps a party copy it reported (kit issue #11 item 3)", async () => {
+    const host = await phone({ role: "host", hostEnvelope: await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }) });
+    const guest = await phone({ role: "guest" });
+    await keepSave(guest.deviceSaves, await envelope({ changeCount: 2, stints: [["a", 0], ["c", 1]] }));
+    const party = await envelope({ changeCount: 6, stints: [["a", 0], ["b", 1]] });
+    await guest.deviceSaves.putPartyCopy({ save_id: "party-w-1", room_code: "BCDF", list_of_former_room_codes: [], save_envelope: party });
+    const reported = await guest.exchange.reportCopy("w-1");
+    expect(reported.save_id).toBe("party-w-1");
+    const [report] = guest.link.sentOf(COPY_REPORT);
+    expect(JSON.parse(report.body)).toEqual(copyReportFor(party));
+    // The host asks; on "send" the guest offers the party copy it reported.
+    host.link.deliver(COPY_REPORT, { player_id: "p-phone", body: report.body });
+    await host.exchange.settled();
+    expect(host.heard.listOfQuestions.length).toBe(1);
+    guest.link.deliver(COPY_REQUEST, { player_id: "p-host", body: JSON.stringify({ answer: SEND_YOUR_COPY }) });
+    await guest.exchange.settled();
+    expect(JSON.parse(guest.link.sentOf(COPY_OFFER)[0].body)).toEqual(party);
+    // On "keep" the party copy stays where it is, untouched, and no save becomes a branch.
+    guest.link.deliver(COPY_REQUEST, { player_id: "p-host", body: JSON.stringify({ answer: KEEP_YOUR_COPY }) });
+    await guest.exchange.settled();
+    expect(guest.heard.listOfKept.map((record) => record.save_id)).toEqual(["party-w-1"]);
+    expect((await guest.deviceSaves.getPartyCopy("party-w-1")).save_envelope).toEqual(party);
+    expect(await guest.deviceSaves.listOfOtherBranches()).toEqual([]);
+    host.deviceSaves.close();
+    guest.deviceSaves.close();
+  });
+
   it("sends no report for a world the phone keeps no save of", async () => {
     const guest = await phone({ role: "guest" });
     await keepSave(guest.deviceSaves, await envelope({ worldIdentifier: "w-other" }));

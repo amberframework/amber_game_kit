@@ -1,7 +1,9 @@
 // Saves kept on the phone (design 5.4): IndexedDB database `amber_game_kit`
 // with three object stores, all keyed by `save_id`:
 //   saves          { save_id, room_code, list_of_former_room_codes, save_envelope }
-//   party_copies   the same shape, for other hosts' saves this phone holds
+//   party_copies   the same shape, for other hosts' saves this phone holds;
+//                  a stored copy is replaced only by itself or a descendant,
+//                  so older copies and branches stay as entries of their own
 //   tokens         { save_id, reopen_token?, seat_token? }, never inside an envelope
 // A save record may also carry `is_other_branch: true` and `kept_at_unix_ms`:
 // a copy kept beside the one in play because neither descends from the other
@@ -165,7 +167,36 @@ export class DeviceSaves {
   getSave(saveId) { return this.get(SAVES, saveId); }
   listOfSaves() { return this.all(SAVES); }
   deleteSave(saveId) { return Promise.all([this.remove(SAVES, saveId), this.remove(TOKENS, saveId)]); }
-  putPartyCopy(record) { return this.put(PARTY_COPIES, record); }
+  // Stores a party copy *record* (another host's save this phone holds; kit
+  // issue #11 item 3), following "copies never replace each other without a
+  // tap": it is written over a stored party copy of its world only when it is
+  // the same copy or a descendant of it (isOverwritingRelation), and the
+  // stored entry keeps its save_id. A copy older than every stored copy, or a
+  // branch of them, is stored under a save_id of its own, so both stay.
+  // Answers { outcome, record } with outcome "replaced" (over a stored copy
+  // it descends from, its own save_id first), "stored" (a new entry) or
+  // "already_have" (the same copy is stored).
+  async putPartyCopy(record) {
+    const worldIdentifier = record.save_envelope.world_identifier;
+    const listOfStored = (await this.listOfPartyCopies())
+      .filter((stored) => stored.save_envelope && stored.save_envelope.world_identifier === worldIdentifier);
+    const listOfRelations = [];
+    for (const stored of listOfStored) listOfRelations.push({ stored, relation: await this.compare(record.save_envelope, stored.save_envelope) });
+    const same = listOfRelations.find(({ relation }) => relation === "same");
+    if (same) return { outcome: "already_have", record: same.stored };
+    const ownEntry = listOfRelations.find(({ stored }) => stored.save_id === record.save_id);
+    const overwritten = (ownEntry && isOverwritingRelation(ownEntry.relation) ? ownEntry : null) ||
+      listOfRelations.find(({ relation }) => isOverwritingRelation(relation));
+    if (overwritten) {
+      const replaced = { ...record, save_id: overwritten.stored.save_id };
+      await this.put(PARTY_COPIES, replaced);
+      return { outcome: "replaced", record: replaced };
+    }
+    const isSaveIdTaken = Boolean(ownEntry || (await this.getPartyCopy(record.save_id)));
+    const entry = isSaveIdTaken ? { ...record, save_id: `${record.save_id}-${newSaveId()}` } : record;
+    await this.put(PARTY_COPIES, entry);
+    return { outcome: "stored", record: entry };
+  }
   getPartyCopy(saveId) { return this.get(PARTY_COPIES, saveId); }
   listOfPartyCopies() { return this.all(PARTY_COPIES); }
 
@@ -233,12 +264,15 @@ export class DeviceSaves {
     return this.putSave(record);
   }
 
-  // This phone's newest save of world *worldIdentifier* (most changes, then
-  // the latest written), other branches left out: the copy a joining phone
-  // reports (design 5.4). Null when it keeps none.
+  // This phone's newest copy of world *worldIdentifier* (most changes, then
+  // the latest written) among its saves and the party copies it holds, other
+  // branches left out: the copy a joining phone reports (design 5.4; kit
+  // issue #11 item 3). It may be a party copy: a guest that played on as
+  // host after the first host left holds a newer copy than the one that host
+  // comes back with. Null when it keeps none.
   async findNewestSaveOfWorld(worldIdentifier) {
     let newest = null;
-    for (const record of await this.listOfSaves()) {
+    for (const record of [...(await this.listOfSaves()), ...(await this.listOfPartyCopies())]) {
       const envelope = record.save_envelope;
       if (record.is_other_branch || !envelope || envelope.world_identifier !== worldIdentifier) continue;
       const best = newest && newest.save_envelope;
@@ -248,6 +282,16 @@ export class DeviceSaves {
       }
     }
     return newest;
+  }
+
+  // The save or the party copy stored under *saveId* (a page names its party
+  // copies `party-...`, never a newSaveId()), with isPartyCopy telling which.
+  // Answers { record, isPartyCopy }, or null when neither is stored.
+  async findSaveOrPartyCopy(saveId) {
+    const save = await this.getSave(saveId);
+    if (save) return { record: save, isPartyCopy: false };
+    const partyCopy = await this.getPartyCopy(saveId);
+    return partyCopy ? { record: partyCopy, isPartyCopy: true } : null;
   }
 
   // The save a phone promoted in room *code* as *playerId* writes the adopted
@@ -270,11 +314,23 @@ export class DeviceSaves {
   // *envelope* goes into a new save that takes over the tokens of the host's
   // own save *ownSaveId*, and the host's own copy is kept, unchanged, as an
   // other-branch entry. Answers the new save record.
-  async startFromOfferedCopy({ ownSaveId, envelope, roomCode }) {
+  // *ownSnapshot*, when given, is the host's own copy as it was a moment
+  // before (the writer's record fields, as CoalescedSaveWriter's snapshot()
+  // answers them): it is written to the host's save first, and when that
+  // write is kept apart, the copy kept apart is an other-branch entry too.
+  // The tokens are read before that write, because a write kept apart clears
+  // the stored save's reopen token: the new save always holds the host's
+  // reopen token (kit issue #2, R9-m1). Pass the final copy here rather than
+  // writing it before the call.
+  async startFromOfferedCopy({ ownSaveId, envelope, roomCode, ownSnapshot = null }) {
+    const tokens = ownSaveId ? await this.getTokens(ownSaveId) : null;
+    if (ownSaveId && ownSnapshot) {
+      const written = await this.writeSnapshot(ownSaveId, ownSnapshot);
+      if (written.outcome === "kept_apart") await this.keepAsOtherBranch(written.record.save_id);
+    }
     const own = ownSaveId ? await this.getSave(ownSaveId) : null;
     const record = this.newRecord(envelope, { roomCode, listOfFormerRoomCodes: (own && own.list_of_former_room_codes) || [] });
     await this.putSave(record);
-    const tokens = ownSaveId ? await this.getTokens(ownSaveId) : null;
     if (tokens) {
       await this.putTokens(record.save_id, {
         reopenToken: tokens.reopen_token, seatToken: tokens.seat_token, playerId: tokens.player_id,

@@ -456,6 +456,97 @@ describe("device_saves", () => {
     saves.close();
   });
 
+  // Kit issues #11 item 3 and #2 (R9-m1).
+  function partyCopy(saveEnvelope, saveId = `party-${saveEnvelope.world_identifier}`) {
+    return { save_id: saveId, room_code: "BCDF", list_of_former_room_codes: [], save_envelope: saveEnvelope };
+  }
+
+  it("an older party copy never replaces a newer one; both stay", async () => {
+    const { saves } = await openFresh();
+    const newer = await envelope({ changeCount: 6, stints: [["s1", 0], ["s2", 3]] });
+    const older = await envelope({ changeCount: 2 });
+    expect((await saves.putPartyCopy(partyCopy(newer))).outcome).toBe("stored");
+    const answer = await saves.putPartyCopy(partyCopy(older));
+    expect(answer.outcome).toBe("stored");
+    expect(answer.record.save_id === "party-w-1").toBeFalsy();
+    expect((await saves.getPartyCopy("party-w-1")).save_envelope).toEqual(newer);
+    const listOfCounts = (await saves.listOfPartyCopies()).map((record) => record.save_envelope.change_count).sort();
+    expect(listOfCounts).toEqual([2, 6]);
+    // The same copy again stores nothing; a descendant replaces the copy it descends from, under its save_id.
+    expect((await saves.putPartyCopy(partyCopy(newer))).outcome).toBe("already_have");
+    const newest = await envelope({ changeCount: 9, stints: [["s1", 0], ["s2", 3]] });
+    const replaced = await saves.putPartyCopy(partyCopy(newest));
+    expect([replaced.outcome, replaced.record.save_id]).toEqual(["replaced", "party-w-1"]);
+    expect((await saves.listOfPartyCopies()).map((record) => record.save_envelope.change_count).sort()).toEqual([2, 9]);
+    saves.close();
+  });
+
+  it("a branch party copy is its own entry", async () => {
+    const { saves } = await openFresh();
+    const first = await envelope({ changeCount: 6, stints: [["s1", 0], ["s2", 3]] });
+    const branch = await envelope({ changeCount: 7, stints: [["s1", 0], ["s9", 3]] });
+    await saves.putPartyCopy(partyCopy(first));
+    const answer = await saves.putPartyCopy(partyCopy(branch));
+    expect(answer.outcome).toBe("stored");
+    const listOfStored = await saves.listOfPartyCopies();
+    expect(listOfStored.length).toBe(2);
+    expect((await saves.getPartyCopy("party-w-1")).save_envelope).toEqual(first);
+    expect((await saves.getPartyCopy(answer.record.save_id)).save_envelope).toEqual(branch);
+    // A copy of another world never touches them.
+    await saves.putPartyCopy(partyCopy(await envelope({ worldIdentifier: "w-2" })));
+    expect((await saves.listOfPartyCopies()).length).toBe(3);
+    // A later copy of the branch replaces the branch entry, not the first copy.
+    const branchLater = await envelope({ changeCount: 8, stints: [["s1", 0], ["s9", 3]] });
+    const later = await saves.putPartyCopy(partyCopy(branchLater));
+    expect([later.outcome, later.record.save_id]).toEqual(["replaced", answer.record.save_id]);
+    expect((await saves.getPartyCopy("party-w-1")).save_envelope).toEqual(first);
+    saves.close();
+  });
+
+  it("the newest copy of a world may be a party copy", async () => {
+    const { saves } = await openFresh();
+    await storedSave(saves, await envelope({ changeCount: 4 }));
+    await saves.putPartyCopy(partyCopy(await envelope({ changeCount: 7, stints: [["s1", 0], ["s2", 5]] })));
+    const newest = await saves.findNewestSaveOfWorld("w-1");
+    expect([newest.save_id, newest.save_envelope.change_count]).toEqual(["party-w-1", 7]);
+    expect((await saves.findSaveOrPartyCopy("party-w-1")).isPartyCopy).toBe(true);
+    // A newer save wins over the party copy.
+    const save = await storedSave(saves, await envelope({ changeCount: 12, stints: [["s1", 0], ["s3", 5]] }));
+    expect((await saves.findNewestSaveOfWorld("w-1")).save_id).toBe(save.save_id);
+    expect((await saves.findSaveOrPartyCopy(save.save_id)).isPartyCopy).toBe(false);
+    expect(await saves.findSaveOrPartyCopy("party-none")).toBeNull();
+    saves.close();
+  });
+
+  it("the host keeps its reopen token after playing from an offered copy", async () => {
+    const { saves } = await openFresh();
+    // The host's save is ahead of the copy in play: its final write is kept apart (R9-m1).
+    const own = await storedSave(saves, await envelope({ changeCount: 8, stints: [["a", 0], ["c", 1]] }));
+    await saves.putTokens(own.save_id, { playerId: "p-host", reopenToken: "9999999999.reopen", seatToken: "seat-h" });
+    const ownSnapshot = { room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope({ changeCount: 2, stints: [["a", 0], ["c", 1]] }) };
+    const offered = await envelope({ changeCount: 5, stints: [["a", 0], ["b", 1], ["e", 3]] });
+    const record = await saves.startFromOfferedCopy({ ownSaveId: own.save_id, envelope: offered, roomCode: "BCDF", ownSnapshot });
+    const tokens = await saves.getTokens(record.save_id);
+    expect([tokens.player_id, tokens.reopen_token, tokens.seat_token]).toEqual(["p-host", "9999999999.reopen", "seat-h"]);
+    expect((await saves.getSave(record.save_id)).save_envelope).toEqual(offered);
+    // Both of the host's copies stay, as other-branch entries; only the copy in play holds the token.
+    const listOfBranches = await saves.listOfOtherBranches();
+    expect(listOfBranches.map((branch) => branch.save_envelope.change_count).sort()).toEqual([2, 8]);
+    expect((await saves.getTokens(own.save_id)).reopen_token).toBe("");
+    expect((await saves.getSave(record.save_id)).is_other_branch).toBeFalsy();
+    // A final write that lands on the host's save is written there before the move.
+    const second = await openFresh();
+    const ownToo = await storedSave(second.saves, await envelope({ changeCount: 1, stints: [["a", 0], ["c", 1]] }));
+    await second.saves.putTokens(ownToo.save_id, { reopenToken: "9999999999.second" });
+    const snapshotAhead = { room_code: "BCDF", list_of_former_room_codes: [], save_envelope: await envelope({ changeCount: 2, stints: [["a", 0], ["c", 1]] }) };
+    const moved = await second.saves.startFromOfferedCopy({ ownSaveId: ownToo.save_id, envelope: offered, roomCode: "BCDF", ownSnapshot: snapshotAhead });
+    expect((await second.saves.getTokens(moved.save_id)).reopen_token).toBe("9999999999.second");
+    expect((await second.saves.getSave(ownToo.save_id)).save_envelope.change_count).toBe(2);
+    expect((await second.saves.listOfOtherBranches()).map((branch) => branch.save_id)).toEqual([ownToo.save_id]);
+    saves.close();
+    second.saves.close();
+  });
+
   it("compares copies through the rules when given rules", async () => {
     const calls = [];
     const rules = { compareCopies: (first, second) => { calls.push([first.change_count, second.change_count]); return "same"; } };

@@ -2,7 +2,8 @@
 // of the copy exchange between a joining phone and the host.
 //
 //   1. A phone seated as a guest sends `copy_report` (world id, change count,
-//      stints and when it was written) for its newest save of the room's world.
+//      stints and when it was written) for its newest copy of the room's
+//      world: the newest of its saves and the party copies it holds.
 //   2. The host compares that copy with its own through the rules export
 //      `_compare_copies`. For a `descendant` (the guest is ahead) or a
 //      `branch`, the host page is asked: "<player> has a save of this
@@ -185,8 +186,9 @@ export class CopyExchange {
 
   // --- The joining phone (guest) ---
 
-  // Sends copy_report for this phone's newest save of *worldIdentifier*.
-  // Answers the reported save record, or null when there is none to report.
+  // Sends copy_report for this phone's newest copy of *worldIdentifier*, a
+  // save or a party copy (DeviceSaves#findNewestSaveOfWorld). Answers the
+  // reported record, or null when there is none to report.
   async reportCopy(worldIdentifier) {
     const record = await this.deviceSaves.findNewestSaveOfWorld(worldIdentifier);
     this.reportedSaveId = record ? record.save_id : null;
@@ -204,15 +206,17 @@ export class CopyExchange {
     if (this.isHost() || !this.reportedSaveId) return "ignored";
     let answer = null;
     try { answer = JSON.parse(envelope.body).answer; } catch { return "ignored"; }
-    const record = await this.deviceSaves.getSave(this.reportedSaveId);
-    if (!record) return "ignored";
+    const found = await this.deviceSaves.findSaveOrPartyCopy(this.reportedSaveId);
+    if (!found) return "ignored";
+    const record = found.record;
     if (answer === SEND_YOUR_COPY) {
       this.link.send(COPY_OFFER, { body: JSON.stringify(record.save_envelope) });
       return "offered";
     }
     if (answer === KEEP_YOUR_COPY) {
       this.reportedSaveId = null;
-      const kept = await this.deviceSaves.keepAsOtherBranch(record.save_id);
+      // A party copy already stays apart from every save, as it is.
+      const kept = found.isPartyCopy ? record : await this.deviceSaves.keepAsOtherBranch(record.save_id);
       this.onCopyKept(kept);
       return "kept";
     }
@@ -223,7 +227,8 @@ export class CopyExchange {
   // copy of that world the party copy does not descend from.
   async partyCopyArrived(partyEnvelope) {
     const saveId = this.reportedSaveId;
-    const record = saveId ? await this.deviceSaves.getSave(saveId) : await this.deviceSaves.findNewestSaveOfWorld(partyEnvelope.world_identifier);
+    const found = saveId ? await this.deviceSaves.findSaveOrPartyCopy(saveId) : null;
+    const record = saveId ? (found && found.record) : await this.deviceSaves.findNewestSaveOfWorld(partyEnvelope.world_identifier);
     let newer = null;
     if (record && !record.is_other_branch && record.save_envelope.world_identifier === partyEnvelope.world_identifier) {
       const relation = await this.deviceSaves.compare(record.save_envelope, partyEnvelope);
