@@ -5,7 +5,10 @@
 // and counts a use only once it left the page: link.send answered true on a
 // guest, or the host's own rules accepted it. A welcome and a takeover as host
 // start the tally over, because a use in flight across either may never come
-// back; the next sent use starts it again from the walker's count then.
+// back; the next sent use starts it again from the walker's count then. So the
+// promise "settled means every sent use came back" covers the uses sent since
+// the last reset: a use in flight across a reset is forgotten, and if it lands
+// late it only pushes the count past the tally, which still reads as settled.
 export class OwnUseTally {
   constructor() {
     this.sentCount = null;
@@ -28,9 +31,11 @@ export class OwnUseTally {
   }
 
   // True when every use counted here is in the host's count of this player's
-  // own uses (ownUseCount, null while the page has no walker).
+  // own uses (ownUseCount, null while the page has no walker). Between resets
+  // the count never passes the tally, so >= equals === there; across a reset a
+  // late use from before it lands one past the tally and the page stays settled.
   areUsesAnswered(ownUseCount) {
     if (ownUseCount === null || ownUseCount === undefined) return false;
-    return this.sentCount === null || ownUseCount === this.sentCount;
+    return this.sentCount === null || ownUseCount >= this.sentCount;
   }
 }

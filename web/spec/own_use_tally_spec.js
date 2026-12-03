@@ -71,6 +71,17 @@ describe("sample game own-use tally (issue #5)", () => {
     expect(tally.areUsesAnswered(3)).toBe(true);
   });
 
+  it("a use from before a welcome that lands late leaves the page settled", () => {
+    const tally = new OwnUseTally();
+    tally.noteUse(4, true);
+    tally.welcomeArrived();
+    tally.noteUse(5, true);
+    expect(tally.sentCount).toBe(6);
+    expect(tally.areUsesAnswered(5)).toBe(false);
+    expect(tally.areUsesAnswered(6)).toBe(true);
+    expect(tally.areUsesAnswered(7)).toBe(true);
+  });
+
   it("a page with no walker of its own is not settled", () => {
     expect(new OwnUseTally().areUsesAnswered(null)).toBe(false);
   });
