@@ -1,8 +1,9 @@
 module AmberGameKit::Relay
   # One shared game in relay memory: its code, the world it was opened with,
-  # who is seated (in join order), who hosts, and the latest world the host
-  # sent. Nothing about a room is written to disk; once every phone has been
-  # gone for the room grace period the registry lets it go.
+  # who is seated (in join order), who hosts, which screens watch, and the
+  # latest world the host sent with its order. Nothing about a room is
+  # written to disk; once every phone has been gone for the room grace
+  # period the registry lets it go.
   class Room
     getter code : String
     # The world the room was opened with; reopen and seat tokens are bound to it and to the code.
@@ -13,11 +14,16 @@ module AmberGameKit::Relay
     # Counts host terms; each new host gets a higher number.
     property host_tenure : Int64 = 0
     property latest_world : String = ""
+    # The host's `world_order` for `latest_world`.
+    property latest_world_order : Int64 = 0
     # When the last phone left; nil while anyone is seated.
     property emptied_at : Time::Instant? = nil
     # When the current host was last handed a reopen token.
     property reopen_token_issued_at : Time::Instant
     getter list_of_seats = [] of Seat
+    # Screens watching without a seat (TVs). They never count as players: not
+    # in `empty?`, `list_of_player_ids` or the player cap, and never promoted.
+    getter list_of_watchers = [] of Watcher
     # Every player ever seated while the room has been in memory, plus the
     # players a token-proven reopen named from its save; one of these goes
     # back only to a phone that proves its seat token.
@@ -41,6 +47,10 @@ module AmberGameKit::Relay
       list_of_seats.find { |seat| seat.player_id == player_id }
     end
 
+    def watcher_for(watcher_identifier : String) : Watcher?
+      list_of_watchers.find { |watcher| watcher.watcher_identifier == watcher_identifier }
+    end
+
     def host_seat : Seat?
       seat_for(host_player_id)
     end
@@ -53,11 +63,17 @@ module AmberGameKit::Relay
       list_of_seats.empty?
     end
 
-    # True while a seated phone still has an open socket. A room with none
-    # costs the budget nothing, so whoever comes back to it is admitted like
-    # a new game.
+    # True while a phone sits in the room or a TV watches it; such a room is
+    # an active game under `GameLimits#max_active_games`.
+    def has_a_screen? : Bool
+      !list_of_seats.empty? || !list_of_watchers.empty?
+    end
+
+    # True while a seated phone or a watcher still has an open socket. A room
+    # with none costs the budget nothing, so whoever comes back to it is
+    # admitted like a new game.
     def has_a_live_socket? : Bool
-      list_of_seats.any? { |seat| !seat.socket.closed? }
+      list_of_seats.any? { |seat| !seat.socket.closed? } || list_of_watchers.any? { |watcher| !watcher.socket.closed? }
     end
 
     def list_of_player_ids : Array(String)
@@ -82,6 +98,14 @@ module AmberGameKit::Relay
     def remove_seat(seat : Seat, now : Time::Instant) : Nil
       list_of_seats.delete(seat)
       @emptied_at = now if list_of_seats.empty?
+    end
+
+    # Sends every seated phone and watcher back to the relay: their direct
+    # links ran to a host that is gone, and each one's link to the new host
+    # reports in through `rtc_status` once it opens.
+    def feed_every_screen_through_the_relay : Nil
+      list_of_seats.each { |seat| seat.connection_path = ConnectionPath::RelayOnly }
+      list_of_watchers.each { |watcher| watcher.connection_path = ConnectionPath::RelayOnly }
     end
 
     # Keeps the host role for the player of *departed_seat*, whose socket

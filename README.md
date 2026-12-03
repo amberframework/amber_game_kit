@@ -70,7 +70,7 @@ The relay's limits live in the `game_limits:` section of `relay/config/environme
 
 | Key | Default | What it sets |
 |---|---|---|
-| `max_active_games` | 60 | games with a phone connected; one more gets `full` |
+| `max_active_games` | 60 | games with a phone or TV connected; one more gets `full` |
 | `max_players_per_room` | 4 | phones one room seats |
 | `room_grace_period_minutes` | 15 | how long an empty room stays in memory before the host phone has to reopen it |
 | `host_handoff_grace_seconds` | 8 | how long the host role waits for a host whose socket dropped while another phone is seated (0 hands it over at once) |
@@ -97,7 +97,7 @@ flowchart LR
   class Saves store
 ```
 
-The host phone runs the rules; guests send their actions and draw the host's snapshots. The relay seats phones in rooms and passes messages; it keeps no saves.
+The host phone runs the rules; guests send their actions and draw the host's snapshots. A TV can watch a room without a seat (`watch`) and draws the same snapshots. The relay seats phones in rooms and passes messages; it keeps no saves.
 
 ## Layout
 
@@ -107,7 +107,8 @@ amber_game_kit/
   toolchain.lock.json       every tool pinned by version and sha256
   src/amber_game_kit.cr     rules side (bridge, saves, input, movement, physics); never requires Amber
   src/amber_game_kit/relay  relay base for a game's Amber V2 relay
-  web/kit/                  page modules: rules loader, input, invite, device saves, copy exchange, relay link, probe
+  web/kit/                  page modules: rules loader, input, invite, device saves, copy exchange, relay link,
+                            direct links, snapshot pacer, position hub, probe
   tooling/                  Ruby tools: wasm build, Chrome harness, playtest, soak, budget check, deploy
   spec/  tooling/spec/  web/spec/
   sample_game/              a one-room co-op game CI builds, plays and holds to the budget

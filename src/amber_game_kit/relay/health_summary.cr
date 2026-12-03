@@ -1,7 +1,7 @@
 module AmberGameKit::Relay
   # The one-line health text the deploy check and the playtest read: the
-  # room and game counts against the cap, how guests reach their hosts,
-  # which listener every phone came in on, how much of the CPU budget the
+  # room and game counts against the cap, how guests and TVs reach their hosts,
+  # which listener every phone and TV came in on, how much of the CPU budget the
   # running games use, and how long direct links took to open per path.
   struct HealthSummary
     def initialize(@registry : Registry, @game_name : String)
