@@ -112,3 +112,40 @@ describe("keyboard", () => {
     expect(input.poll().values.use.wasPressed).toBeTruthy();
   });
 });
+
+describe("keyboard shared bindings (config/bindings.json)", () => {
+  const RALLY = [
+    { name: "steer", kind: "axis1" },
+    { name: "throttle", kind: "axis1" },
+    { name: "honk", kind: "button" },
+  ];
+
+  it("gives exactly today's defaults when the game passes no bindings", () => {
+    expect(defaultKeyboardBindings(RALLY, {})).toEqual(defaultKeyboardBindings(RALLY));
+    expect(defaultKeyboardBindings(RALLY).ArrowUp).toEqual([{ action: "throttle", value: 1 }]);
+  });
+
+  it("replaces the keys of each action the file names and keeps the rest", () => {
+    const shared = { actions: { honk: { keys: ["KeyH"] }, steer: { negative: ["KeyQ"], positive: ["KeyE"] } } };
+    const bindings = defaultKeyboardBindings(RALLY, shared);
+    expect(bindings.KeyH).toEqual([{ action: "honk", value: true }]);
+    expect(bindings.Space).toBe(undefined);
+    expect(bindings.ArrowLeft).toBe(undefined);
+    expect(bindings.KeyQ).toEqual([{ action: "steer", value: -1 }]);
+    expect(bindings.ArrowUp).toEqual([{ action: "throttle", value: 1 }]);
+  });
+
+  it("drives the rebound keys through the device", () => {
+    const shared = { actions: { move: { left: ["KeyJ"], right: ["KeyL"], up: ["KeyI"], down: ["KeyK"] }, use: { keys: ["KeyE"] } } };
+    const { input, down } = setUp(MANIFEST, shared);
+    down("KeyL");
+    expect(input.poll().values.move).toEqual({ x: 1, y: 0 });
+    down("KeyE");
+    expect(input.poll().values.use).toEqual({ isHeld: true, wasPressed: true });
+  });
+
+  it("refuses an undeclared action or a direction its kind does not have", () => {
+    expect(() => defaultKeyboardBindings(RALLY, { actions: { hnok: { keys: ["Space"] } } })).toThrow();
+    expect(() => defaultKeyboardBindings(RALLY, { actions: { honk: { negative: ["Space"] } } })).toThrow();
+  });
+});

@@ -67,8 +67,65 @@ jobs:
       - uses: ./.github/actions/kit-toolchain
       - name: crystal-alpha tool format --check
         run: >
-          crystal-alpha tool format --check src spec tooling/relay_load sample_game/src sample_game/spec
+          crystal-alpha tool format --check src spec tooling/relay_load sample_game/src sample_game/spec sample_game/mac
           sample_game/relay/src sample_game/relay/config sample_game/relay/spec
+
+  mac-target:
+    name: Mac target (shell specs, sample game Mac app, unsigned)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Install the kit's shards
+        run: minecart install --frozen
+      - name: Relay socket slot table spec (pure C, no window, no network)
+        run: |
+          mkdir -p build
+          clang -std=c11 -Wall -Wextra -Werror -I mac/native mac/native/game_shell_relay_table.c \
+            mac/native/spec/relay_table_spec.c -o build/relay_table_spec
+          build/relay_table_spec
+      - name: Mac shell specs
+        run: crystal-alpha spec spec/mac
+      # Crystal links only reachable code, so the sample app alone does not prove
+      # the relay and QR paths stay system-only: link the relay smoke, which
+      # reaches them through ShellRelaySocket, and check its libraries offline.
+      - name: Relay smoke links system-only (offline run)
+        run: |
+          mkdir -p build
+          for source in game_shell.m game_shell_relay.m game_shell_relay_table.c; do
+            case "$source" in *.m) language=-fobjc-arc ;; *) language=-std=c11 ;; esac
+            clang "$language" -O2 -Wall -Wextra -Werror -Wno-unused-parameter -arch arm64 -mmacosx-version-min=26.0 \
+              -c "mac/native/$source" -o "build/${source%.*}.o"
+          done
+          MACOSX_DEPLOYMENT_TARGET=26.0 crystal-alpha build spec/mac/live/relay_socket_smoke.cr -o build/relay_socket_smoke_cr \
+            --link-flags "$PWD/build/game_shell.o $PWD/build/game_shell_relay.o $PWD/build/game_shell_relay_table.o"
+          build/relay_socket_smoke_cr --offline
+          otool -L build/relay_socket_smoke_cr
+          if otool -L build/relay_socket_smoke_cr | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/libSystem|/usr/lib/libobjc|/System/Library/Frameworks/)'; then
+            echo "the relay smoke links a library outside the system"; exit 1
+          fi
+      - name: Invite specs (QR modules against the page's makeQr fixtures, join codes, panel layout)
+        run: crystal-alpha spec spec/invite
+      - name: Sample game Mac specs
+        working-directory: sample_game
+        run: |
+          minecart install --frozen
+          crystal-alpha spec spec/mac
+      # build_mac_app.rb refuses a tree with any change or untracked file, so
+      # the receipt names exactly the commit that was built.
+      - name: Build the sample game's Mac app (unsigned)
+        working-directory: sample_game
+        run: |
+          git status --porcelain
+          /usr/bin/ruby ../tooling/build_mac_app.rb --unsigned
+          otool -L "build/mac/Sample Game.app/Contents/MacOS/sample_game"
+      - name: Upload the build receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sample-game-mac-build-receipt
+          path: sample_game/build/mac/BUILD_RECEIPT.json
+          if-no-files-found: error
 
   sample-game:
     name: Sample game build, 3-minute playtest, budget (hosted)

@@ -11,6 +11,10 @@ module AmberGameKit::Bridge
     getter world_identifier : String
     getter world_json : String
     getter party_copy : Saves::SaveEnvelope? = nil
+
+    # The Mac builds one from the room's world and its last party copy.
+    def initialize(@world_identifier : String, @world_json : String, @party_copy : Saves::SaveEnvelope? = nil)
+    end
   end
 
   # What `_adopt_room_world` answers.

@@ -14,6 +14,14 @@
 #
 # Prints a table (measure, value, budget, pass) and exits 1 naming every
 # missed measure; a measure the run file lacks is a miss.
+#
+# A Mac playtest report (report_format amber_game_kit.mac_playtest/1, written by
+# the app under tooling/mac_playtest.rb) is held to tooling/budgets/mac.json,
+# which a game may tighten with config/mac_performance_budget.json: frame work
+# p95, recorder drops, input-to-visible p95 and sample count, rendered frames
+# against the wall clock, run length, stills, and memory growth judged as a
+# least-squares slope over every sample from 20 s, for the live heap and the
+# resident footprint both.
 require_relative "kit_tooling"
 
 module AmberGameKit
@@ -186,6 +194,116 @@ module AmberGameKit
       end
     end
 
+    # The Mac budget: tooling/budgets/mac.json, tightened by the game.
+    class MacBudgetForRun
+      LIST_OF_KEYS = %w[frame_work_p95_ms recorder_dropped_max_percent input_to_visible_p95_ms input_to_visible_min_samples
+                        memory_growth_max_percent rendered_frames_min_percent run_min_seconds stills_min_count].freeze
+      LIST_OF_FLOOR_KEYS = %w[input_to_visible_min_samples rendered_frames_min_percent run_min_seconds stills_min_count].freeze
+
+      attr_reader :limit_by_key
+
+      def initialize(default_budget:, game_budget: nil)
+        @default_budget = default_budget
+        @game_budget = game_budget || {}
+      end
+
+      def perform
+        @limit_by_key = {}
+        LIST_OF_KEYS.each do |key|
+          raise Refusal, "the kit Mac budget has no #{key}" unless @default_budget[key].is_a?(Numeric)
+          @limit_by_key[key] = @default_budget[key]
+        end
+        @game_budget.each do |key, value|
+          next if key.start_with?("note")
+          raise Refusal, "the game Mac budget names #{key}, which is not a Mac budget measure" unless LIST_OF_KEYS.include?(key)
+          raise Refusal, "the game Mac budget's #{key} is not a number" unless value.is_a?(Numeric)
+          is_looser = LIST_OF_FLOOR_KEYS.include?(key) ? value < @limit_by_key[key] : value > @limit_by_key[key]
+          raise Refusal, "the game Mac budget loosens #{key} (#{value} against the kit's #{@limit_by_key[key]}); a game may only tighten" if is_looser
+          @limit_by_key[key] = value
+        end
+        self
+      end
+    end
+
+    # Growth of one memory measure over a run, from a least-squares line
+    # through every sample at or after the warm-up: the fitted rise from the
+    # first such sample to the last, as a percent of the fitted first value.
+    # Nil (a miss) with fewer than 3 samples or a zero or missing value.
+    class MemorySlope
+      WARM_UP_MS = 20_000
+
+      def initialize(list_of_samples, measure)
+        @list_of_samples = list_of_samples
+        @measure = measure
+      end
+
+      def growth_percent
+        points = @list_of_samples.select { |sample| sample.is_a?(Hash) && sample["at_ms"].is_a?(Numeric) && sample["at_ms"] >= WARM_UP_MS }
+        return nil if points.size < 3
+        values = points.map { |sample| sample[@measure] }
+        return nil unless values.all? { |value| value.is_a?(Numeric) && value > 0 }
+        times = points.map { |sample| sample["at_ms"].to_f }
+        mean_time = times.sum / times.size
+        mean_value = values.sum.to_f / values.size
+        spread = times.map { |time| (time - mean_time)**2 }.sum
+        return nil if spread.zero?
+        slope = times.zip(values).map { |time, value| (time - mean_time) * (value - mean_value) }.sum / spread
+        start = mean_value + slope * (times.first - mean_time)
+        return nil unless start > 0
+        (slope * (times.last - times.first) / start * 100.0).round(3)
+      end
+    end
+
+    # Holds a Mac playtest report against a MacBudgetForRun (same table and lines as the browser check).
+    class CheckMacPlaytestAgainstBudget < CheckRunAgainstBudget
+      def initialize(run:, budget:, frames_per_second: 60)
+        super(run: run, budget: budget)
+        @frames_per_second = frames_per_second
+      end
+
+      def perform
+        @list_of_lines = []
+        limit = @budget.limit_by_key
+        frames = @run["frames"].is_a?(Hash) ? @run["frames"] : {}
+        wall_seconds = @run["wall_clock_seconds"]
+        rendered = frames["rendered"]
+        ceiling("frame_work_p95_ms", @run.dig("frame_work_ms", "p95"), limit["frame_work_p95_ms"])
+        ceiling("recorder_dropped_percent", share_percent(frames["dropped_by_recorder"], rendered), limit["recorder_dropped_max_percent"])
+        ceiling("input_to_visible_p95_ms", @run.dig("input_to_rendered_ms", "p95"), limit["input_to_visible_p95_ms"])
+        floor("input_to_visible_samples", @run.dig("input_to_rendered_ms", "count"), limit["input_to_visible_min_samples"])
+        report("input_to_visible_max_ms", @run.dig("input_to_rendered_ms", "max"))
+        expected_frames = wall_seconds.is_a?(Numeric) ? wall_seconds * @frames_per_second : nil
+        floor("rendered_frames_percent", share_percent(rendered, expected_frames), limit["rendered_frames_min_percent"])
+        floor("run_seconds", wall_seconds, limit["run_min_seconds"])
+        floor("stills_written", frames["stills_written"], limit["stills_min_count"])
+        samples = Array(@run["list_of_memory_samples"])
+        ceiling("live_heap_growth_percent", MemorySlope.new(samples, "live_heap_bytes").growth_percent, limit["memory_growth_max_percent"])
+        ceiling("resident_growth_percent", MemorySlope.new(samples, "resident_kib").growth_percent, limit["memory_growth_max_percent"])
+        report("frame_interval_p95_ms", @run.dig("frame_interval_ms", "p95"))
+        report("hitches_over_25_ms", @run.dig("frame_interval_ms", "hitches_over_25_ms"))
+        report("dropped_physics_steps", @run["dropped_physics_steps"])
+        self
+      end
+
+      private
+
+      def share_percent(part, whole)
+        return nil unless part.is_a?(Numeric) && whole.is_a?(Numeric) && whole > 0
+        (part * 100.0 / whole).round(3)
+      end
+
+      def floor(measure, value, limit)
+        verdict = value.is_a?(Numeric) && value >= limit ? "pass" : "fail"
+        @list_of_lines << BudgetLine.new(measure, value.nil? ? "missing" : value, ">= #{limit}", verdict)
+      end
+
+      def report(measure, value)
+        @list_of_lines << BudgetLine.new(measure, value.nil? ? "missing" : value, "reported", "skip")
+      end
+    end
+
+    MAC_REPORT_FORMAT_PREFIX = "amber_game_kit.mac_playtest/".freeze
+
     # The command line: reads the files, builds the budget, prints the table.
     class BudgetCheckCommand
       def initialize(list_of_arguments, game_root:, kit_root: KIT_ROOT, output: $stdout)
@@ -201,6 +319,9 @@ module AmberGameKit
         runner = Tooling.take_option(@list_of_arguments, "--runner", "reference")
         raise Refusal, "--runner takes hosted, reference or local" unless %w[hosted reference local].include?(runner)
         run_path = @list_of_arguments.shift or raise Refusal, "usage: budget_check.rb <run.json> [--budget FILE] [--runner hosted]"
+        run = Tooling.read_json(File.expand_path(run_path, @game_root))
+        return check_mac_report(run, budget_path) if run["report_format"].to_s.start_with?(MAC_REPORT_FORMAT_PREFIX)
+
         budget_path ||= File.join(@game_root, "config", "performance_budget.json")
         game_budget = File.exist?(budget_path) ? Tooling.read_json(budget_path) : nil
         budgets_dir = File.join(@kit_root, "tooling", "budgets")
@@ -210,7 +331,13 @@ module AmberGameKit
           hosted_budget: runner == "hosted" ? Tooling.read_json(File.join(budgets_dir, "hosted_runner.json")) : nil,
           is_hosted: runner == "hosted"
         ).perform
-        check = CheckRunAgainstBudget.new(run: Tooling.read_json(File.expand_path(run_path, @game_root)), budget: budget).perform
+        check = CheckRunAgainstBudget.new(run: run, budget: budget).perform
+        print_verdict(check, runner)
+      end
+
+      private
+
+      def print_verdict(check, runner)
         @output.puts(check.table)
         if check.passed?
           @output.puts("budget: PASS (#{runner} runner)")
@@ -221,6 +348,18 @@ module AmberGameKit
           @output.puts("budget: FAIL, #{check.list_of_missed_lines.size} missed (#{runner} runner)")
         end
         check
+      end
+
+      # A Mac playtest report: tooling/budgets/mac.json, tightened by config/mac_performance_budget.json.
+      def check_mac_report(run, budget_path)
+        budget_path ||= File.join(@game_root, "config", "mac_performance_budget.json")
+        budget = MacBudgetForRun.new(
+          default_budget: Tooling.read_json(File.join(@kit_root, "tooling", "budgets", "mac.json")),
+          game_budget: File.exist?(budget_path) ? Tooling.read_json(budget_path) : nil
+        ).perform
+        config_path = File.join(@game_root, "config", "mac_app.json")
+        frames_per_second = File.exist?(config_path) ? Tooling.read_json(config_path).fetch("frames_per_second", 60) : 60
+        print_verdict(CheckMacPlaytestAgainstBudget.new(run: run, budget: budget, frames_per_second: frames_per_second).perform, "mac")
       end
     end
   end
