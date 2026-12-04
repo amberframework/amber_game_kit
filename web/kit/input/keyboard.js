@@ -8,7 +8,13 @@
 //   axis1: value a number; held keys add up, clamped to -1..1
 //   button: value true
 // A game overrides any part with web/game_config.js `keyboardBindings`, which
-// replace the defaults code by code.
+// replace the defaults code by code, or passes its shared bindings file
+// (config/bindings.json, the same file the Mac build reads), which replaces
+// the keys of each action it names and leaves every other action on its
+// defaults:
+//   { "actions": { "steer": { "negative": ["ArrowLeft"], "positive": ["ArrowRight"] },
+//                  "move": { "left": [...], "right": [...], "up": [...], "down": [...] },
+//                  "honk": { "keys": ["Space", "Enter"] } } }
 
 const ARROWS_AND_WASD = {
   ArrowRight: [1, 0], KeyD: [1, 0],
@@ -35,7 +41,39 @@ export function defaultKeyboardBindings(manifest, overrides = {}) {
   const primary = listOfButtons.find((action) => action.name !== "menu");
   if (primary) { bind("Space", primary.name, true); bind("Enter", primary.name, true); }
   if (listOfButtons.some((action) => action.name === "menu")) bind("Escape", "menu", true);
+  if (overrides && typeof overrides.actions === "object" && overrides.actions !== null) {
+    return withSharedBindings(bindings, manifest, overrides.actions);
+  }
   return { ...bindings, ...overrides };
+}
+
+// The value each direction of a shared bindings file pushes, by action kind.
+const DIRECTION_VALUES = {
+  axis1: { negative: -1, positive: 1 },
+  axis2: { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] },
+  button: { keys: true },
+};
+
+// The defaults with each action the shared file names given its keys instead.
+// A direction the action's kind does not have, or an action the game does not
+// declare, throws with its name, as the Mac build stops on an unknown key.
+export function withSharedBindings(defaults, manifest, actions) {
+  const kindByAction = Object.fromEntries(manifest.map(({ name, kind }) => [name, kind]));
+  const bindings = {};
+  for (const [code, listOfBindings] of Object.entries(defaults)) {
+    const kept = listOfBindings.filter(({ action }) => !(action in actions));
+    if (kept.length) bindings[code] = kept;
+  }
+  for (const [action, byDirection] of Object.entries(actions)) {
+    const kind = kindByAction[action];
+    if (!kind) throw new Error(`bindings name the action ${action}, which the game does not declare`);
+    for (const [direction, listOfCodes] of Object.entries(byDirection)) {
+      const values = DIRECTION_VALUES[kind] || {};
+      if (!(direction in values)) throw new Error(`bindings give ${action} (${kind}) the direction ${direction}`);
+      for (const code of listOfCodes) (bindings[code] ||= []).push({ action, value: values[direction] });
+    }
+  }
+  return bindings;
 }
 
 export class KeyboardDevice {
