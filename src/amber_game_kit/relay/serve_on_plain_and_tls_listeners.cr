@@ -54,8 +54,12 @@ module AmberGameKit::Relay
       amber_server.handler.prepare_pipelines
       plain_address = Amber::Server.bind_tcp_listener(http_server, plain_host, plain_port,
         settings.port_reuse, settings.server.tcp_nodelay?)
+      # The listener is a plain HTTP::Server, which speaks HTTP/1.1 only, so
+      # ALPN offers http/1.1 alone; Amber's default list offers h2 first, and
+      # a client that took it (every browser, curl) would get HTTP/1.1 bytes.
       tls_address = Amber::TLS::Backend.bind_listener(http_server, tls_listener.host, tls_listener.port,
-        tls_listener.key_file, tls_listener.cert_file, settings.port_reuse, settings.server.tcp_nodelay?)
+        tls_listener.key_file, tls_listener.cert_file, settings.port_reuse, settings.server.tcp_nodelay?,
+        list_of_alpn_protocols: Amber::TLS::LIST_OF_HTTP1_ALPN_PROTOCOLS)
       registry.tls_listener_port = tls_address.port
       {plain_address, tls_address}
     end
