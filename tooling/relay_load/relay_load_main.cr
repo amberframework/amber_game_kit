@@ -45,10 +45,11 @@ OptionParser.parse do |parser|
   parser.on("--strain-p99-ms N", "stop at a step whose 99th-percentile delivery (positions and worlds) passes N ms") do |value|
     settings.delivery_p99_limit_ms = value.to_f
   end
-  parser.on("--strain-on-loss", "stop at a step in which any relayed position or world went missing") do
-    settings.is_strained_by_message_loss = true
+  parser.on("--strain-on-loss", "stop at a step in which any relayed position or world went missing or stayed undelivered, a phone left for good, or nothing was delivered") do
+    settings.strains_on_message_loss = true
   end
   parser.on("--latency-limit-ms N", "the p95 position and world limit (default 100)") { |value| settings.latency_limit_ms = value.to_f }
+  parser.on("--drain-seconds N", "after each step, how long the relay has to pass on the last messages before missing ones count as undelivered (default 1)") { |value| settings.drain_seconds = value.to_f }
   parser.on("--warmup-seconds N", "the pause after a step's games open, before it is measured (default 5)") { |value| settings.warmup_seconds = value.to_i }
   parser.on("--world-bytes N", "the padding in each world snapshot (default 2500)") { |value| settings.world_bytes = value.to_i }
   parser.on("--steps LIST", "comma-separated game counts") { |value| settings.list_of_game_steps = value.split(',').map(&.to_i) }

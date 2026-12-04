@@ -33,11 +33,13 @@ describe RelayLoad::RampGamesUntilTheRelayStrains do
         settings.position_form = "compact"
         settings.positions_per_second = 6.0
         settings.delivery_p99_limit_ms = 10_000.0
-        settings.is_strained_by_message_loss = true
+        settings.strains_on_message_loss = true
         RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
         line = KitRelayForSpec.list_of_step_lines(report_path).first
         line.messages_lost.should eq(0)
         line.games_with_lost_messages.should eq(0)
+        line.messages_undelivered.should eq(0)
+        line.phones_gone.should eq(0)
         line.delivery_samples.should be > 0
         line.delivery_p99_ms.should be >= 0.0
         (line.measured_to_unix_s - line.measured_from_unix_s).should be_close(2.0, 0.5)
@@ -55,13 +57,48 @@ describe RelayLoad::RampGamesUntilTheRelayStrains do
         settings = relay.run_settings([1, 2], report_path, step_seconds: 2)
         # The kit allows 20 positions a second (40 at once); 60 a second overruns it.
         settings.positions_per_second = 60.0
-        settings.is_strained_by_message_loss = true
+        settings.strains_on_message_loss = true
         RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
         list_of_lines = KitRelayForSpec.list_of_step_lines(report_path)
         list_of_lines.size.should eq(1)
         list_of_lines.first.messages_lost.should be > 0
         list_of_lines.first.games_with_lost_messages.should eq(1)
         File.read(report_path).should contain(%("reason":"message_loss"))
+      ensure
+        relay.close
+        File.delete?(report_path)
+      end
+    end
+
+    it "counts compact positions the relay dropped past their allowance as lost" do
+      relay = KitRelayForSpec.new
+      report_path = File.tempname("relay_load_kit_dropped_compact", ".jsonl")
+      begin
+        settings = relay.run_settings([1], report_path, step_seconds: 2)
+        settings.position_form = "compact"
+        settings.positions_per_second = 60.0
+        settings.strains_on_message_loss = true
+        RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
+        KitRelayForSpec.list_of_step_lines(report_path).first.messages_lost.should be > 0
+      ensure
+        relay.close
+        File.delete?(report_path)
+      end
+    end
+
+    it "counts deliveries a relay never made as undelivered, though no later message shows a gap" do
+      relay = KitRelayForSpec.new(swallows_positions: true)
+      report_path = File.tempname("relay_load_kit_undelivered", ".jsonl")
+      begin
+        settings = relay.run_settings([1], report_path, step_seconds: 2)
+        settings.position_form = "compact"
+        settings.positions_per_second = 6.0
+        settings.strains_on_message_loss = true
+        RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
+        line = KitRelayForSpec.list_of_step_lines(report_path).first
+        line.messages_lost.should eq(0)
+        line.messages_undelivered.should be > 0
+        File.read(report_path).should contain(%("reason":"message_undelivered"))
       ensure
         relay.close
         File.delete?(report_path)

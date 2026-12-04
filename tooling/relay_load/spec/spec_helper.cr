@@ -60,12 +60,17 @@ class KitRelayForSpec
   getter relay_url : String
   @server : HTTP::Server
 
-  def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new)
+  # *swallows_positions*: a relay that takes every `position` and passes none
+  # on, as one that stalled would, so no later message shows a gap.
+  def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new, swallows_positions : Bool = false)
     message_kind_set = AmberGameKit::Relay::MessageKindSet.for_game(game_limits)
     @registry = AmberGameKit::Relay::Registry.new(message_kind_set, game_limits, secret_key_base: SECRET_KEY_BASE)
     registry = @registry
     handler = HTTP::WebSocketHandler.new do |socket, _context|
-      socket.on_message { |message| KitRelayForSpec.hand_over(registry, socket, message) }
+      socket.on_message do |message|
+        next if swallows_positions && message.includes?(%("kind":"position"))
+        KitRelayForSpec.hand_over(registry, socket, message)
+      end
       socket.on_close { registry.release(socket) }
     end
     @server = HTTP::Server.new([handler] of HTTP::Handler)
@@ -127,6 +132,8 @@ class KitRelayForSpec
     getter screens : Int32 = -1
     getter screens_on_channel : Int32 = -1
     getter messages_lost : Int32 = -1
+    getter messages_undelivered : Int32 = -1
+    getter phones_gone : Int32 = -1
     getter games_with_lost_messages : Int32 = -1
     getter delivery_p99_ms : Float64 = -1.0
     getter delivery_samples : Int32 = -1
