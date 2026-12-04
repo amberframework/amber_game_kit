@@ -126,6 +126,12 @@ class KitRelayForSpec
     getter handshake_samples : Int32 = -1
     getter screens : Int32 = -1
     getter screens_on_channel : Int32 = -1
+    getter messages_lost : Int32 = -1
+    getter games_with_lost_messages : Int32 = -1
+    getter delivery_p99_ms : Float64 = -1.0
+    getter delivery_samples : Int32 = -1
+    getter measured_from_unix_s : Float64 = -1.0
+    getter measured_to_unix_s : Float64 = -1.0
   end
 
   # Waits until the block is true or *timeout* passes.

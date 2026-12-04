@@ -25,6 +25,49 @@ describe RelayLoad::RampGamesUntilTheRelayStrains do
       end
     end
 
+    it "reports no lost messages, a p99 delivery and the measured stretch when the relay passes everything on" do
+      relay = KitRelayForSpec.new
+      report_path = File.tempname("relay_load_kit_loss", ".jsonl")
+      begin
+        settings = relay.run_settings([2], report_path, step_seconds: 2)
+        settings.position_form = "compact"
+        settings.positions_per_second = 6.0
+        settings.delivery_p99_limit_ms = 10_000.0
+        settings.is_strained_by_message_loss = true
+        RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
+        line = KitRelayForSpec.list_of_step_lines(report_path).first
+        line.messages_lost.should eq(0)
+        line.games_with_lost_messages.should eq(0)
+        line.delivery_samples.should be > 0
+        line.delivery_p99_ms.should be >= 0.0
+        (line.measured_to_unix_s - line.measured_from_unix_s).should be_close(2.0, 0.5)
+        File.read(report_path).should_not contain(%("verdict"))
+      ensure
+        relay.close
+        File.delete?(report_path)
+      end
+    end
+
+    it "counts positions the relay dropped past their allowance as lost, and stops the ramp there" do
+      relay = KitRelayForSpec.new
+      report_path = File.tempname("relay_load_kit_dropped", ".jsonl")
+      begin
+        settings = relay.run_settings([1, 2], report_path, step_seconds: 2)
+        # The kit allows 20 positions a second (40 at once); 60 a second overruns it.
+        settings.positions_per_second = 60.0
+        settings.is_strained_by_message_loss = true
+        RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
+        list_of_lines = KitRelayForSpec.list_of_step_lines(report_path)
+        list_of_lines.size.should eq(1)
+        list_of_lines.first.messages_lost.should be > 0
+        list_of_lines.first.games_with_lost_messages.should eq(1)
+        File.read(report_path).should contain(%("reason":"message_loss"))
+      ensure
+        relay.close
+        File.delete?(report_path)
+      end
+    end
+
     it "opens every guest's direct link through direct_link_signal and rtc_status" do
       relay = KitRelayForSpec.new
       report_path = File.tempname("relay_load_kit_p2p", ".jsonl")

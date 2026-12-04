@@ -178,6 +178,12 @@ module RelayLoad
     # the 100 ms limit.
     property position_allowance_ms : Float64 = 0.0
     property latency_limit_ms : Float64 = 100.0
+    # The ramp stops at a step whose 99th-percentile delivery (positions and
+    # worlds together) passes this; 0 leaves it out.
+    property delivery_p99_limit_ms : Float64 = 0.0
+    # Whether the ramp stops at a step in which any relayed position or world
+    # went missing.
+    property? is_strained_by_message_loss : Bool = false
     # The relay plus Caddy (when there is one), as a share of one core.
     property cpu_limit_percent : Float64 = 80.0
     # The generator's own CPU (all threads) past which it, not the relay, is
@@ -314,6 +320,20 @@ module RelayLoad
     @list_of_handshake_latencies = [] of Float64
     # Relay messages (both ways) by the shape of the game they belong to.
     @messages_by_shape = Hash(GameShape, Int64).new(0_i64)
+    # Positions and worlds that never arrived, by game number.
+    @lost_messages_by_game = Hash(Int32, Int64).new(0_i64)
+    @out_of_order_messages = 0_i64
+
+    # *count* positions or worlds of game *game_number* skipped by one phone.
+    def record_lost_messages(game_number : Int32, count : Int64) : Nil
+      return unless count.positive?
+      @lock.synchronize { @lost_messages_by_game[game_number] += count }
+    end
+
+    # A position or world no newer than the last one of its stream.
+    def record_out_of_order_message : Nil
+      @lock.synchronize { @out_of_order_messages += 1 }
+    end
 
     def record_received(byte_count : Int32, shape : GameShape) : Nil
       @lock.synchronize do
@@ -374,12 +394,15 @@ module RelayLoad
       @lock.synchronize do
         counts = TrafficCounts.new(@list_of_position_latencies, @list_of_world_latencies, @list_of_signal_latencies,
           @list_of_handshake_latencies, @messages_received, @bytes_received, @messages_sent, @bytes_sent,
-          @refused_games, @messages_by_shape, @rejoins_welcomed, @rejoins_seat_proven, @rejoins_turned_away)
+          @refused_games, @messages_by_shape, @rejoins_welcomed, @rejoins_seat_proven, @rejoins_turned_away,
+          @lost_messages_by_game, @out_of_order_messages)
         @list_of_position_latencies = [] of Float64
         @list_of_world_latencies = [] of Float64
         @list_of_signal_latencies = [] of Float64
         @list_of_handshake_latencies = [] of Float64
         @messages_by_shape = Hash(GameShape, Int64).new(0_i64)
+        @lost_messages_by_game = Hash(Int32, Int64).new(0_i64)
+        @out_of_order_messages = 0_i64
         @messages_received = @bytes_received = @messages_sent = @bytes_sent = 0_i64
         counts
       end
@@ -400,7 +423,9 @@ module RelayLoad
     messages_by_shape : Hash(GameShape, Int64),
     rejoins_welcomed : Int32,
     rejoins_seat_proven : Int32,
-    rejoins_turned_away : Int32
+    rejoins_turned_away : Int32,
+    lost_messages_by_game : Hash(Int32, Int64),
+    out_of_order_messages : Int64
 
   # The data of an offer, answer or candidate batch the generator
   # sends. Sizes follow the browser's: a data-channel offer of about 1.5 to 3
@@ -508,6 +533,36 @@ module RelayLoad
     include JSON::Serializable
     @[JSON::Field(key: "t")]
     getter sent_at_ms : Float64 = -1.0
+    # The sender's running count of this kind (`n`), or -1 when it has none.
+    @[JSON::Field(key: "n")]
+    getter sequence_number : Int64 = -1
+  end
+
+  # The last sequence number heard on each stream (one sender's positions,
+  # or one game's worlds) by one phone, so a number that skips ahead shows
+  # how many messages of that stream never arrived.
+  #
+  # ```
+  # ledger = RelayLoad::StreamGapLedger.new
+  # ledger.missing_before("position:load-0-h", 1) # => 0
+  # ledger.missing_before("position:load-0-h", 4) # => 2
+  # ledger.missing_before("position:load-0-h", 3) # => nil
+  # ```
+  class StreamGapLedger
+    @last_number_by_stream = {} of String => Int64
+    @lock = Mutex.new
+
+    # How many messages of *stream_key* were skipped right before *number*:
+    # 0 when it follows the last one heard (or is the first heard), nil when
+    # it is not newer than the last one (a repeat, or out of order).
+    def missing_before(stream_key : String, number : Int64) : Int64?
+      @lock.synchronize do
+        last_number = @last_number_by_stream[stream_key]?
+        return nil if last_number && number <= last_number
+        @last_number_by_stream[stream_key] = number
+        last_number ? number - last_number - 1 : 0_i64
+      end
+    end
   end
 
   # An offer's link attempt (1, or 2 for the TURN-only retry), and whether
@@ -546,10 +601,12 @@ module RelayLoad
     @code = ""
     @seat_token = ""
     @reopen_token = ""
+    # Which positions and worlds this phone has heard, so a skipped one counts as lost.
+    @stream_gap_ledger = StreamGapLedger.new
 
     # *world_body* makes the world a host opens (or reopens) its room with.
     def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @player_id : String, @world_identifier : String,
-                   @game_shape : GameShape, is_host : Bool, @world_body : Proc(String))
+                   @game_shape : GameShape, is_host : Bool, @world_body : Proc(String), @game_number : Int32 = 0)
       @is_hosting = Atomic(Bool).new(is_host)
       @socket = RelayLoad.open_websocket(URI.parse(@settings.relay_url), @settings.ca_file, @settings.tcp_nodelay?)
       listen_to(@socket)
@@ -713,7 +770,7 @@ module RelayLoad
       when "reopen_token"               then keep_reopen_token(envelope.reopen_token)
       when "refused", "full", "no_room" then take_refusal
       when "snapshot"                   then record_world(envelope.body, received_at)
-      when "position"                   then record_position(envelope.body, received_at)
+      when "position"                   then record_position(envelope.body, envelope.player_id, received_at)
       when "direct_link_signal"
         record_signal(envelope.body, received_at)
         hand_to_handler(envelope, received_at)
@@ -784,18 +841,40 @@ module RelayLoad
     end
 
     private def record_world(body : String, received_at : Float64) : Nil
-      stamp = StampedBody.from_json(body).sent_at_ms
+      world = StampedBody.from_json(body)
+      stamp = world.sent_at_ms
       @traffic_log.record_world_latency(received_at - stamp) if stamp >= 0
+      # One count per game, kept across host changes, so the game is the stream.
+      check_sequence("snapshot", world.sequence_number)
     end
 
-    private def record_position(body : String, received_at : Float64) : Nil
+    # A compact position carries its send time at index 5 and its sequence
+    # number at index 6; a keyed one in `t` and `n`.
+    private def record_position(body : String, sender_id : String, received_at : Float64) : Nil
       if body.starts_with?('[')
         position = Array(String | Float64 | Int64).from_json(body)
         stamp = position[5]?
         @traffic_log.record_position_latency(received_at - stamp.to_f) if stamp.is_a?(Float64 | Int64)
+        sequence_number = position[6]?
+        check_sequence("position:#{sender_id}", sequence_number) if sequence_number.is_a?(Int64)
       else
-        stamp = StampedBody.from_json(body).sent_at_ms
+        position = StampedBody.from_json(body)
+        stamp = position.sent_at_ms
         @traffic_log.record_position_latency(received_at - stamp) if stamp >= 0
+        check_sequence("position:#{sender_id}", position.sequence_number)
+      end
+    end
+
+    # Counts the positions or worlds of *stream_key* skipped before
+    # *sequence_number*, or one out of order; a body with no number (-1) is
+    # not counted.
+    private def check_sequence(stream_key : String, sequence_number : Int64) : Nil
+      return if sequence_number < 0
+      missing = @stream_gap_ledger.missing_before(stream_key, sequence_number)
+      if missing
+        @traffic_log.record_lost_messages(@game_number, missing)
+      else
+        @traffic_log.record_out_of_order_message
       end
     end
   end
@@ -825,6 +904,9 @@ module RelayLoad
     @list_of_relay_fed_player_ids : Array(String)
     @offer_sent_at_by_player_id = {} of String => Float64
     @offer_lock = Mutex.new
+    # Worlds sent to the relay so far, whichever phone hosted them; each
+    # world carries its number (`n`) so guests can tell one went missing.
+    @world_count = Atomic(Int64).new(0_i64)
 
     def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @game_number : Int32)
       @link_plan = @settings.link_plan_for(@game_number)
@@ -886,7 +968,7 @@ module RelayLoad
 
     private def seat_phone(seat_index : Int32, list_of_seated : Array(SimulatedScreen)) : SimulatedScreen
       phone = SimulatedScreen.new(@settings, @traffic_log, RunSettings.player_id_for(@game_number, seat_index),
-        @world_identifier, @game_shape, seat_index.zero?, ->world_body)
+        @world_identifier, @game_shape, seat_index.zero?, ->opening_world_body, @game_number)
       list_of_seated << phone
       phone.on_relay_event { |envelope, received_at| react(phone, envelope, received_at) }
       phone.listen
@@ -996,16 +1078,20 @@ module RelayLoad
       every = (1.0 / @settings.positions_per_second).seconds
       sleep (every.total_seconds * Random.rand).seconds
       step = 0
+      # Counts only the positions sent to the relay, so a receiver that sees
+      # a number skip knows the relay lost the ones between.
+      sequence_number = 0_i64
       until phone.stopped?
         step += 1
         if relay_needs_position_from?(phone)
+          sequence_number += 1
           walk_x = (40.0 + (step % 120) * 1.2 + seat * 8).round(1)
           walk_y = (60.0 + seat * 10).round(1)
           stamp = RelayLoad.milliseconds_since_start.round(1)
           body = if @settings.compact?
-                   %([#{@settings.place_name.to_json},#{walk_x},#{walk_y},"r",1,#{stamp}])
+                   %([#{@settings.place_name.to_json},#{walk_x},#{walk_y},"r",1,#{stamp},#{sequence_number}])
                  else
-                   {place: @settings.place_name, x: walk_x, y: walk_y, facing: "right", moving: true, t: stamp}.to_json
+                   {place: @settings.place_name, x: walk_x, y: walk_y, facing: "right", moving: true, t: stamp, n: sequence_number}.to_json
                  end
           phone.say("position", body)
         end
@@ -1020,13 +1106,19 @@ module RelayLoad
       until phone.stopped?
         rate = has_relay_fed_guests? ? @settings.snapshots_per_second : @settings.snapshots_per_second_all_channel
         sleep (1.0 / rate).seconds
-        phone.say("snapshot", world_body) if phone.hosting?
+        phone.say("snapshot", world_body(@world_count.add(1) + 1)) if phone.hosting?
       end
     end
 
-    private def world_body : String
+    # The world a host opens or reopens its room with: the last number sent,
+    # since the relay keeps it rather than passing it on as a new snapshot.
+    private def opening_world_body : String
+      world_body(@world_count.get)
+    end
+
+    private def world_body(sequence_number : Int64) : String
       stamp = RelayLoad.milliseconds_since_start.round(1)
-      %({"t":#{stamp},"pad":"#{"w" * @settings.world_bytes}"})
+      %({"t":#{stamp},"n":#{sequence_number},"pad":"#{"w" * @settings.world_bytes}"})
     end
   end
 
@@ -1103,7 +1195,10 @@ module RelayLoad
                 relay_only_screen_share: @settings.relay_only_screen_share,
                 relay_only_screen_share_counts: @settings.screen_share_unit,
                 game_offset: @settings.game_offset, workers: @settings.worker_count,
-                tcp_nodelay: @settings.tcp_nodelay? ? "on" : "off"}.to_json
+                tcp_nodelay: @settings.tcp_nodelay? ? "on" : "off", world_bytes: @settings.world_bytes,
+                step_seconds: @settings.step_seconds, warmup_seconds: @settings.warmup_seconds,
+                latency_limit_ms: @settings.latency_limit_ms, delivery_p99_limit_ms: @settings.delivery_p99_limit_ms,
+                strain_on_loss: @settings.is_strained_by_message_loss?}.to_json
       write_line(report, header)
       last_healthy_step = 0
       @settings.list_of_game_steps.each do |target|
@@ -1174,9 +1269,15 @@ module RelayLoad
       caddy_before = ProcessUsage.read(@settings.caddy_pid)
       generator_before = ProcessUsage.read(Process.pid.to_i64)
       started = Time.instant
+      measured_from = Time.utc
       sleep @settings.step_seconds.seconds
       elapsed = (Time.instant - started).total_seconds
       counts = @traffic_log.take_counts
+      measured_to = Time.utc
+      # A message lost while games opened or during the warmup is still lost:
+      # the step's loss counts cover everything since the last step.
+      lost_messages_by_game = counts.lost_messages_by_game.merge(opening.lost_messages_by_game) { |_, measured, opened| measured + opened }
+      list_of_delivery_latencies = counts.list_of_position_latencies + counts.list_of_world_latencies
       list_of_signal_latencies = opening.list_of_signal_latencies + counts.list_of_signal_latencies
       list_of_handshake_latencies = opening.list_of_handshake_latencies + counts.list_of_handshake_latencies
       relay_after = ProcessUsage.read(@settings.relay_pid)
@@ -1198,17 +1299,34 @@ module RelayLoad
         "relay_in_kib_per_s"       => (counts.bytes_sent / elapsed / 1024).round(1),
         "position_p50_ms"          => percentile(counts.list_of_position_latencies, 0.50),
         "position_p95_ms"          => percentile(counts.list_of_position_latencies, 0.95),
+        "position_p99_ms"          => percentile(counts.list_of_position_latencies, 0.99),
         "position_samples"         => counts.list_of_position_latencies.size,
         # Only relay-fed screens get worlds from the relay.
-        "world_p50_ms"       => percentile(counts.list_of_world_latencies, 0.50),
-        "world_p95_ms"       => percentile(counts.list_of_world_latencies, 0.95),
-        "world_samples"      => counts.list_of_world_latencies.size,
-        "signal_p95_ms"      => percentile(list_of_signal_latencies, 0.95),
-        "signal_samples"     => list_of_signal_latencies.size,
-        "handshake_p95_ms"   => percentile(list_of_handshake_latencies, 0.95),
-        "handshake_samples"  => list_of_handshake_latencies.size,
-        "screens"            => @list_of_games.sum(&.screen_count),
-        "screens_on_channel" => @list_of_games.sum(&.screens_on_channel),
+        "world_p50_ms"  => percentile(counts.list_of_world_latencies, 0.50),
+        "world_p95_ms"  => percentile(counts.list_of_world_latencies, 0.95),
+        "world_p99_ms"  => percentile(counts.list_of_world_latencies, 0.99),
+        "world_samples" => counts.list_of_world_latencies.size,
+        # Positions and worlds together, each from its send to its arrival.
+        "delivery_p50_ms"  => percentile(list_of_delivery_latencies, 0.50),
+        "delivery_p99_ms"  => percentile(list_of_delivery_latencies, 0.99),
+        "delivery_max_ms"  => (list_of_delivery_latencies.max? || 0.0).round(1),
+        "delivery_samples" => list_of_delivery_latencies.size,
+        # Positions and worlds a phone never heard (its stream's number
+        # skipped them), since the last step's measurement ended, and the
+        # games they belong to.
+        "messages_lost"            => lost_messages_by_game.values.sum.to_i32,
+        "games_with_lost_messages" => lost_messages_by_game.size,
+        "messages_out_of_order"    => (counts.out_of_order_messages + opening.out_of_order_messages).to_i32,
+        # The measured stretch on the wall clock, so a sampler on the relay's
+        # machine can be read over the same seconds.
+        "measured_from_unix_s" => measured_from.to_unix_ms / 1000.0,
+        "measured_to_unix_s"   => measured_to.to_unix_ms / 1000.0,
+        "signal_p95_ms"        => percentile(list_of_signal_latencies, 0.95),
+        "signal_samples"       => list_of_signal_latencies.size,
+        "handshake_p95_ms"     => percentile(list_of_handshake_latencies, 0.95),
+        "handshake_samples"    => list_of_handshake_latencies.size,
+        "screens"              => @list_of_games.sum(&.screen_count),
+        "screens_on_channel"   => @list_of_games.sum(&.screens_on_channel),
         # Phones that came back after their socket closed, since the run
         # began: welcomed (and of those, the relay took the seat token as
         # proof), or turned away.
@@ -1253,6 +1371,10 @@ module RelayLoad
       return "generator_cpu" if generator_cpu >= @settings.generator_cpu_limit_percent
       return "position_latency" if position_p95 > @settings.latency_limit_ms + @settings.position_allowance_ms
       return "world_latency" if world_p95 > @settings.latency_limit_ms
+      delivery_p99 = line["delivery_p99_ms"].as?(Float64) || 0.0
+      return "delivery_p99" if @settings.delivery_p99_limit_ms > 0 && delivery_p99 > @settings.delivery_p99_limit_ms
+      messages_lost = line["messages_lost"].as?(Int32) || 0
+      return "message_loss" if @settings.is_strained_by_message_loss? && messages_lost > 0
     end
 
     private def percentile(list_of_values : Array(Float64), fraction : Float64) : Float64

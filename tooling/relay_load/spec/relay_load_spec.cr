@@ -57,3 +57,34 @@ describe RelayLoad::RampGamesUntilTheRelayStrains do
     end
   end
 end
+
+describe RelayLoad::StreamGapLedger do
+  describe "#missing_before" do
+    it "counts nothing for a stream's first number or the next one" do
+      ledger = RelayLoad::StreamGapLedger.new
+      ledger.missing_before("position:load-0-h", 5).should eq(0)
+      ledger.missing_before("position:load-0-h", 6).should eq(0)
+    end
+
+    it "counts the numbers a stream skipped" do
+      ledger = RelayLoad::StreamGapLedger.new
+      ledger.missing_before("snapshot", 1)
+      ledger.missing_before("snapshot", 4).should eq(2)
+    end
+
+    it "answers nil for a repeat or an older number, and keeps the newest" do
+      ledger = RelayLoad::StreamGapLedger.new
+      ledger.missing_before("snapshot", 3)
+      ledger.missing_before("snapshot", 3).should be_nil
+      ledger.missing_before("snapshot", 2).should be_nil
+      ledger.missing_before("snapshot", 4).should eq(0)
+    end
+
+    it "keeps each stream apart" do
+      ledger = RelayLoad::StreamGapLedger.new
+      ledger.missing_before("position:load-0-h", 10)
+      ledger.missing_before("position:load-0-g1", 1).should eq(0)
+      ledger.missing_before("position:load-0-h", 11).should eq(0)
+    end
+  end
+end
