@@ -30,7 +30,7 @@ module AmberGameKit::Mac
     end
 
     def status : RelaySocketStatus
-      RelaySocketStatus.new(@state, @close_code, 0, @state.closed? ? 0x0304 : 0, @last_pong_age_ms)
+      RelaySocketStatus.new(@state, @close_code, 0, @state.closed? ? 0x0304 : 0, @last_pong_age_ms, 0)
     end
 
     def ping : Nil

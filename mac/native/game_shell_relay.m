@@ -31,6 +31,7 @@ static double now_ms(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_R
 @property(nonatomic) int32_t errorCode;
 @property(nonatomic) int32_t negotiatedTlsVersion;
 @property(nonatomic) double lastPongAtMs; // < 0 before the first pong
+@property(nonatomic) int32_t pongsReceived;
 @property(nonatomic, strong) NSMutableArray<NSData *> *queue;
 @property(nonatomic) int64_t queuedBytes;
 @property(nonatomic) BOOL isAbandoned;
@@ -52,12 +53,29 @@ static GSRelayConnection *gConnectionBySlot[GS_RELAY_SLOT_COUNT + 1];
 static GameShellRelayCounters gRelayCounters;
 static id gWakeObserver = nil;
 
+// The Crystal side (lib LibGameShell) mirrors these layouts; spec/mac/relay/lib_game_shell_layout_spec.cr checks the same sizes.
+_Static_assert(sizeof(GameShellRelayStatus) == 28, "GameShellRelayStatus layout changed: update LibGameShell::RelayStatus");
+_Static_assert(sizeof(GameShellRelayCounters) == 112, "GameShellRelayCounters layout changed: update LibGameShell::RelayCounters");
+_Static_assert(sizeof(GameShellRect) == 16, "GameShellRect layout changed: update LibGameShell::Rect");
+
 // Under gRelayLock: the connection a socket id names while it holds its slot.
 static GSRelayConnection *connection_for_socket(int32_t socket) {
   int32_t slot = gs_relay_table_resolve(&gRelayTable, socket);
   if (slot == 0) return nil;
   GSRelayConnection *connection = gConnectionBySlot[slot];
   return connection.socketId == socket ? connection : nil;
+}
+
+// Under gRelayLock: the connection a socket id last named, live or finished,
+// as long as its slot has not been taken again and it was not abandoned. A
+// socket the relay closed keeps its queue readable this way, so a text sent
+// just before the close (seat_moved) is still read.
+static GSRelayConnection *readable_connection_for_socket(int32_t socket) {
+  int32_t slot = socket > 0 ? socket % GS_RELAY_ID_STRIDE : 0;
+  if (slot < 1 || slot > GS_RELAY_SLOT_COUNT) return nil;
+  GSRelayConnection *connection = gConnectionBySlot[slot];
+  if (connection == nil || connection.socketId != socket || connection.isAbandoned) return nil;
+  return connection;
 }
 
 // Under gRelayLock: the connection behind a delegate callback, or nil (counted) for a task already gone.
@@ -100,7 +118,10 @@ static void receive_next(GSRelayConnection *connection, NSURLSessionWebSocketTas
       NSData *bytes = [message.string dataUsingEncoding:NSUTF8StringEncoding];
       gRelayCounters.messages_received++;
       gRelayCounters.bytes_received += (int64_t)bytes.length;
-      if (connection.queuedBytes + (int64_t)bytes.length > QUEUE_BYTE_LIMIT) {
+      if (bytes == nil) {
+        gRelayCounters.binary_frames_dropped++;
+        is_live = YES;
+      } else if (connection.queuedBytes + (int64_t)bytes.length > QUEUE_BYTE_LIMIT) {
         is_overflowing = YES;
         connection.isAbandoned = YES;
         connection.state = GameShellRelayClosing;
@@ -250,10 +271,12 @@ int32_t game_shell_relay_send(int32_t socket, const char *utf8, int32_t byte_cou
     os_unfair_lock_unlock(&gRelayLock);
     return 0;
   }
-  gRelayCounters.messages_sent++;
-  gRelayCounters.bytes_sent += byte_count;
   os_unfair_lock_unlock(&gRelayLock);
   NSString *text = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)byte_count encoding:NSUTF8StringEncoding];
+  os_unfair_lock_lock(&gRelayLock);
+  if (text == nil) gRelayCounters.sends_refused++;
+  else { gRelayCounters.messages_sent++; gRelayCounters.bytes_sent += byte_count; }
+  os_unfair_lock_unlock(&gRelayLock);
   if (text == nil) return 0;
   NSURLSessionWebSocketMessage *message = [[NSURLSessionWebSocketMessage alloc] initWithString:text];
   [task sendMessage:message completionHandler:^(NSError *error) { (void)error; }]; // a failed send ends the task, which the link sees
@@ -262,8 +285,8 @@ int32_t game_shell_relay_send(int32_t socket, const char *utf8, int32_t byte_cou
 
 int32_t game_shell_relay_poll(int32_t socket, char *out, int32_t capacity) {
   os_unfair_lock_lock(&gRelayLock);
-  GSRelayConnection *connection = connection_for_socket(socket);
-  NSData *oldest = (connection && !connection.isAbandoned) ? connection.queue.firstObject : nil;
+  GSRelayConnection *connection = readable_connection_for_socket(socket);
+  NSData *oldest = connection.queue.firstObject;
   int32_t answer = 0;
   if (oldest != nil) {
     int32_t length = (int32_t)oldest.length;
@@ -294,6 +317,7 @@ void game_shell_relay_status(int32_t socket, GameShellRelayStatus *out) {
     out->error_code = connection.errorCode;
     out->negotiated_tls_version = connection.negotiatedTlsVersion;
     out->queued_message_count = (int32_t)connection.queue.count;
+    out->pongs_received = connection.pongsReceived;
     if (connection.lastPongAtMs >= 0) out->last_pong_age_ms = (int32_t)(now_ms() - connection.lastPongAtMs);
   }
   os_unfair_lock_unlock(&gRelayLock);
@@ -309,6 +333,7 @@ void game_shell_relay_ping(int32_t socket) {
     if (error != nil) return;
     os_unfair_lock_lock(&gRelayLock);
     connection.lastPongAtMs = now_ms();
+    connection.pongsReceived++;
     os_unfair_lock_unlock(&gRelayLock);
   }];
 }

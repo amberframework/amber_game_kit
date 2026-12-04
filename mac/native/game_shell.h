@@ -139,12 +139,15 @@ typedef struct {
   int32_t negotiated_tls_version; // tls_protocol_version_t from the task metrics (0x0304 = TLS 1.3); 0 until the task completes
   int32_t queued_message_count;
   int32_t last_pong_age_ms;       // -1 before the first pong
+  int32_t pongs_received;         // pongs answered on this socket; a ping is answered when this rises
 } GameShellRelayStatus;
 typedef struct {
   int32_t tls_minimum_version;    // the session configuration's floor: 0x0304
   int64_t opens_started, opens_succeeded, opens_failed;
   int64_t messages_sent, messages_received, bytes_sent, bytes_received;
-  int64_t sends_refused, binary_frames_dropped, overflow_closes, late_callbacks_ignored, wakes;
+  int64_t sends_refused;
+  int64_t binary_frames_dropped; // binary frames, and text frames that could not be read as UTF-8
+  int64_t overflow_closes, late_callbacks_ignored, wakes;
   int64_t abandoned_tasks_cancelled;
 } GameShellRelayCounters;
 
@@ -154,6 +157,9 @@ int32_t game_shell_relay_open(const char *url_utf8);
 int32_t game_shell_relay_send(int32_t socket, const char *utf8, int32_t byte_count);
 // >0: bytes of the oldest message copied to out and removed; 0: none, or a
 // stale id; -n: capacity < n, the message is kept (grow to n and poll again).
+// A socket the relay closed stays readable until its slot is taken again, so
+// a text the relay sent just before closing (seat_moved) is never lost; an
+// abandoned socket is never read.
 int32_t game_shell_relay_poll(int32_t socket, char *out, int32_t capacity);
 void game_shell_relay_status(int32_t socket, GameShellRelayStatus *out);
 void game_shell_relay_ping(int32_t socket);

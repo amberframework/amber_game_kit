@@ -114,6 +114,7 @@ lib LibGameShell
     negotiated_tls_version : Int32
     queued_message_count : Int32
     last_pong_age_ms : Int32
+    pongs_received : Int32
   end
 
   struct RelayCounters

@@ -5,7 +5,8 @@
 //   clang -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I mac/native \
 //     mac/native/game_shell_relay.m mac/native/game_shell_relay_table.c mac/native/spec/relay_socket_smoke.c \
 //     -framework Foundation -framework AppKit -framework Security -o build/relay_socket_smoke
-//   build/relay_socket_smoke wss://agentc.consulting/rally/ws
+//   build/relay_socket_smoke wss://HOST/PATH/ws      (a relay you may send one wrong code to)
+//   build/relay_socket_smoke --offline               (CI: URL refusal and TLS floor only)
 #include "game_shell.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,11 +27,17 @@ static int wait_for_state(int32_t socket, int32_t state, double timeout_ms, Game
 }
 
 int main(int argc, char **argv) {
-  const char *url = argc > 1 ? argv[1] : "wss://agentc.consulting/rally/ws";
+  if (argc < 2) {
+    fprintf(stderr, "usage: relay_socket_smoke wss://HOST/PATH/ws   (or --offline: checks only the URL refusal and the TLS floor)\n");
+    return 2;
+  }
+  const char *url = argv[1];
   GameShellRelayCounters counters;
   game_shell_relay_counters(&counters);
   printf("tls_minimum_version 0x%04x\n", counters.tls_minimum_version);
-  if (game_shell_relay_open("ws://agentc.consulting/rally/ws") != 0) { fprintf(stderr, "FAIL a ws:// URL opened\n"); return 1; }
+  if (game_shell_relay_open("ws://example.test/game/ws") != 0) { fprintf(stderr, "FAIL a ws:// URL opened\n"); return 1; }
+  if (counters.tls_minimum_version != 0x0304) { fprintf(stderr, "FAIL the TLS floor is not 1.3\n"); return 1; }
+  if (strcmp(url, "--offline") == 0) { printf("PASS (offline)\n"); return 0; }
 
   int32_t socket = game_shell_relay_open(url);
   if (socket == 0) { fprintf(stderr, "FAIL open refused\n"); return 1; }
