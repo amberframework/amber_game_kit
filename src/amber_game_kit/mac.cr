@@ -1,8 +1,13 @@
 # The Mac shell for a kit game (reports/week-relay-2026-11-28/GK8/mac-design.md):
 # bindings to mac/native/game_shell.m and the game-agnostic Crystal pieces
-# around them. Required by a game's Mac entry point only, never by the rules
-# entry (`require "amber_game_kit"`), so the wasm build never sees it.
-require "amber_game_kit"
+# around them. A game requires it from its Mac entry point only:
+#
+#   require "amber_game_kit/mac"
+#
+# never from its rules (`require "amber_game_kit"`), so the wasm build never
+# sees it. tooling/build_mac_app.rb compiles the native shim and links it.
+require "../amber_game_kit"
+require "json"
 require "log"
 
 module AmberGameKit::Mac
@@ -13,3 +18,4 @@ end
 
 require "./mac/lib_game_shell"
 require "./mac/*"
+require "./mac/playtest/*"

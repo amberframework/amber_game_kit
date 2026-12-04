@@ -1,5 +1,3 @@
-require "amber_game_kit"
-
 module AmberGameKit::Mac
   # When the world is worth keeping (a lap finished, the app quits), then it
   # is written as the kit's SaveEnvelope, the same format a phone keeps, to a

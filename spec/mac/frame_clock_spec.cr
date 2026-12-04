@@ -1,13 +1,21 @@
 require "./spec_helper"
 
 describe AmberGameKit::Mac::FrameClock do
-  it "clamps a frame's elapsed time like the page and keeps the intervals" do
+  it "clamps a frame's elapsed time like the page" do
     clock = AmberGameKit::Mac::FrameClock.new
     clock.elapsed_ms_from(0.0).should eq 0.0
     clock.elapsed_ms_from(16.7).should eq 16.7
     clock.elapsed_ms_from(400.0).should eq AmberGameKit::Mac::FrameClock::MAX_ELAPSED_MS
+    clock.elapsed_ms_from(-3.0).should eq 0.0
     clock.elapsed_ms_from(Float64::NAN).should eq 0.0
-    clock.list_of_interval_ms.should eq [16.7, 400.0]
+  end
+
+  it "keeps nothing on the game's heap per frame" do
+    clock = AmberGameKit::Mac::FrameClock.new
+    GC.collect
+    before = GC.stats.total_bytes
+    10_000.times { clock.elapsed_ms_from(16.7) }
+    (GC.stats.total_bytes - before).should be < 4096
   end
 
   it "answers a percentile from the nearest rank" do

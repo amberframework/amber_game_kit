@@ -1,5 +1,3 @@
-require "amber_game_kit"
-
 module AmberGameKit::Mac
   # When the app starts, then the device save is read through the kit's
   # LoadSave (game check, digest check, format migrations). No save yet is

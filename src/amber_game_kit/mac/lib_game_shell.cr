@@ -1,5 +1,5 @@
-# The C ABI of mac/shell/native/game_shell.h. The object file and the system
-# frameworks are passed to the linker by mac/shell/tooling/build_mac_app.rb.
+# The C ABI of mac/native/game_shell.h. The object file and the system
+# frameworks are passed to the linker by tooling/build_mac_app.rb.
 @[Link(framework: "AppKit")]
 @[Link(framework: "Metal")]
 @[Link(framework: "MetalKit")]
@@ -92,7 +92,9 @@ lib LibGameShell
     frames_rendered : Int64
     frames_recorded : Int64
     drawables_presented : Int64
-    keys_routed_through_app : Int64
+    # Posted keys the frame tick handed to [NSApp sendEvent:] (the window was key).
+    keys_routed_through_application : Int64
+    # Posted keys handed to the window's own sendEvent: (the window was not key).
     keys_routed_through_window : Int64
     frames_dropped_by_recorder : Int64
     stills_written : Int64
@@ -106,10 +108,12 @@ lib LibGameShell
   fun game_shell_mouse_snapshot(out : Mouse*) : Void
   fun game_shell_counters(out : Counters*) : Void
   fun game_shell_quit : Void
+  fun game_shell_frame_interval_samples(out : Float64*, capacity : Int32) : Int32
   fun game_shell_frame_work_samples(out : Float64*, capacity : Int32) : Int32
   fun game_shell_resident_bytes : Int64
   fun game_shell_gpu_time_samples(out : Float64*, capacity : Int32) : Int32
   fun game_shell_response_samples(out : Float64*, capacity : Int32) : Int32
+  fun game_shell_playtest_post_timed_key(key_code : UInt16, is_down : Int32) : Void
   fun game_shell_playtest_mark_response : Void
   fun game_shell_session_locked : Int32
   fun game_shell_playtest_post_key(key_code : UInt16, is_down : Int32) : Void

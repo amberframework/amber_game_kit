@@ -1,21 +1,21 @@
-require "amber_game_kit"
-
 module AmberGameKit::Mac
   # When a frame starts, then the keyboard and every seated controller are
-  # read into one PlayerInput per seat, with the same default bindings as
-  # the kit's page layer (web/kit/input/keyboard.js and gamepad.js):
-  #   axis1 "throttle": Up / W, or the right trigger
-  #   other axis1: Left / A = -1, Right / D = +1, or the left stick's x
-  #   axis2: arrows and WASD cut to unit length, or the left stick (d-pad wins)
-  #   first non-menu button: Space / Return, or button A
-  #   "menu": Escape, or the menu button
+  # read into one PlayerInput per seat. The keyboard follows the game's
+  # KeyboardBindings (the kit page layer's defaults unless the game's
+  # config/bindings.json replaces an action's keys); controllers use the
+  # page's pad defaults (web/kit/input/gamepad.js):
+  #   axis1 "throttle": the right trigger; other axis1: the left stick's x
+  #   axis2: the left stick (a held d-pad wins)
+  #   first non-menu button: button A; "menu": the menu button
   # Sticks use the page's 0.15 dead zone and rescale.
   struct MapMacDevicesToActions
     STICK_DEAD_ZONE = 0.15
 
-    def initialize(@action_set : AmberGameKit::Input::ActionSet, @keyboard : LibGameShell::Keyboard,
+    def initialize(action_set : AmberGameKit::Input::ActionSet, @keyboard : LibGameShell::Keyboard,
                    @controller_by_slot : Hash(Int32, LibGameShell::Controller), @list_of_seats : Array(DeviceSeat),
-                   @list_of_buttons_held_last_frame : Hash(String, Array(String)))
+                   @list_of_buttons_held_last_frame : Hash(String, Array(String)),
+                   @keyboard_bindings : KeyboardBindings = KeyboardBindings.defaults_for(action_set))
+      @action_set = action_set
     end
 
     def perform : Array(PlayerInput)
@@ -33,7 +33,7 @@ module AmberGameKit::Mac
         when .axis1?
           axis_value_by_action[identifier] = controller ? controller_axis(identifier, controller) : keyboard_axis(identifier)
         when .axis2?
-          vector_value_by_action[identifier] = controller ? controller_vector(controller) : keyboard_vector
+          vector_value_by_action[identifier] = controller ? controller_vector(controller) : keyboard_vector(identifier)
         when .button?
           list_of_held_buttons << identifier if controller ? controller_button?(identifier, controller) : keyboard_button?(identifier)
         end
@@ -51,27 +51,28 @@ module AmberGameKit::Mac
       @keyboard.held[code] != 0
     end
 
-    private def keyboard_axis(identifier : String) : Float64
-      if identifier == "throttle"
-        key_held?(MacKeyCode::UP_ARROW) || key_held?(MacKeyCode::W) ? 1.0 : 0.0
-      else
-        left = key_held?(MacKeyCode::LEFT_ARROW) || key_held?(MacKeyCode::A) ? -1.0 : 0.0
-        right = key_held?(MacKeyCode::RIGHT_ARROW) || key_held?(MacKeyCode::D) ? 1.0 : 0.0
-        (left + right).clamp(-1.0, 1.0)
-      end
+    private def any_key_held?(list_of_codes : Array(UInt16)) : Bool
+      list_of_codes.any? { |code| key_held?(code) }
     end
 
-    private def keyboard_vector : {Float64, Float64}
-      x = (key_held?(MacKeyCode::RIGHT_ARROW) || key_held?(MacKeyCode::D) ? 1.0 : 0.0) - (key_held?(MacKeyCode::LEFT_ARROW) || key_held?(MacKeyCode::A) ? 1.0 : 0.0)
-      y = (key_held?(MacKeyCode::DOWN_ARROW) || key_held?(MacKeyCode::S) ? 1.0 : 0.0) - (key_held?(MacKeyCode::UP_ARROW) || key_held?(MacKeyCode::W) ? 1.0 : 0.0)
+    # Keys for the same direction count once; opposite directions cancel.
+    private def keyboard_axis(identifier : String) : Float64
+      binding = @keyboard_bindings.key_binding_for(identifier)
+      negative = any_key_held?(binding.list_of_negative_keys) ? -1.0 : 0.0
+      positive = any_key_held?(binding.list_of_positive_keys) ? 1.0 : 0.0
+      (negative + positive).clamp(-1.0, 1.0)
+    end
+
+    private def keyboard_vector(identifier : String) : {Float64, Float64}
+      binding = @keyboard_bindings.key_binding_for(identifier)
+      x = (any_key_held?(binding.list_of_right_keys) ? 1.0 : 0.0) - (any_key_held?(binding.list_of_left_keys) ? 1.0 : 0.0)
+      y = (any_key_held?(binding.list_of_down_keys) ? 1.0 : 0.0) - (any_key_held?(binding.list_of_up_keys) ? 1.0 : 0.0)
       length = Math.sqrt(x * x + y * y)
       length > 1.0 ? {x / length, y / length} : {x, y}
     end
 
     private def keyboard_button?(identifier : String) : Bool
-      return key_held?(MacKeyCode::ESCAPE) if identifier == "menu"
-      return key_held?(MacKeyCode::SPACE) || key_held?(MacKeyCode::RETURN) if identifier == first_button
-      false
+      any_key_held?(@keyboard_bindings.key_binding_for(identifier).list_of_keys)
     end
 
     private def controller_axis(identifier : String, controller : LibGameShell::Controller) : Float64

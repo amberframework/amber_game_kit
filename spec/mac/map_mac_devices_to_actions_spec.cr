@@ -73,6 +73,7 @@ describe AmberGameKit::Mac::MacKeyCode do
   it "maps the page's KeyboardEvent.code names to macOS key codes" do
     AmberGameKit::Mac::MacKeyCode.from_code_name("ArrowLeft").should eq 123_u16
     AmberGameKit::Mac::MacKeyCode.from_code_name("Space").should eq 49_u16
-    AmberGameKit::Mac::MacKeyCode.from_code_name("KeyQ").should be_nil
+    AmberGameKit::Mac::MacKeyCode.from_code_name("KeyQ").should eq 12_u16
+    AmberGameKit::Mac::MacKeyCode.from_code_name("NoSuchKey").should be_nil
   end
 end

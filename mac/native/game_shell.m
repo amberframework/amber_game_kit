@@ -82,12 +82,12 @@ static GameShellMouse gMouse;
 // Written from the main thread, the Metal completion thread and the record
 // queue, so every field is atomic; game_shell_counters copies them out.
 static struct {
-  _Atomic int64_t frames_rendered, frames_recorded, drawables_presented, keys_routed_through_app,
+  _Atomic int64_t frames_rendered, frames_recorded, drawables_presented, keys_routed_through_application,
     keys_routed_through_window, frames_dropped_by_recorder, stills_written;
 } gCounters;
 #define SAMPLE_LIST_CAPACITY 65536
 typedef struct { double values[SAMPLE_LIST_CAPACITY]; int32_t count; } SampleList;
-static SampleList gGpuSamples, gResponseSamples;
+static SampleList gGpuSamples, gResponseSamples, gIntervalSamples;
 static os_unfair_lock gSampleLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSEvent *> *gPendingKeyEvents = nil;
 static CFTimeInterval gOldestUnansweredKeyAt = 0;
@@ -194,7 +194,7 @@ static void deliver_pending_keys(void) {
   for (NSEvent *event in events) {
     if (gShell.window.isKeyWindow) {
       [NSApp sendEvent:event];
-      atomic_fetch_add(&gCounters.keys_routed_through_app, 1);
+      atomic_fetch_add(&gCounters.keys_routed_through_application, 1);
     } else {
       [gShell.window sendEvent:event];
       atomic_fetch_add(&gCounters.keys_routed_through_window, 1);
@@ -462,6 +462,8 @@ dispatch_sync(self.recordQueue, ^{
   gMouse.click_count = 0;
   [self render];
   if (gWorkSampleCount < WORK_SAMPLE_CAPACITY) gWorkSamples[gWorkSampleCount++] = (CACurrentMediaTime() - workStartedAt) * 1000.0;
+  // The interval since the last frame, kept here in a fixed buffer so measuring it never grows the game's heap.
+  if (elapsedMs > 0.0) add_sample(&gIntervalSamples, elapsedMs);
   if (gIsQuitRequested) [self stopLoop];
 }
 
@@ -559,6 +561,10 @@ dispatch_sync(self.recordQueue, ^{
 // Cmd-Q, logout and shutdown finish the frames, the recording and the game's
 // will_quit right here, then the app terminates. Closing the window stops the
 // loop as game_shell_quit does, so game_shell_run returns.
+// Cmd-Q, logout and game_shell_quit all end here: will_quit (the save) runs
+// inside the run loop and the process ends with NSTerminateNow, so
+// game_shell_run never returns on these paths. Nothing may follow the
+// game's perform call in its entry point: it would never run.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
   gIsQuitting = YES;
   [self.frameTimer invalidate];
@@ -655,7 +661,7 @@ void game_shell_counters(GameShellCounters *out) {
   out->frames_rendered = atomic_load(&gCounters.frames_rendered);
   out->frames_recorded = atomic_load(&gCounters.frames_recorded);
   out->drawables_presented = atomic_load(&gCounters.drawables_presented);
-  out->keys_routed_through_app = atomic_load(&gCounters.keys_routed_through_app);
+  out->keys_routed_through_application = atomic_load(&gCounters.keys_routed_through_application);
   out->keys_routed_through_window = atomic_load(&gCounters.keys_routed_through_window);
   out->frames_dropped_by_recorder = atomic_load(&gCounters.frames_dropped_by_recorder);
   out->stills_written = atomic_load(&gCounters.stills_written);
@@ -681,21 +687,27 @@ int32_t game_shell_session_locked(void) {
 int32_t game_shell_gpu_time_samples(double *out, int32_t capacity) { return copy_samples(&gGpuSamples, out, capacity); }
 int32_t game_shell_response_samples(double *out, int32_t capacity) { return copy_samples(&gResponseSamples, out, capacity); }
 
+int32_t game_shell_frame_interval_samples(double *out, int32_t capacity) { return copy_samples(&gIntervalSamples, out, capacity); }
+
 int32_t game_shell_frame_work_samples(double *out, int32_t capacity) {
   int32_t count = gWorkSampleCount < capacity ? gWorkSampleCount : capacity;
   memcpy(out, gWorkSamples, sizeof(double) * count);
   return count;
 }
 
-void game_shell_playtest_post_key(uint16_t key_code, int32_t is_down) {
+static void post_key(uint16_t key_code, int32_t is_down, BOOL is_timed) {
   NSEvent *event = [NSEvent keyEventWithType:(is_down ? NSEventTypeKeyDown : NSEventTypeKeyUp)
                                     location:NSZeroPoint modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime]
                                 windowNumber:gShell.window.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
                                    isARepeat:NO keyCode:key_code];
   if (!gPendingKeyEvents) gPendingKeyEvents = [NSMutableArray array];
   [gPendingKeyEvents addObject:event];
-  if (gOldestUnansweredKeyAt == 0) gOldestUnansweredKeyAt = CACurrentMediaTime();
+  if (is_timed && gOldestUnansweredKeyAt == 0) gOldestUnansweredKeyAt = CACurrentMediaTime();
 }
+
+void game_shell_playtest_post_key(uint16_t key_code, int32_t is_down) { post_key(key_code, is_down, NO); }
+
+void game_shell_playtest_post_timed_key(uint16_t key_code, int32_t is_down) { post_key(key_code, is_down, YES); }
 
 void game_shell_playtest_mark_response(void) {
   if (gOldestUnansweredKeyAt == 0) return;
@@ -723,13 +735,21 @@ void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellS
 // quits: the GameController framework keeps working with a simulated
 // controller after its last outside reference goes, so freeing it early
 // corrupted memory a few seconds later (GK8 runs at 538701e).
+//
+// Crash-fix proof harness (GK8 code review 2, MINOR 1): building with
+// -DGAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE (build_mac_app.rb
+// --release-unplugged-controllers-at-once) leaves the retain out, as at 538701e,
+// so an A/B run and an AddressSanitizer run (--address-sanitizer) can show
+// whether the early release is the root cause.
 static NSMutableArray<GCController *> *gRetiredControllers = nil;
 
 void game_shell_playtest_remove_controller(int32_t slot) {
   if (slot < 0 || slot >= GAME_SHELL_CONTROLLER_SLOTS) return;
   id entry = gShell.controllerSlots[slot];
   if (entry == [NSNull null]) return;
+#ifndef GAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE
   if (!gRetiredControllers) gRetiredControllers = [NSMutableArray array];
   [gRetiredControllers addObject:entry];
+#endif
   gShell.controllerSlots[slot] = [NSNull null];
 }

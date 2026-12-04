@@ -65,7 +65,9 @@ typedef struct {
   int64_t frames_rendered;
   int64_t frames_recorded;
   int64_t drawables_presented;
-  int64_t keys_routed_through_app;
+  // Posted keys the frame tick handed to [NSApp sendEvent:] (the window was key).
+  int64_t keys_routed_through_application;
+  // Posted keys handed to the window's own sendEvent: (the window was not key).
   int64_t keys_routed_through_window;
   int64_t frames_dropped_by_recorder;
   int64_t stills_written;
@@ -81,6 +83,8 @@ void game_shell_counters(GameShellCounters *out);
 // Stops the loop after the current frame; game_shell_run then finishes the
 // recording, calls will_quit and returns.
 void game_shell_quit(void);
+// The interval between frame starts in ms, oldest first (a fixed C buffer).
+int32_t game_shell_frame_interval_samples(double *out, int32_t capacity);
 // Frame work times in ms (frame callback start to command-buffer commit), oldest first.
 int32_t game_shell_frame_work_samples(double *out, int32_t capacity);
 // This process's physical footprint in bytes, read without a child process.
@@ -99,7 +103,11 @@ int32_t game_shell_response_samples(double *out, int32_t capacity);
 // between frames is, then sent through the application (key window) or,
 // when the window is not key, through the window's own sendEvent:.
 void game_shell_playtest_post_key(uint16_t key_code, int32_t is_down);
-// The current frame shows the effect of the oldest key post not yet answered.
+// The same, and the input-to-rendered clock starts at this post (when no
+// timed post is waiting for its answer). Only the posts the playtest tracks
+// to a visible change are timed, so no sample starts from an unrelated key.
+void game_shell_playtest_post_timed_key(uint16_t key_code, int32_t is_down);
+// The current frame shows the effect of the oldest timed key post not yet answered.
 void game_shell_playtest_mark_response(void);
 int32_t game_shell_playtest_add_simulated_controller(void);
 void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellSimulatedControllerValues *values);
