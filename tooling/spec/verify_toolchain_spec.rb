@@ -45,7 +45,7 @@ describe "verify_toolchain" do
     @lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     @machine = FakeToolchainMachine.new
     crystal_bin = keg("agent-crystal", @lock["crystal_alpha"]["pkg_version"], "crystal-alpha", @lock["crystal_alpha"]["version_line"])
-    minecart_bin = keg("minecart", "2025.11.25.10_5", "minecart", @lock["minecart"]["version_line"])
+    minecart_bin = keg("minecart", "2025.11.25.10_6", "minecart", @lock["minecart"]["version_line"])
     write_script(minecart_bin, "shards-alpha", "Shards 0.0")
     binaryen_bin = keg("binaryen", "126", "wasm-opt", "wasm-opt version 126")
     @link_bin = File.join(@dir, "bin")
