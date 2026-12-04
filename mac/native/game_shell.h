@@ -113,4 +113,52 @@ int32_t game_shell_playtest_add_simulated_controller(void);
 void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellSimulatedControllerValues *values);
 void game_shell_playtest_remove_controller(int32_t slot);
 
+// --- Relay sockets (reports/week-relay-2026-11-28/GK8M2/mac-relay-design.md section 1) ---
+// A TLS 1.3 WebSocket per socket id, run by NSURLSession on its own serial
+// queue. Received text is queued under the shim's one os_unfair_lock and
+// drained by the game each frame with game_shell_relay_poll. That one lock
+// guards the slot table, every field of every connection, the task
+// dictionary and the counters; it is never held across a call into
+// NSURLSession. A socket id is generation * 8 + slot; an id whose socket has
+// finished is stale: status answers Closed, send and poll answer 0, ping and
+// close do nothing. A slot frees only when its own task completes; a task
+// still unfinished 2 s after its close request is cancelled outright, so a
+// slot always comes back.
+#define GAME_SHELL_RELAY_SOCKET_SLOTS 4
+#define GAME_SHELL_RELAY_MAX_MESSAGE_BYTES (1024 * 1024)
+typedef enum {
+  GameShellRelayClosed = 0,
+  GameShellRelayConnecting = 1,
+  GameShellRelayOpen = 2,
+  GameShellRelayClosing = 3
+} GameShellRelayState;
+typedef struct {
+  int32_t state;                  // GameShellRelayState; Closed for a stale id
+  int32_t close_code;             // WebSocket close code once closed; 0 before
+  int32_t error_code;             // NSURLErrorDomain code of a failed open or a dropped task; 0 when none
+  int32_t negotiated_tls_version; // tls_protocol_version_t from the task metrics (0x0304 = TLS 1.3); 0 until the task completes
+  int32_t queued_message_count;
+  int32_t last_pong_age_ms;       // -1 before the first pong
+} GameShellRelayStatus;
+typedef struct {
+  int32_t tls_minimum_version;    // the session configuration's floor: 0x0304
+  int64_t opens_started, opens_succeeded, opens_failed;
+  int64_t messages_sent, messages_received, bytes_sent, bytes_received;
+  int64_t sends_refused, binary_frames_dropped, overflow_closes, late_callbacks_ignored, wakes;
+  int64_t abandoned_tasks_cancelled;
+} GameShellRelayCounters;
+
+// Opens a wss:// URL: the socket id; 0 for a refused URL or no free slot.
+int32_t game_shell_relay_open(const char *url_utf8);
+// 1 when the text was handed to the task; 0 when the socket is not open or stale.
+int32_t game_shell_relay_send(int32_t socket, const char *utf8, int32_t byte_count);
+// >0: bytes of the oldest message copied to out and removed; 0: none, or a
+// stale id; -n: capacity < n, the message is kept (grow to n and poll again).
+int32_t game_shell_relay_poll(int32_t socket, char *out, int32_t capacity);
+void game_shell_relay_status(int32_t socket, GameShellRelayStatus *out);
+void game_shell_relay_ping(int32_t socket);
+// Abandons the socket now (queue emptied, never read again); the slot frees on task completion.
+void game_shell_relay_close(int32_t socket, int32_t close_code);
+void game_shell_relay_counters(GameShellRelayCounters *out);
+
 #endif
