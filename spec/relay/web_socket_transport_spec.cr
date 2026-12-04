@@ -61,6 +61,7 @@ module WebSocketTransportSpec
     def close : Nil
       @serve.http_server.close
       FileUtils.rm_rf(@directory)
+      AmberGameKit::Relay.forget_installed_registry_for_spec
     end
   end
 
