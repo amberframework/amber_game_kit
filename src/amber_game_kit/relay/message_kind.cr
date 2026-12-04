@@ -154,6 +154,14 @@ module AmberGameKit::Relay
       ]
     end
 
+    # The kind whose name is *name_bytes*, or nil; makes no String.
+    def kind_named?(name_bytes : Bytes) : MessageKind?
+      @kind_by_name.each_value do |kind|
+        return kind if kind.name.to_slice == name_bytes
+      end
+      nil
+    end
+
     def []?(name : String) : MessageKind?
       @kind_by_name[name]?
     end

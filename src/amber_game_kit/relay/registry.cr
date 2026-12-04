@@ -87,6 +87,8 @@ module AmberGameKit::Relay
     @open_time_histogram = OpenTimeHistogram.new
     @lock = Mutex.new
     @is_housekeeping_running = false
+    # One buffer for every game message passed on from its frame.
+    @outgoing_game_message = OutgoingGameMessage.new
 
     def initialize(@message_kind_set : MessageKindSet, @game_limits : GameLimits = GameLimits.new,
                    @webrtc_settings : WebrtcSettings = WebrtcSettings.new, @game_cost : GameCost = GameCost.new,
@@ -163,6 +165,38 @@ module AmberGameKit::Relay
         else                      forward_message(envelope, socket, now, now_utc)
         end
       end
+    end
+
+    # Passes on a game message straight from its frame's bytes (see
+    # `GameMessageFrame`), with the checks `#handle` makes, and returns true;
+    # the envelope goes to every recipient as the same bytes and nothing is
+    # allocated for it. Returns false, having done nothing, for a frame
+    # `#handle` must read as an `Envelope`: one outside the narrow form, a
+    # control kind, `direct_link_signal`, a kind delivered to an addressee, or
+    # a message from a watcher.
+    def relay_game_message_frame?(payload : Bytes, socket : HTTP::WebSocket, now : Time::Instant = Time.instant) : Bool
+      frame = GameMessageFrame.parse?(payload)
+      return false unless frame
+      @lock.synchronize do
+        kind = @message_kind_set.kind_named?(frame.kind)
+        return false unless kind
+        return false if kind.name == DIRECT_LINK_SIGNAL_KIND || kind.delivery.to_addressee?
+        return false if @watcher_by_socket.has_key?(socket.object_id)
+        seated = @seat_by_socket[socket.object_id]?
+        return true unless seated
+        room, sender = seated
+        is_hosting = room.host_player_id == sender.player_id
+        return true unless admits_game_message?(room, sender, kind, frame.body_bytesize, is_hosting, now)
+        world_order = 0_i64
+        if kind.name == "snapshot"
+          room.keep_latest_world_json(frame.escaped_body)
+          room.latest_world_order = frame.world_order
+          world_order = frame.world_order
+        end
+        outgoing = @outgoing_game_message.write(kind.name, room.code, sender.player_id, frame, world_order)
+        deliver(room, sender, kind, "", outgoing, is_hosting)
+      end
+      true
     end
 
     # Frees this socket's seat or watch, if it has one. A host's room keeps the host
@@ -559,19 +593,7 @@ module AmberGameKit::Relay
       return unless seated
       room, sender = seated
       is_hosting = room.host_player_id == sender.player_id
-      unless kind.sender_role.allows?(is_hosting)
-        Log.debug { "dropped #{kind.name} from the wrong role in #{room.code}" }
-        return
-      end
-      if envelope.body.bytesize > kind.max_bytes
-        Log.debug { "dropped #{kind.name} over #{kind.max_bytes} bytes in #{room.code}" }
-        return
-      end
-      allowance = kind.allowance_scope.per_room? ? room.kind_allowance(kind, now) : sender.kind_allowance(kind, now)
-      unless allowance.spend?(now)
-        Log.debug { "dropped #{kind.name} past its allowance in #{room.code}" }
-        return
-      end
+      return unless admits_game_message?(room, sender, kind, envelope.body.bytesize, is_hosting, now)
       if kind.name == DIRECT_LINK_SIGNAL_KIND
         direct_link_signal = DirectLinkSignal.from_body?(envelope.body)
         return unless direct_link_signal
@@ -585,7 +607,29 @@ module AmberGameKit::Relay
       end
       outgoing = Envelope.new(kind.name, room.code, sender.player_id, to_player_id: envelope.to_player_id, body: envelope.body,
         world_order: world_order).to_json
-      deliver(room, sender, kind, envelope.to_player_id, outgoing, is_hosting)
+      deliver(room, sender, kind, envelope.to_player_id, outgoing.to_slice, is_hosting)
+    end
+
+    # Whether a game message of *kind* from *sender* may go on: the sender
+    # holds the kind's role, the body is within the kind's size, and the
+    # allowance has a message left (which this spends). Each refusal is
+    # logged at debug.
+    private def admits_game_message?(room : Room, sender : Seat, kind : MessageKind, body_bytesize : Int32, is_hosting : Bool,
+                                     now : Time::Instant) : Bool
+      unless kind.sender_role.allows?(is_hosting)
+        Log.debug { "dropped #{kind.name} from the wrong role in #{room.code}" }
+        return false
+      end
+      if body_bytesize > kind.max_bytes
+        Log.debug { "dropped #{kind.name} over #{kind.max_bytes} bytes in #{room.code}" }
+        return false
+      end
+      allowance = kind.allowance_scope.per_room? ? room.kind_allowance(kind, now) : sender.kind_allowance(kind, now)
+      unless allowance.spend?(now)
+        Log.debug { "dropped #{kind.name} past its allowance in #{room.code}" }
+        return false
+      end
+      true
     end
 
     # A watcher sends one game kind only: `direct_link_signal`, addressed to
@@ -610,7 +654,7 @@ module AmberGameKit::Relay
         body: envelope.body))
     end
 
-    private def deliver(room : Room, sender : Seat, kind : MessageKind, to_player_id : String, message : String, is_hosting : Bool) : Nil
+    private def deliver(room : Room, sender : Seat, kind : MessageKind, to_player_id : String, message : Bytes, is_hosting : Bool) : Nil
       case kind.delivery
       in .to_host?
         host_seat = room.host_seat
@@ -635,7 +679,7 @@ module AmberGameKit::Relay
 
     # Sends a kind to everyone else on to the room's watchers when its
     # `watcher_delivery` says they get it as guests do.
-    private def deliver_to_watchers(room : Room, kind : MessageKind, message : String, is_only_relay_fed : Bool) : Nil
+    private def deliver_to_watchers(room : Room, kind : MessageKind, message : Bytes, is_only_relay_fed : Bool) : Nil
       return unless kind.watcher_delivery.like_guests?
       room.list_of_watchers.each do |watcher|
         send_text(watcher.socket, message) unless is_only_relay_fed && !watcher.relay_feeds?
@@ -946,7 +990,19 @@ module AmberGameKit::Relay
     end
 
     private def send_text(socket : HTTP::WebSocket, message : String) : Nil
-      socket.send(message) unless socket.closed?
+      send_text(socket, message.to_slice)
+    end
+
+    # Sends *message* as one text frame. Amber's connections take the bytes
+    # as they are, so one encoded message goes to every recipient; any other
+    # socket (a spec's) gets a String.
+    private def send_text(socket : HTTP::WebSocket, message : Bytes) : Nil
+      return if socket.closed?
+      if socket.is_a?(Amber::WebSockets::Connection)
+        socket.send_text(message)
+      else
+        socket.send(String.new(message))
+      end
     rescue ex : IO::Error
       Log.debug { "dropped a message to a closing socket: #{ex.message}" }
     end
