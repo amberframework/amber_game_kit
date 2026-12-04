@@ -125,11 +125,11 @@ server_side = {% if Amber::WebSockets.has_constant?(:Connection) %}
     ProfileRelayAllocations.end_stage("judge_message_rate")
     if verdict.dropped?
       messages_dropped += 1
-    elsif !registry.relay_game_message_frame?(payload, sender_socket, now)
+    elsif !registry.pass_on_game_message_frame(payload, sender_socket, now)
       registry.handle(AmberGameKit::Relay::Envelope.from_json(String.new(payload)), sender_socket, now)
       ProfileRelayAllocations.end_stage("envelope_fallback")
     end
-    ProfileRelayAllocations.end_stage("relay_game_message_frame")
+    ProfileRelayAllocations.end_stage("pass_on_game_message_frame")
     messages_handled += 1
   end
 {% else %}

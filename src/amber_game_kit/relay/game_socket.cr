@@ -16,13 +16,13 @@ module AmberGameKit::Relay
 
     # Each text message, as a view of the connection's reused buffer. A game
     # message in the usual narrow form is passed on from these bytes without
-    # allocating (`Registry#relay_game_message_frame?`); any other is read
+    # allocating (`Registry#pass_on_game_message_frame`); any other is read
     # as an `Envelope`. Envelopes skip Amber's channel dispatch because the
     # relay routes by room code itself.
     def on_text_bytes(payload : Bytes) : Nil
       return unless admits_message?
       registry = AmberGameKit::Relay.registry
-      return if registry.relay_game_message_frame?(payload, socket)
+      return if registry.pass_on_game_message_frame(payload, socket)
       registry.handle(Envelope.from_json(String.new(payload)), socket)
     rescue ex : JSON::ParseException | JSON::SerializableError
       Log.debug { "ignored a message that was not an envelope: #{ex.message}" }

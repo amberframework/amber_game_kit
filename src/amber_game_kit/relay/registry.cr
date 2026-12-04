@@ -174,7 +174,7 @@ module AmberGameKit::Relay
     # `#handle` must read as an `Envelope`: one outside the narrow form, a
     # control kind, `direct_link_signal`, a kind delivered to an addressee, or
     # a message from a watcher.
-    def relay_game_message_frame?(payload : Bytes, socket : HTTP::WebSocket, now : Time::Instant = Time.instant) : Bool
+    def pass_on_game_message_frame(payload : Bytes, socket : HTTP::WebSocket, now : Time::Instant = Time.instant) : Bool
       frame = GameMessageFrame.parse?(payload)
       return false unless frame
       @lock.synchronize do

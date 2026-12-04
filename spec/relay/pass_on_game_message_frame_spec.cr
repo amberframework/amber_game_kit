@@ -20,7 +20,7 @@ private def last_text(io : IO::Memory) : String?
   sent_texts(io).last?
 end
 
-describe "Registry#relay_game_message_frame?" do
+describe "Registry#pass_on_game_message_frame" do
   it "passes a position and a snapshot on as the same bytes the envelope path sends" do
     registry = spec_registry
     _code, list_of_phones = open_room_with_guests(registry, 2)
@@ -30,7 +30,7 @@ describe "Registry#relay_game_message_frame?" do
       %({"kind":"snapshot","body":"{\\"t\\":1234.5,\\"n\\":12,\\"pad\\":\\"www\\"}","world_order":12}),
     ]
     list_of_texts.each do |text|
-      registry.relay_game_message_frame?(text.to_slice, host).should be_true
+      registry.pass_on_game_message_frame(text.to_slice, host).should be_true
       list_of_from_frame = list_of_phones[1..].map { |(_socket, io)| last_text(io) }
       registry.handle(Envelope.from_json(text), host)
       list_of_from_envelope = list_of_phones[1..].map { |(_socket, io)| last_text(io) }
@@ -44,7 +44,7 @@ describe "Registry#relay_game_message_frame?" do
     registry = spec_registry
     code, list_of_phones = open_room_with_guests(registry, 1)
     world = %({"pad":"a \\"quoted\\" world\\n"})
-    registry.relay_game_message_frame?({kind: "snapshot", body: world, world_order: 3}.to_json.to_slice, list_of_phones[0][0]).should be_true
+    registry.pass_on_game_message_frame({kind: "snapshot", body: world, world_order: 3}.to_json.to_slice, list_of_phones[0][0]).should be_true
     late_guest = memory_socket
     registry.handle(Envelope.new("join", code, "late"), late_guest[0])
     welcome = sent_envelopes(late_guest[1]).find! { |envelope| envelope.kind == "welcome" }
@@ -58,8 +58,8 @@ describe "Registry#relay_game_message_frame?" do
     guest, guest_io = list_of_phones[1]
     host_io = list_of_phones[0][1]
     sent_before = sent_texts(host_io).size
-    registry.relay_game_message_frame?(%({"kind":"snapshot","body":"{}"}).to_slice, guest).should be_true
-    registry.relay_game_message_frame?({kind: "position", body: "x" * 10_000}.to_json.to_slice, guest).should be_true
+    registry.pass_on_game_message_frame(%({"kind":"snapshot","body":"{}"}).to_slice, guest).should be_true
+    registry.pass_on_game_message_frame({kind: "position", body: "x" * 10_000}.to_json.to_slice, guest).should be_true
     sent_texts(host_io).size.should eq sent_before
     sent_texts(guest_io).map { |text| Envelope.from_json(text).kind }.should_not contain("snapshot")
   end
@@ -68,13 +68,13 @@ describe "Registry#relay_game_message_frame?" do
     registry = spec_registry
     code, list_of_phones = open_room_with_guests(registry, 1)
     host = list_of_phones[0][0]
-    registry.relay_game_message_frame?(%({"kind":"join","code":"#{code}"}).to_slice, host).should be_false
-    registry.relay_game_message_frame?(%({"kind":"direct_link_signal","to_player_id":"guest0","body":"{}"}).to_slice, host).should be_false
-    registry.relay_game_message_frame?(%({"kind":"no_such_kind"}).to_slice, host).should be_false
-    registry.relay_game_message_frame?(%({"kind":"position","body":"café"}).to_slice, host).should be_false
+    registry.pass_on_game_message_frame(%({"kind":"join","code":"#{code}"}).to_slice, host).should be_false
+    registry.pass_on_game_message_frame(%({"kind":"direct_link_signal","to_player_id":"guest0","body":"{}"}).to_slice, host).should be_false
+    registry.pass_on_game_message_frame(%({"kind":"no_such_kind"}).to_slice, host).should be_false
+    registry.pass_on_game_message_frame(%({"kind":"position","body":"café"}).to_slice, host).should be_false
     tv = memory_socket
     registry.handle(Envelope.new("watch", code), tv[0])
-    registry.relay_game_message_frame?(%({"kind":"position","body":"[]"}).to_slice, tv[0]).should be_false
+    registry.pass_on_game_message_frame(%({"kind":"position","body":"[]"}).to_slice, tv[0]).should be_false
   end
 
   it "allocates nothing per relayed message once warm" do
@@ -83,11 +83,11 @@ describe "Registry#relay_game_message_frame?" do
     host = list_of_phones[0][0]
     position = %({"kind":"position","body":"[\\"start\\",12.5,40.25,\\"r\\",1,1234.5,77]"}).to_slice
     now = Time.instant
-    1_000.times { |index| registry.relay_game_message_frame?(position, host, now + index.seconds) }
+    1_000.times { |index| registry.pass_on_game_message_frame(position, host, now + index.seconds) }
     # Each memory socket keeps the room it grew to.
     list_of_phones.each { |(_socket, io)| io.clear }
     bytes_before = GC.stats.total_bytes
-    1_000.times { |index| registry.relay_game_message_frame?(position, host, now + (1_000 + index).seconds) }
+    1_000.times { |index| registry.pass_on_game_message_frame(position, host, now + (1_000 + index).seconds) }
     allocated = GC.stats.total_bytes - bytes_before
     allocated.should be < 64_000
   end
