@@ -18,6 +18,7 @@
 #include <libproc.h>
 #include <stdatomic.h>
 #include <os/lock.h>
+#include <pthread.h>
 
 #define MAX_FRAMES_IN_FLIGHT 3
 #define VERTEX_CAPACITY 65536
@@ -195,6 +196,7 @@ static BOOL pool_page_holds(void *token) {
 static void pool_check(const char *step) {
   if (gTickDepth == 0) return;
   gTickStep = step;
+  if (!pthread_main_np()) pool_diagnostic_fail("the frame is running on a thread other than the main thread");
   if (!pool_page_holds(gTickToken)) pool_diagnostic_fail("the tick pool was popped from under the tick");
 }
 #define POOL_CHECK(step) pool_check(step)
@@ -741,6 +743,12 @@ dispatch_sync(self.recordQueue, ^{
   deliver_pending_keys();
   POOL_CHECK("after keys");
   self.callbacks.frame(self.callbacks.data, elapsedMs);
+  // The game's frame must come back on the main thread (a Crystal runtime that moves fibers
+  // between threads would resume it elsewhere: the GK8M2 pool crash). Stop with the cause named.
+  if (!pthread_main_np()) {
+    fprintf(stderr, "game_shell: the game's frame returned on a thread other than the main thread; build with tooling/build_mac_app.rb (-Dwithout_mt)\n");
+    abort();
+  }
   POOL_CHECK("after the game frame");
   gMouse.click_count = 0;
   [self render];
@@ -1031,9 +1039,9 @@ void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellS
 }
 
 // A simulated controller the playtest unplugs stays referenced until the app
-// quits: the GameController framework keeps working with a simulated
-// controller after its last outside reference goes, so freeing it early
-// corrupted memory a few seconds later (GK8 runs at 538701e).
+// quits. GK8 kept it on the belief that freeing it caused the pool crash at
+// 538701e; GK8M2 found the cause elsewhere (the main fiber moving threads,
+// see run_game_shell.cr), and the retain stays as a harmless, bounded hold.
 //
 // Crash-fix proof harness (GK8 code review 2, MINOR 1): building with
 // -DGAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE (build_mac_app.rb
