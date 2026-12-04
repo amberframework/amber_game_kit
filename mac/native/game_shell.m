@@ -178,10 +178,12 @@ static void pool_diagnostic_fail(const char *what) {
 // The pool page holding token (objc4 AutoreleasePoolPage: 16-byte magic, then next, then thread).
 static BOOL pool_page_holds(void *token) {
   static const uint32_t magic[4] = { 0xA1A1A1A1, 0x4F545541 /* AUTO */, 0x454C4552 /* RELE */, 0x21455341 /* ASE! */ };
-  uintptr_t sizes[2] = { 16384, 4096 };
+  // The smallest page size first: a 16 KiB-aligned base can be another pool page.
+  uintptr_t sizes[2] = { 4096, 16384 };
   for (int i = 0; i < 2; i++) {
     uintptr_t base = (uintptr_t)token & ~(sizes[i] - 1);
     if (memcmp((const void *)base, magic, sizeof(magic)) != 0) continue;
+    if ((uintptr_t)token < base + 0x38) continue;
     uintptr_t next = *(uintptr_t *)(base + 16);
     pthread_t thread = *(pthread_t *)(base + 24);
     if (thread != pthread_self()) return NO;
