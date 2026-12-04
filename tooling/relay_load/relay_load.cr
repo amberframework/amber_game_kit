@@ -1468,9 +1468,6 @@ module RelayLoad
       end
     end
 
-    # Why the ramp stops here, or nil to go on: the CPU target, the
-    # generator itself near the threads it may use, or a latency past its
-    # limit.
     # Marks every running game's newest sent numbers, waits `drain_seconds`
     # for the relay to pass them on, and counts the deliveries still missing.
     private def count_undelivered_after_drain : Int64
@@ -1481,6 +1478,10 @@ module RelayLoad
       list_of_marked.sum(0_i64) { |(game, list_of_marks)| game.count_undelivered(list_of_marks) }
     end
 
+    # Why the ramp stops here, or nil to go on: the CPU target, the
+    # generator itself near the threads it may use, a latency past its
+    # limit, or (with `strains_on_message_loss`) a message lost or undelivered,
+    # a phone gone, or no deliveries at all.
     private def strain_reason(line : Hash(String, Float64 | Int32 | String)) : String?
       position_p95 = line["position_p95_ms"].as?(Float64) || 0.0
       world_p95 = line["world_p95_ms"].as?(Float64) || 0.0
