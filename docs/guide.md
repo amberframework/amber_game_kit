@@ -108,3 +108,33 @@ The playtest drives every action kind on the reference phone profile, has a gues
 - Deploy: `tooling/deploy.rb --preflight`, `--dry-run` and the deploy itself read the live Caddy site file over ssh and refuse unless every route of the game's path sits inside exactly one `# BEGIN amber-game-kit <game>` / `# END amber-game-kit <game>` block (wrap an older hand-written route by hand once, with a backup); after the switch the live wasm is fetched over TLS 1.3 with Ruby's `Net::HTTP`, so the check works from a Mac.
 - Budget: lower any number in `config/performance_budget.json`.
 - The name `sample_game` appears in each of these; `grep -rn sample_game --exclude-dir=lib .` lists them all.
+
+## 8. A Mac app from the same rules
+
+The kit carries a native Mac shell: an AppKit window with a Metal renderer, the keyboard and game controllers feeding the game's declared actions, and a device save in the kit's `SaveEnvelope` format. Apple Silicon, macOS 26.0 or later.
+
+- Config: `config/mac_app.json` names everything game-specific: `bundle_identifier`, `display_name`, `executable_name`, `crystal_module` (the game's top module, e.g. `SampleGame`), `version`, `build_number`, `minimum_macos`, `category`, `window_scale`, `frames_per_second`; optionally `entry_point` (default `src/<executable_name>_mac.cr`), `copyright`, `icon_file`, `signing_identity` and `notary_profile`.
+- Entry point: `src/sample_game_mac.cr` requires the rules, `require "amber_game_kit/mac"`, the generated `../build/mac/mac_app_settings`, and the game's Mac files in `mac/sample_game/` (its draw code through `AmberGameKit::Mac::DrawList` and its playtest script). The rules entry never requires `amber_game_kit/mac`, so the wasm build is unchanged.
+- Build: `/usr/bin/ruby lib/amber_game_kit/tooling/build_mac_app.rb --unsigned` (the kit's sample: `../tooling/build_mac_app.rb --unsigned` from `sample_game/`) writes `build/mac/<display_name>.app` and `build/mac/BUILD_RECEIPT.json` (compiler, kit and game commits, linked libraries, binary sha256). The tree must be committed, untracked files included, so the receipt names the code that was built. With a `signing_identity` and `notary_profile`, `build_mac_app.rb all` also signs, notarizes and staples.
+- Playtest: `/usr/bin/ruby lib/amber_game_kit/tooling/mac_playtest.rb "build/mac/<display_name>.app"` on a Mac mini (it opens a window), through `cluster-pool dispatch`. It plays the game's script, records a movie with three stills, relaunches to check the save, and holds the report to `tooling/budgets/mac.json` through `budget_check.rb`. Tighten a Mac number in `config/mac_performance_budget.json`.
+- Crash-fix proof builds (diagnostic, never signed): `--release-unplugged-controllers-at-once` and `--address-sanitizer`.
+
+### Key bindings, shared by the page and the Mac app
+
+With no bindings file both builds use the kit's defaults: arrows and WASD for an `axis2`, Up and W for `throttle`, Left/A and Right/D for any other `axis1`, Space and Enter for the first button, Escape for `menu`. To change them, add `config/bindings.json`, naming keys by `KeyboardEvent.code`:
+
+```json
+{
+  "actions": {
+    "steer":    { "negative": ["ArrowLeft", "KeyA"], "positive": ["ArrowRight", "KeyD"] },
+    "throttle": { "positive": ["ArrowUp", "KeyW"] },
+    "move":     { "left": ["KeyJ"], "right": ["KeyL"], "up": ["KeyI"], "down": ["KeyK"] },
+    "honk":     { "keys": ["Space", "Enter"] }
+  }
+}
+```
+
+Each action the file names gets exactly the keys listed; every other action keeps its defaults. Directions: `negative`/`positive` for an `axis1`, `left`/`right`/`up`/`down` for an `axis2`, `keys` for a button.
+
+- Mac: `build_mac_app.rb` writes the file into `build/mac/mac_app_settings.cr`; a key name `AmberGameKit::Mac::MacKeyCode` does not know stops the compile with the name in the message, and the app refuses an action the game does not declare or a direction its kind lacks.
+- Page: pass the same object to `defaultKeyboardBindings(manifest, bindings)` from `web/kit/input/keyboard.js` (for example by fetching `config/bindings.json` copied beside the page, or by putting the object in `web/game_config.js` as `keyboardBindings`); it throws on the same mistakes.

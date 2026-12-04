@@ -14,8 +14,12 @@ module AmberGameKit::Mac
                    @keyboard_binding_overrides : KeyboardBindings = KeyboardBindings.new)
     end
 
-    # The keys a game's actions answer to: the page layer's defaults with config/bindings.json on top.
+    # The keys a game's actions answer to: the page layer's defaults with
+    # config/bindings.json on top. Raises KeyboardBindingsError naming every
+    # binding that does not fit the game's actions.
     def keyboard_bindings_for(action_set : AmberGameKit::Input::ActionSet) : KeyboardBindings
+      list_of_problems = keyboard_binding_overrides.list_of_problems_for(action_set)
+      raise KeyboardBindingsError.new(list_of_problems.join("; ")) unless list_of_problems.empty?
       KeyboardBindings.defaults_for(action_set).overridden_by(keyboard_binding_overrides)
     end
   end

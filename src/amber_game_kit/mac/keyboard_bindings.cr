@@ -28,6 +28,13 @@ module AmberGameKit::Mac
       @list_of_down_keys = down
       @list_of_keys = keys
     end
+
+    # The directions that have keys.
+    def list_of_bound_directions : Array(String)
+      {"negative" => list_of_negative_keys, "positive" => list_of_positive_keys, "left" => list_of_left_keys,
+       "right" => list_of_right_keys, "up" => list_of_up_keys, "down" => list_of_down_keys, "keys" => list_of_keys,
+      }.reject { |_, list_of_codes| list_of_codes.empty? }.keys
+    end
   end
 
   # Every action's keys. The defaults are exactly the kit page layer's
@@ -82,10 +89,35 @@ module AmberGameKit::Mac
       key_binding_by_action[action_identifier]? || KeyBinding.new
     end
 
-    # Action names the overrides give that the game does not declare (a typo in config/bindings.json).
-    def list_of_undeclared_actions(action_set : AmberGameKit::Input::ActionSet) : Array(String)
-      list_of_declared = action_set.list_of_actions.map(&.action_identifier)
-      key_binding_by_action.keys.reject { |identifier| list_of_declared.includes?(identifier) }
+    # What is wrong with these bindings for a game's actions: an action the
+    # game does not declare (a typo in config/bindings.json), or a direction
+    # the action's kind does not have. The page throws on the same mistakes.
+    def list_of_problems_for(action_set : AmberGameKit::Input::ActionSet) : Array(String)
+      list_of_problems = [] of String
+      key_binding_by_action.each do |identifier, binding|
+        action = action_set.list_of_actions.find { |candidate| candidate.action_identifier == identifier }
+        unless action
+          list_of_problems << "bindings name the action #{identifier}, which the game does not declare"
+          next
+        end
+        list_of_allowed = if action.action_kind.axis1?
+                            %w(negative positive)
+                          elsif action.action_kind.axis2?
+                            %w(left right up down)
+                          elsif action.action_kind.button?
+                            %w(keys)
+                          else
+                            [] of String
+                          end
+        binding.list_of_bound_directions.each do |direction|
+          list_of_problems << "bindings give #{identifier} (#{action.action_kind.to_s.downcase}) the direction #{direction}" unless list_of_allowed.includes?(direction)
+        end
+      end
+      list_of_problems
     end
+  end
+
+  # A game's config/bindings.json does not fit its actions.
+  class KeyboardBindingsError < AmberGameKit::Error
   end
 end

@@ -25,9 +25,6 @@ module SampleGame::Mac
     def initialize(@settings : AmberGameKit::Mac::AppSettings, @options : AmberGameKit::Mac::RunOptions)
       @save_path = @options.save_path_for(@settings.bundle_identifier)
       @keyboard_bindings = @settings.keyboard_bindings_for(World.action_set)
-      @keyboard_bindings.list_of_undeclared_actions(World.action_set).each do |identifier|
-        Log.warn { "config/bindings.json binds #{identifier}, which the game does not declare" }
-      end
       @clock = AmberGameKit::Mac::FrameClock.new
       @frame_list = AmberGameKit::Mac::DrawList.new(4096)
       @list_of_buttons_held_last_frame = {} of String => Array(String)

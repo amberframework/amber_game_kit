@@ -50,9 +50,17 @@ describe AmberGameKit::Mac::KeyboardBindings do
     keyboard_inputs(actions, keyboard_holding(Key::LEFT_ARROW), bindings).axis("steer").should eq 0.0
   end
 
-  it "names the actions an override gives that the game does not declare" do
-    overrides = AmberGameKit::Mac::KeyboardBindings.new({"hnok" => AmberGameKit::Mac::KeyBinding.new(keys: [Key::SPACE])})
-    overrides.list_of_undeclared_actions(rally_actions).should eq ["hnok"]
+  it "names an undeclared action and a direction the action's kind lacks, and AppSettings refuses them" do
+    overrides = AmberGameKit::Mac::KeyboardBindings.new({
+      "hnok"  => AmberGameKit::Mac::KeyBinding.new(keys: [Key::SPACE]),
+      "steer" => AmberGameKit::Mac::KeyBinding.new(left: [Key::A]),
+    })
+    overrides.list_of_problems_for(rally_actions).should eq [
+      "bindings name the action hnok, which the game does not declare",
+      "bindings give steer (axis1) the direction left",
+    ]
+    settings = AmberGameKit::Mac::AppSettings.new("spec.game", "Spec", 3.0, 60, overrides)
+    expect_raises(AmberGameKit::Mac::KeyboardBindingsError, /hnok/) { settings.keyboard_bindings_for(rally_actions) }
   end
 end
 
