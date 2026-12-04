@@ -278,6 +278,68 @@ describe "deploy Caddy route check" do
     refute_match(/quest/, OTHER_GAME)
   end
 
+  # Pocket Rally's live block: players use /rally/, the relay serves /pocket_rally/.
+  MAPPED_BLOCK = "\t# BEGIN amber-game-kit quest\n\t# Quest page and relay. The relay serves /quest/; the public path is /play/.\n" \
+                 "\tredir /play /play/ 308\n\thandle_path /play/* {\n\t\trewrite * /quest{path}\n\t\treverse_proxy 127.0.0.1:43130 {\n" \
+                 "\t\t\theader_up X-Quest-Client-Address {client_ip}\n\t\t}\n\t}\n\t# END amber-game-kit quest\n".freeze
+
+  def mapped_config
+    config.merge("public_url" => "https://agentc.consulting/play/")
+  end
+
+  def mapped_check(site_text)
+    AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: mapped_config, ssh_runner: StubSshRunner.new(site_text), out: StringIO.new).perform
+  end
+
+  def mapped_refusal_for(site_text)
+    assert_raises(AmberGameKit::Tooling::Refusal) { mapped_check(site_text) }.message
+  end
+
+  def mapped_host_check_passes?(site_text)
+    Dir.mktmpdir do |dir|
+      site_path = write_file(File.join(dir, "site.caddy"), site_text)
+      script = AmberGameKit::Tooling.caddy_route_check_script(mapped_config.merge("site_file" => site_path))
+      _output, status = Open3.capture2e("bash", "-c", "set -euo pipefail\n#{script}\necho checked")
+      status.success?
+    end
+  end
+
+  it "accepts a block that maps the public path onto the base path, at preflight and in the host script" do
+    assert_match(/PASS .*exactly one marker block/, mapped_check(site(MAPPED_BLOCK)))
+    assert mapped_host_check_passes?(site(MAPPED_BLOCK))
+    assert mapped_host_check_passes?(site(MAPPED_BLOCK).gsub("\n", "\r\n"))
+    # Without a public_url that names /play/, /play/ is not the game's path, and the block proxies no /quest/ route.
+    assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(MAPPED_BLOCK)))
+    refute host_check_passes?(site(MAPPED_BLOCK))
+  end
+
+  it "refuses a public-path block that does not rewrite onto the base path or holds no proxy" do
+    no_rewrite = MAPPED_BLOCK.sub("\t\trewrite * /quest{path}\n", "")
+    other_rewrite = MAPPED_BLOCK.sub("rewrite * /quest{path}", "rewrite * /other{path}")
+    no_proxy = "\t# BEGIN amber-game-kit quest\n\tredir /play /play/ 308\n\thandle_path /play/* {\n\t\trewrite * /quest{path}\n\t\trespond 204\n\t}\n\t# END amber-game-kit quest\n"
+    proxy_after = "\t# BEGIN amber-game-kit quest\n\thandle_path /play/* {\n\t\trewrite * /quest{path}\n\t}\n\treverse_proxy /other/* 127.0.0.1:1\n\t# END amber-game-kit quest\n"
+    [no_rewrite, other_rewrite, no_proxy, proxy_after].each do |body|
+      assert_match(/holds no \/quest\/ route with a reverse_proxy/, mapped_refusal_for(site(body)), body)
+      refute mapped_host_check_passes?(site(body)), body
+    end
+  end
+
+  it "refuses a public-path route outside the block" do
+    outside = "\tredir /play /play/ 308\n"
+    assert_match(%r{routes /quest/ outside the marker block: redir /play}, mapped_refusal_for(site(MAPPED_BLOCK + outside)))
+    refute mapped_host_check_passes?(site(MAPPED_BLOCK + outside))
+  end
+
+  it "takes the public path from public_url, and none when it is the base path" do
+    assert_equal "/play/", AmberGameKit::Tooling.public_path_mapped_onto_base_path(mapped_config)
+    assert_equal "/play/", AmberGameKit::Tooling.public_path_mapped_onto_base_path(config.merge("public_url" => "https://agentc.consulting/play"))
+    assert_nil AmberGameKit::Tooling.public_path_mapped_onto_base_path(config.merge("public_url" => "https://agentc.consulting/quest/"))
+    assert_nil AmberGameKit::Tooling.public_path_mapped_onto_base_path(config)
+    assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling.public_path_mapped_onto_base_path(config.merge("public_url" => "https://agentc.consulting/games/play/"))
+    end
+  end
+
   it "refuses when the site file cannot be read, and a base path the check cannot carry" do
     runner = StubSshRunner.new("cat: /etc/caddy/sites/site.caddy: No such file or directory", is_read: false)
     message = assert_raises(AmberGameKit::Tooling::Refusal) do

@@ -39,7 +39,7 @@ module AmberGameKit::Mac
       native = LibGameShell::RelayStatus.new
       LibGameShell.game_shell_relay_status(@socket_identifier, pointerof(native))
       RelaySocketStatus.new(RelaySocketState.from_value?(native.state) || RelaySocketState::Closed, native.close_code,
-        native.error_code, native.negotiated_tls_version, native.last_pong_age_ms, native.pongs_received)
+        native.error_code, native.negotiated_tls_version, native.last_pong_age_ms, native.pongs_received, native.has_opened == 1)
     end
 
     def ping : Nil

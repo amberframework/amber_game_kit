@@ -88,8 +88,10 @@ jobs:
       - name: Mac shell specs
         run: crystal-alpha spec spec/mac
       # Crystal links only reachable code, so the sample app alone does not prove
-      # the relay and QR paths stay system-only: link the relay smoke, which
-      # reaches them through ShellRelaySocket, and check its libraries offline.
+      # the relay and QR paths stay system-only. The smoke's --offline run drives
+      # RelayLink, RoomLink (with its party copy pacer), the QR encoder and packer,
+      # join-code reading, token reading and writing and the route builder over
+      # fake sockets, so whatever they link shows in its otool -L below.
       - name: Relay smoke links system-only (offline run)
         run: |
           mkdir -p build

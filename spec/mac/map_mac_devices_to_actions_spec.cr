@@ -31,7 +31,7 @@ describe AmberGameKit::Mac::MapMacDevicesToActions do
 
   it "maps the page's pad defaults: left stick steers, right trigger throttles, A honks" do
     inputs = inputs_for(LibGameShell::Keyboard.new, {0 => pad(left_x: 1.0_f32, right_trigger: 0.6_f32, button_a: 1)})
-    pad_input = inputs.find! { |input| input.player_identifier == "mac-pad-1" }
+    pad_input = inputs.find! { |input| input.player_identifier == "mac-keyboard.p1" }
     pad_input.axis("steer").should be_close(1.0, 0.0001)
     pad_input.axis("throttle").should be_close(0.6, 0.0001)
     pad_input.pressed?("honk").should be_true
@@ -64,8 +64,25 @@ end
 describe AmberGameKit::Mac::SeatMacDevices do
   it "seats the keyboard first and each controller slot as its own player" do
     seats = AmberGameKit::Mac::SeatMacDevices.new([2, 0]).perform
-    seats.map(&.player_identifier).should eq ["mac-keyboard", "mac-pad-1", "mac-pad-3"]
+    seats.map(&.player_identifier).should eq ["mac-keyboard", "mac-keyboard.p1", "mac-keyboard.p3"]
     seats.first.keyboard?.should be_true
+  end
+
+  it "names each pad after the keyboard player with the pad separator" do
+    seats = AmberGameKit::Mac::SeatMacDevices.new([1], "m-0123456789abcdef0123").perform
+    seats.map(&.player_identifier).should eq ["m-0123456789abcdef0123", "m-0123456789abcdef0123.p2"]
+  end
+end
+
+describe AmberGameKit::Mac::DeviceSeat do
+  describe ".played_on_this_mac?" do
+    it "claims the keyboard player and its pads, and no relay identifier a phone could take" do
+      keyboard = "m-0123456789abcdef0123"
+      AmberGameKit::Mac::DeviceSeat.played_on_this_mac?(keyboard, keyboard).should be_true
+      AmberGameKit::Mac::DeviceSeat.played_on_this_mac?("#{keyboard}.p1", keyboard).should be_true
+      AmberGameKit::Mac::DeviceSeat.played_on_this_mac?("#{keyboard}-p1", keyboard).should be_false
+      AmberGameKit::Mac::DeviceSeat.played_on_this_mac?("phone-1", keyboard).should be_false
+    end
   end
 end
 

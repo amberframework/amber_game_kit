@@ -251,3 +251,58 @@ describe "build_mac_app" do
     assert_equal File.join(kit_root, "mac", "native", "game_shell.m"), tool.shim_source
   end
 end
+
+describe "build_mac_app compiler keg" do
+  include ToolingSpecHelper
+
+  before { @dir = Dir.mktmpdir }
+  after { FileUtils.rm_rf(@dir) }
+
+  def pin
+    { "formula" => "crimson-knight/agent-crystal/agent-crystal", "version" => "1.22.3-incremental-9", "pkg_version" => "1.22.3-incremental-9" }
+  end
+
+  # A keg like Homebrew's: bin/crystal-alpha (a wrapper) runs libexec/agent-crystal-bin.
+  def keg(version)
+    keg_path = File.join(@dir, "Cellar", "agent-crystal", version)
+    FileUtils.mkdir_p([File.join(keg_path, "bin"), File.join(keg_path, "libexec")])
+    write_file(File.join(keg_path, "libexec", "agent-crystal-bin"), "compiler #{version}\n")
+    wrapper = write_file(File.join(keg_path, "bin", "crystal-alpha"), "#!/bin/sh\necho 'Crystal 1.22.3 (2026-11-13)'\n")
+    File.chmod(0o755, wrapper)
+    keg_path
+  end
+
+  # The bin folder Homebrew links into: bin/crystal-alpha points at the keg's wrapper.
+  def linked_bin(keg_path)
+    bin = File.join(@dir, "bin")
+    FileUtils.mkdir_p(bin)
+    File.symlink(File.join(keg_path, "bin", "crystal-alpha"), File.join(bin, "crystal-alpha"))
+    bin
+  end
+
+  it "records the keg, its version and the compiler binary's sha256 when the keg is the locked pkg_version" do
+    keg_path = keg("1.22.3-incremental-9")
+    compiler_keg = AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{linked_bin(keg_path)}:/usr/bin").perform
+    assert_equal File.realpath(keg_path), compiler_keg["path"]
+    assert_equal "1.22.3-incremental-9", compiler_keg["version"]
+    assert_equal Digest::SHA256.hexdigest("compiler 1.22.3-incremental-9\n"), compiler_keg["binary_sha256"]
+    assert compiler_keg["binary"].end_with?("libexec/agent-crystal-bin")
+  end
+
+  it "refuses another keg of the same release, whose version line is the same" do
+    keg("1.22.3-incremental-9")
+    older = keg("1.22.3-incremental-8_2")
+    message = assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{File.join(older, "bin")}:/usr/bin").perform
+    end.message
+    assert_match(/keg 1.22.3-incremental-8_2; toolchain.lock.json wants 1.22.3-incremental-9/, message)
+  end
+
+  it "refuses a crystal-alpha outside a Homebrew keg, and none on PATH" do
+    loose = File.join(@dir, "loose")
+    FileUtils.mkdir_p(loose)
+    File.chmod(0o755, write_file(File.join(loose, "crystal-alpha"), "#!/bin/sh\n"))
+    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: loose).perform }
+    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: @dir).perform }
+  end
+end

@@ -121,7 +121,10 @@ module AmberGameKit::Mac
         fall_back_after_connect_timeout(now_ms)
         return [] of Relay::Envelope
       end
-      note_open(now_ms) if status.state.open? && @opened_at_ms.nil?
+      # A socket that opened and closed again between two frames opened all
+      # the same: it is judged by its lifetime, as the page judges it, but
+      # owes no hello (it cannot carry one).
+      note_open(now_ms, owes_hello: status.state.open?) if @opened_at_ms.nil? && (status.state.open? || status.has_opened?)
       list_of_envelopes = read_envelopes(socket, now_ms)
       return list_of_envelopes if @seat_moved
       if status.state.open?
@@ -182,14 +185,14 @@ module AmberGameKit::Mac
       open_route(@route_index + 1, now_ms)
     end
 
-    private def note_open(now_ms : Float64) : Nil
+    private def note_open(now_ms : Float64, owes_hello : Bool = true) : Nil
       route = @list_of_routes[@route_index]
       @opened_at_ms = now_ms
       @last_heard_at_ms = now_ms
       @list_of_route_attempts << RouteAttempt.new(route.name, "open")
       remember_route(route.name, now_ms)
       @state = RelayLinkState::Online
-      @hello_owed = true
+      @hello_owed = owes_hello
     end
 
     private def answer_close(now_ms : Float64) : Nil

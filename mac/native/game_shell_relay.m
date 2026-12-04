@@ -17,6 +17,7 @@
 #include <os/lock.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define QUEUE_BYTE_LIMIT (4 * 1024 * 1024)
 #define CLOSE_CODE_OVERFLOW 4900
@@ -52,10 +53,12 @@ static NSMutableDictionary<NSNumber *, GSRelayConnection *> *gConnectionByTaskId
 static GSRelayConnection *gConnectionBySlot[GS_RELAY_SLOT_COUNT + 1];
 static GameShellRelayCounters gRelayCounters;
 static id gWakeObserver = nil;
+static SecCertificateRef gRelayTrustAnchor = NULL; // playtest only; NULL keeps the system trust
+static int64_t gSendsInFlight = 0;
 
 // The Crystal side (lib LibGameShell) mirrors these layouts; spec/mac/relay/lib_game_shell_layout_spec.cr checks the same sizes.
-_Static_assert(sizeof(GameShellRelayStatus) == 28, "GameShellRelayStatus layout changed: update LibGameShell::RelayStatus");
-_Static_assert(sizeof(GameShellRelayCounters) == 112, "GameShellRelayCounters layout changed: update LibGameShell::RelayCounters");
+_Static_assert(sizeof(GameShellRelayStatus) == 32, "GameShellRelayStatus layout changed: update LibGameShell::RelayStatus");
+_Static_assert(sizeof(GameShellRelayCounters) == 120, "GameShellRelayCounters layout changed: update LibGameShell::RelayCounters");
 _Static_assert(sizeof(GameShellRect) == 16, "GameShellRect layout changed: update LibGameShell::Rect");
 
 // Under gRelayLock: the connection a socket id names while it holds its slot.
@@ -145,6 +148,42 @@ static void receive_next(GSRelayConnection *connection, NSURLSessionWebSocketTas
 }
 
 @implementation GSRelaySessionDelegate
+
+// Server trust: the system decides, unless a playtest named an authority
+// (game_shell_relay_trust_anchor). Then that authority is the only anchor,
+// the system's usual evaluation runs (host name, dates, key usage), and the
+// handshake goes on only when it passes. The TLS 1.3 floor is unchanged.
+- (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+  completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completionHandler {
+  SecTrustRef trust = challenge.protectionSpace.serverTrust;
+  if (![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] || trust == NULL) {
+    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+    return;
+  }
+  os_unfair_lock_lock(&gRelayLock);
+  SecCertificateRef anchor = gRelayTrustAnchor;
+  if (anchor != NULL) CFRetain(anchor);
+  os_unfair_lock_unlock(&gRelayLock);
+  if (anchor == NULL) {
+    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+    return;
+  }
+  NSArray *list_of_anchors = @[ (__bridge id)anchor ];
+  OSStatus status = SecTrustSetAnchorCertificates(trust, (__bridge CFArrayRef)list_of_anchors);
+  if (status == errSecSuccess) status = SecTrustSetAnchorCertificatesOnly(trust, true);
+  CFErrorRef error = NULL;
+  BOOL is_trusted = status == errSecSuccess && SecTrustEvaluateWithError(trust, &error);
+  if (error != NULL) CFRelease(error);
+  CFRelease(anchor);
+  if (is_trusted) {
+    completionHandler(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:trust]);
+    return;
+  }
+  os_unfair_lock_lock(&gRelayLock);
+  gRelayCounters.server_trust_refusals++;
+  os_unfair_lock_unlock(&gRelayLock);
+  completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+}
 
 - (void)URLSession:(NSURLSession *)session webSocketTask:(NSURLSessionWebSocketTask *)webSocketTask didOpenWithProtocol:(NSString *)protocol {
   os_unfair_lock_lock(&gRelayLock);
@@ -273,13 +312,18 @@ int32_t game_shell_relay_send(int32_t socket, const char *utf8, int32_t byte_cou
   }
   os_unfair_lock_unlock(&gRelayLock);
   NSString *text = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)byte_count encoding:NSUTF8StringEncoding];
+os_unfair_lock_lock(&gRelayLock);
+if (text == nil) gRelayCounters.sends_refused++;
+else { gRelayCounters.messages_sent++; gRelayCounters.bytes_sent += byte_count; gSendsInFlight++; }
+os_unfair_lock_unlock(&gRelayLock);
+if (text == nil) return 0;
+NSURLSessionWebSocketMessage *message = [[NSURLSessionWebSocketMessage alloc] initWithString:text];
+[task sendMessage:message completionHandler:^(NSError *error) {
+  (void)error; // a failed send ends the task, which the link sees
   os_unfair_lock_lock(&gRelayLock);
-  if (text == nil) gRelayCounters.sends_refused++;
-  else { gRelayCounters.messages_sent++; gRelayCounters.bytes_sent += byte_count; }
+  gSendsInFlight--;
   os_unfair_lock_unlock(&gRelayLock);
-  if (text == nil) return 0;
-  NSURLSessionWebSocketMessage *message = [[NSURLSessionWebSocketMessage alloc] initWithString:text];
-  [task sendMessage:message completionHandler:^(NSError *error) { (void)error; }]; // a failed send ends the task, which the link sees
+}];
   return 1;
 }
 
@@ -318,6 +362,7 @@ void game_shell_relay_status(int32_t socket, GameShellRelayStatus *out) {
     out->negotiated_tls_version = connection.negotiatedTlsVersion;
     out->queued_message_count = (int32_t)connection.queue.count;
     out->pongs_received = connection.pongsReceived;
+    out->has_opened = connection.hasOpened ? 1 : 0;
     if (connection.lastPongAtMs >= 0) out->last_pong_age_ms = (int32_t)(now_ms() - connection.lastPongAtMs);
   }
   os_unfair_lock_unlock(&gRelayLock);
@@ -359,4 +404,46 @@ void game_shell_relay_counters(GameShellRelayCounters *out) {
   os_unfair_lock_lock(&gRelayLock);
   *out = gRelayCounters;
   os_unfair_lock_unlock(&gRelayLock);
+}
+
+// A DER certificate, or the first certificate in a PEM file.
+static SecCertificateRef read_certificate(NSData *bytes) {
+  SecCertificateRef certificate = SecCertificateCreateWithData(NULL, (__bridge CFDataRef)bytes);
+  if (certificate != NULL) return certificate;
+  NSString *text = [[NSString alloc] initWithData:bytes encoding:NSASCIIStringEncoding];
+  NSRange begin = [text rangeOfString:@"-----BEGIN CERTIFICATE-----"];
+  if (text == nil || begin.location == NSNotFound) return NULL;
+  NSUInteger body_start = NSMaxRange(begin);
+  NSRange end = [text rangeOfString:@"-----END CERTIFICATE-----" options:0 range:NSMakeRange(body_start, text.length - body_start)];
+  if (end.location == NSNotFound) return NULL;
+  NSString *body = [text substringWithRange:NSMakeRange(body_start, end.location - body_start)];
+  NSData *der = [[NSData alloc] initWithBase64EncodedString:body options:NSDataBase64DecodingIgnoreUnknownCharacters];
+  return der.length > 0 ? SecCertificateCreateWithData(NULL, (__bridge CFDataRef)der) : NULL;
+}
+
+int32_t game_shell_relay_trust_anchor(const char *certificate_path_utf8) {
+  start_session_once();
+  if (certificate_path_utf8 == NULL) return 0;
+  NSData *bytes = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:certificate_path_utf8]];
+  SecCertificateRef certificate = bytes.length > 0 ? read_certificate(bytes) : NULL;
+  if (certificate == NULL) return 0;
+  os_unfair_lock_lock(&gRelayLock);
+  SecCertificateRef previous = gRelayTrustAnchor;
+  gRelayTrustAnchor = certificate;
+  gRelayCounters.is_trusting_anchor = 1;
+  os_unfair_lock_unlock(&gRelayLock);
+  if (previous != NULL) CFRelease(previous);
+  return 1;
+}
+
+int32_t game_shell_relay_wait_for_sends(int32_t timeout_ms) {
+  double deadline_ms = now_ms() + (double)(timeout_ms > 0 ? timeout_ms : 0);
+  while (true) {
+    os_unfair_lock_lock(&gRelayLock);
+    int64_t in_flight = gSendsInFlight;
+    os_unfair_lock_unlock(&gRelayLock);
+    if (in_flight <= 0) return 1;
+    if (now_ms() >= deadline_ms) return 0;
+    usleep(5000);
+  }
 }

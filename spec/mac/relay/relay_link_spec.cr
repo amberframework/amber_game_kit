@@ -146,6 +146,26 @@ describe Mac::RelayLink do
       link.advance(page_opened_at_ms + 610_000.0)
       opener.latest_socket.url.should eq tls_route.url
     end
+
+    it "judges a socket that opened and closed between two frames as a short-lived open, not a failed one" do
+      opener = Mac::FakeRelaySocketOpener.new
+      link = relay_link_with(opener, [tls_route, page_route])
+      link.connect(0.0)
+      now_ms = 0.0
+      2.times do
+        opener.latest_socket.url.should eq tls_route.url
+        opener.latest_socket.open_now
+        opener.latest_socket.close_from_relay(1006)
+        now_ms += 16.0
+        link.advance(now_ms)
+        opener.latest_socket.list_of_sent_texts.should be_empty
+        now_ms += 4_000.0
+        link.advance(now_ms)
+      end
+      link.list_of_route_attempts.map(&.outcome).should eq ["open", "short_lived", "open", "short_lived", "demoted"]
+      link.hello_owed?.should be_false
+      opener.latest_socket.url.should eq page_route.url
+    end
   end
 
   describe "#advance" do

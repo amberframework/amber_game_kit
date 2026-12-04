@@ -24,7 +24,7 @@ module AmberGameKit::Mac
       return true unless @envelope.role == "host"
       return true unless role_before.guest? || @envelope.world_identifier != @room_link.world_identifier
       world_json = @envelope.body.presence || @room_link.latest_world_body || @room_link.room_game.world_json
-      @room_link.adopt_room_world(@envelope.kind, @envelope.world_identifier, world_json)
+      @room_link.adopt_room_world(@envelope.kind, @envelope.world_identifier, world_json, @now_ms)
     end
 
     private def take_the_rooms_world_as_a_guest : Nil

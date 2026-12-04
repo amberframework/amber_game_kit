@@ -18,6 +18,7 @@ module AmberGameKit::Mac
     @close_code = 0
     @last_pong_age_ms = -1
     @pongs_received = 0
+    @has_opened = false
     @list_of_queued_texts = [] of String
 
     def initialize(@url : String)
@@ -36,7 +37,7 @@ module AmberGameKit::Mac
     end
 
     def status : RelaySocketStatus
-      RelaySocketStatus.new(@state, @close_code, 0, @state.closed? ? 0x0304 : 0, @last_pong_age_ms, @pongs_received)
+      RelaySocketStatus.new(@state, @close_code, 0, @state.closed? ? 0x0304 : 0, @last_pong_age_ms, @pongs_received, @has_opened)
     end
 
     def ping : Nil
@@ -55,6 +56,7 @@ module AmberGameKit::Mac
     # The spec's side: the handshake finished.
     def open_now : Nil
       @state = RelaySocketState::Open
+      @has_opened = true
     end
 
     # The spec's side: the relay sent *text* (lost once the Mac abandoned

@@ -11,6 +11,10 @@
 #   notarize  notarize with config/mac_app.json notary_profile, staple, assess, write the zip
 #   all       the three in order (the default)
 #
+# The build refuses a crystal-alpha whose version line or Homebrew keg is not the
+# one toolchain.lock.json pins (pkg_version), and the receipt records compiler_keg:
+# the keg path, its version and the sha256 of the compiler binary.
+#
 # Options:
 #   --unsigned        build only, and the receipt says the app is unsigned (CI, and games with no signing identity)
 #   --game-root DIR   the game's root (default: the working directory)
@@ -267,6 +271,46 @@ module AmberGameKit
     end
 
     # The command: build, sign, notarize.
+    # The Homebrew keg the `crystal-alpha` on PATH comes from, checked
+    # against the lock's pkg_version: kegs of one Crystal release (such as
+    # 1.22.3-incremental-8 and -9) print the same version line, so only the
+    # keg tells them apart. perform answers the receipt's compiler_keg: the
+    # keg path, its version and the sha256 of the compiler binary it runs
+    # (libexec/<formula>-bin behind the wrapper, else the command itself).
+    class ResolveCompilerKeg
+      def initialize(pin:, path_env: ENV["PATH"].to_s)
+        @pin = pin
+        @path_env = path_env
+      end
+
+      def perform
+        command = list_of_path_folders.map { |folder| File.join(folder, "crystal-alpha") }.find { |path| File.file?(path) && File.executable?(path) }
+        raise Refusal, "no crystal-alpha on PATH" unless command
+        resolved = File.realpath(command)
+        formula_name = @pin.fetch("formula").split("/").last
+        keg_path = resolved[%r{\A(.*/Cellar/#{Regexp.escape(formula_name)}/[^/]+)/}, 1]
+        raise Refusal, "crystal-alpha at #{command} (#{resolved}) is not in a #{formula_name} Homebrew keg; the lock wants #{wanted_keg}" unless keg_path
+        version = File.basename(keg_path)
+        unless version == wanted_keg
+          raise Refusal, "crystal-alpha at #{command} comes from the #{formula_name} keg #{version}; toolchain.lock.json wants #{wanted_keg} " \
+                         "(put /opt/homebrew/Cellar/#{formula_name}/#{wanted_keg}/bin first on PATH)"
+        end
+        compiler_binary = File.join(keg_path, "libexec", "#{formula_name}-bin")
+        compiler_binary = resolved unless File.file?(compiler_binary)
+        { "path" => keg_path, "version" => version, "binary" => compiler_binary, "binary_sha256" => Digest::SHA256.file(compiler_binary).hexdigest }
+      end
+
+      private
+
+      def wanted_keg
+        @pin["pkg_version"] || @pin.fetch("version")
+      end
+
+      def list_of_path_folders
+        @path_env.split(File::PATH_SEPARATOR).reject(&:empty?)
+      end
+    end
+
     class BuildMacApp
       BUILD_FOLDER = File.join("build", "mac")
       SHIM_RELAY_SOURCES = %w[game_shell_relay.m game_shell_relay_table.c].freeze
@@ -368,6 +412,7 @@ module AmberGameKit
         changes = BuildMacApp.uncommitted_changes(@game_root)
         raise Refusal, "commit or set aside these changes first; the receipt must name the code that was built:\n#{changes}" unless changes.empty?
         compiler = check_compiler
+        compiler_keg = ResolveCompilerKeg.new(pin: Tooling.toolchain_lock(@kit_root).fetch("crystal_alpha")).perform
         bindings = SharedBindings.from_game(@game_root)
         list_of_shim_objects = list_of_shim_sources.map do |source|
           object = File.join(BUILD_FOLDER, "#{File.basename(source, ".*")}.o")
@@ -386,7 +431,7 @@ module AmberGameKit
         list_of_libraries = check_linked_libraries(binary_path)
         assemble_bundle
         @receipt.merge!(
-          "built_at" => Time.now.utc.iso8601, "compiler" => compiler, "game_root" => @game_root,
+          "built_at" => Time.now.utc.iso8601, "compiler" => compiler, "compiler_keg" => compiler_keg, "game_root" => @game_root,
           "game_commit" => Tooling.git_head(@game_root), "tree_clean" => true,
           "kit_commit" => Tooling.kit_commit_for(@game_root, @kit_root) || "unknown",
           "shim_sha256" => Digest::SHA256.file(shim_source).hexdigest,

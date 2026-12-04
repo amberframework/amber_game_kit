@@ -7,8 +7,13 @@ module AmberGameKit::Mac
   #
   # The public methods under "Answers" are the steps the `Answer*` process
   # managers take; a game calls `host_room`, `join_room`, `leave_room`,
-  # `advance`, `note_world_changed`, `offer_guest_input` and
-  # `send_guest_action`.
+  # `advance`, `note_world_changed`, `offer_guest_input`,
+  # `send_guest_action` and, from `will_quit`, `send_final_party_copy`.
+  #
+  # A host's party copies go through `PartyCopyPacer`, inside the relay's
+  # per-room allowance: ordinary copies keep one in reserve, a held copy
+  # goes once the allowance refills, a promotion counts the room's
+  # allowance as spent, and the final copy on quit may spend the reserve.
   class RoomLink
     MAX_RESEATED_PLAYER_IDENTIFIERS = 64
 
@@ -34,6 +39,7 @@ module AmberGameKit::Mac
     getter adoption_outcome : Bridge::AdoptionOutcome? = nil
     getter? seat_proven : Bool = false
     getter? stopped : Bool = false
+    getter party_copy_pacer : PartyCopyPacer = PartyCopyPacer.new
 
     @last_snapshot_at_ms = -Float64::INFINITY
     @last_party_copy_at_ms = -Float64::INFINITY
@@ -153,8 +159,11 @@ module AmberGameKit::Mac
     end
 
     # The room's world becomes this Mac's: answers whether the game adopted it.
-    def adopt_room_world(kind : String, world_identifier : String, world_json : String) : Bool
+    # The room's allowance for party copies may be spent by the host before
+    # this Mac, so the pacer counts it as spent from *now_ms*.
+    def adopt_room_world(kind : String, world_identifier : String, world_json : String, now_ms : Float64) : Bool
       @role = RoomRole::Host
+      @party_copy_pacer.note_room_taken_over(now_ms)
       adoption = Bridge::RoomWorldAdoption.new(world_identifier, world_json, @party_copy)
       outcome = @room_game.adopt_room_world(adoption)
       @adoption_outcome = outcome
@@ -219,12 +228,23 @@ module AmberGameKit::Mac
       @relay_link.send(Relay::Envelope.new("snapshot", body: @room_game.world_json))
     end
 
+    # An ordinary party copy: sent now when the pacer has room for it with
+    # one kept in reserve, else held and sent once it has (answers false).
     def send_party_copy_now(now_ms : Float64) : Bool
       return false unless @role.host? && !@stopped && !@code.empty?
       @last_party_copy_at_ms = now_ms
-      body = @room_game.save_envelope_json(@code)
-      return false unless body
-      @relay_link.send(Relay::Envelope.new("party_copy", body: body))
+      return false unless @party_copy_pacer.copy_due?(now_ms)
+      send_party_copy(now_ms)
+    end
+
+    # The last party copy, when the app quits while hosting with others
+    # seated: it may spend the copy the pacer kept in reserve, so the party
+    # keeps this Mac's latest world. A game calls it from `will_quit`, then
+    # gives the shim a moment to write it (`ShellRelaySocketOpener#wait_for_sends`).
+    def send_final_party_copy(now_ms : Float64) : Bool
+      return false unless @role.host? && !@stopped && !@code.empty? && others_seated?
+      return false unless @party_copy_pacer.reserve_copy_due?(now_ms)
+      send_party_copy(now_ms)
     end
 
     def show_status(text : String) : Nil
@@ -278,7 +298,17 @@ module AmberGameKit::Mac
       if (@snapshot_owed || others_seated?) && now_ms - @last_snapshot_at_ms >= @relay_timing.snapshot_every_ms
         send_snapshot_now(now_ms)
       end
-      send_party_copy_now(now_ms) if others_seated? && now_ms - @last_party_copy_at_ms >= @relay_timing.party_copy_every_ms
+      if @party_copy_pacer.copy_waiting? || (others_seated? && now_ms - @last_party_copy_at_ms >= @relay_timing.party_copy_every_ms)
+        send_party_copy_now(now_ms)
+      end
+    end
+
+    private def send_party_copy(now_ms : Float64) : Bool
+      body = @room_game.save_envelope_json(@code)
+      return false unless body
+      is_sent = @relay_link.send(Relay::Envelope.new("party_copy", body: body))
+      @party_copy_pacer.note_copy_sent(now_ms) if is_sent
+      is_sent
     end
 
     private def others_seated? : Bool
