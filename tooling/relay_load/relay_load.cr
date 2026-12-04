@@ -68,7 +68,10 @@
 require "http/web_socket"
 require "json"
 require "amber/http2/client"
-require "amber/http2/client/tls"
+# The client speaks TLS only once Amber::TLS::Backend exists (amber/tls);
+# amber/http2/client/tls alone compiles but raises TLSNotCompiledIn at the
+# first connection.
+require "amber/tls"
 
 module RelayLoad
   START = Time.instant
