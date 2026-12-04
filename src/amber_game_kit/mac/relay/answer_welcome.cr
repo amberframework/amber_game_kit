@@ -2,8 +2,8 @@ module AmberGameKit::Mac
   # When the relay seats this Mac (`welcome`), then, as the page's handler:
   # the role, code, world and tokens are taken; a host welcome for a world
   # this Mac did not open adopts it; a guest takes the body as its first
-  # snapshot and sends a drive so the host seats its car; a host parks the
-  # cars of players who are gone and sends its world.
+  # snapshot and sends its input so the host seats its player; a host parks
+  # the players its world holds who are not seated and sends its world.
   struct AnswerWelcome
     def initialize(@room_link : RoomLink, @envelope : Relay::Envelope, @now_ms : Float64)
     end
@@ -31,12 +31,12 @@ module AmberGameKit::Mac
       return unless @room_link.role.guest?
       @room_link.take_world_identifier(@envelope.world_identifier)
       @room_link.take_guest_snapshot(@envelope.kind, @envelope.body, @now_ms) unless @envelope.body.empty?
-      @room_link.send_forced_drive(@now_ms)
+      @room_link.send_forced_input(@now_ms)
     end
 
     private def send_the_world_as_the_host(world_ours_to_send : Bool) : Nil
       return unless @room_link.role.host?
-      @room_link.park_cars_of_players_gone([@room_link.player_identifier_in_room] + @envelope.list_of_player_ids)
+      @room_link.park_players_not_seated([@room_link.player_identifier_in_room] + @envelope.list_of_player_ids)
       @room_link.send_snapshot_now(@now_ms) if world_ours_to_send
     end
   end

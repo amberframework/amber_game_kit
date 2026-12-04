@@ -64,14 +64,21 @@ describe Mac::RoomLink do
       room_link = seated_host(game, opener)
       socket = opener.latest_socket
       socket.receive(relay_text("peer_joined", player_id: "phone-1"))
-      socket.receive(relay_text("action", player_id: "phone-1", body: %({"act":"drive","steer":1,"throttle":1})))
+      socket.receive(relay_text("action", player_id: "phone-1", body: %({"act":"move","x":1,"y":1})))
       room_link.advance(100.0)
-      game.list_of_applied_actions.should eq ["phone-1:drive"]
+      game.list_of_applied_actions.should eq ["phone-1:move"]
       socket.list_of_sent_envelopes.map(&.kind).should eq ["open", "snapshot", "snapshot", "party_copy"]
       room_link.list_of_seated_player_identifiers.should eq [MAC_ID, "phone-1"]
     end
 
-    it "parks the car of a player who left" do
+    it "parks a player its world holds when the welcome names only this Mac" do
+      game = FakeRoomGame.new(list_of_players_in_world: [MAC_ID, "p-old"])
+      opener = Mac::FakeRelaySocketOpener.new
+      seated_host(game, opener)
+      game.list_of_parked.should eq [["p-old"]]
+    end
+
+    it "parks a player who left" do
       game = FakeRoomGame.new
       opener = Mac::FakeRelaySocketOpener.new
       room_link = seated_host(game, opener)
@@ -118,11 +125,25 @@ describe Mac::RoomLink do
       room_link.adoption_outcome.should eq AmberGameKit::Bridge::AdoptionOutcome::FromRoomWorldOnly
     end
 
+    it "parks a player the party copy's world holds when promoted with only this Mac seated" do
+      game = FakeRoomGame.new
+      opener = Mac::FakeRelaySocketOpener.new
+      room_link = seated_guest(game, opener)
+      copy = AmberGameKit::Saves::SaveEnvelope.new("spec_game", 1, "BCDF", "w-phone", 9_i64,
+        [] of AmberGameKit::Saves::HostingStint, 0_i64, world_body(MAC_ID, "p-old"))
+      opener.latest_socket.receive(relay_text("party_copy", body: copy.to_json))
+      opener.latest_socket.receive(relay_text("role", code: "BCDF", role: "host", world_identifier: "w-phone",
+        list_of_player_ids: [MAC_ID]))
+      room_link.advance(100.0)
+      room_link.adoption_outcome.should eq AmberGameKit::Bridge::AdoptionOutcome::FromPartyCopy
+      game.list_of_parked.should eq [["p-old"]]
+    end
+
     it "keeps a good party copy and adopts from it" do
       game = FakeRoomGame.new
       opener = Mac::FakeRelaySocketOpener.new
       room_link = seated_guest(game, opener)
-      copy = AmberGameKit::Saves::SaveEnvelope.new("pocket_rally", 1, "BCDF", "w-phone", 9_i64,
+      copy = AmberGameKit::Saves::SaveEnvelope.new("spec_game", 1, "BCDF", "w-phone", 9_i64,
         [] of AmberGameKit::Saves::HostingStint, 0_i64, world_body("phone-1"))
       opener.latest_socket.receive(relay_text("party_copy", body: copy.to_json))
       opener.latest_socket.receive(relay_text("role", code: "BCDF", role: "host", world_identifier: "w-phone"))
@@ -160,22 +181,34 @@ describe Mac::RoomLink do
       room_link.status_text.should eq "This game is open on another screen"
       room_link.relay_link.seat_moved?.should be_true
     end
+
+    it "stops after a close with SEAT_MOVED_CLOSE_CODE that came with no text" do
+      game = FakeRoomGame.new
+      opener = Mac::FakeRelaySocketOpener.new
+      room_link = seated_guest(game, opener)
+      opener.latest_socket.close_from_relay(Mac::SEAT_MOVED_CLOSE_CODE)
+      room_link.advance(100.0)
+      room_link.stopped?.should be_true
+      room_link.status_text.should eq "This game is open on another screen"
+      room_link.advance(60_000.0)
+      opener.list_of_sockets.size.should eq 1
+    end
   end
 
-  describe "#offer_guest_drive" do
-    it "sends at most every drive_every_ms and again after drive_keep_alive_ms" do
+  describe "#offer_guest_input" do
+    it "sends at most every input_every_ms and again after input_keep_alive_ms" do
       game = FakeRoomGame.new
       opener = Mac::FakeRelaySocketOpener.new
       room_link = seated_guest(game, opener)
       socket = opener.latest_socket
-      room_link.offer_guest_drive(%({"act":"drive","steer":0}), 100.0)
-      room_link.offer_guest_drive(%({"act":"drive","steer":1}), 150.0)
+      room_link.offer_guest_input(%({"act":"move","x":0}), 100.0)
+      room_link.offer_guest_input(%({"act":"move","x":1}), 150.0)
       room_link.advance(199.0)
       room_link.advance(200.0)
-      room_link.offer_guest_drive(%({"act":"drive","steer":1}), 900.0)
-      room_link.offer_guest_drive(%({"act":"drive","steer":1}), 1_200.0)
+      room_link.offer_guest_input(%({"act":"move","x":1}), 900.0)
+      room_link.offer_guest_input(%({"act":"move","x":1}), 1_200.0)
       list_of_bodies = socket.list_of_sent_envelopes.select(&.kind.==("action")).map(&.body)
-      list_of_bodies.should eq [%({"act":"drive","steer":0}), %({"act":"drive","steer":1}), %({"act":"drive","steer":1})]
+      list_of_bodies.should eq [%({"act":"move","x":0}), %({"act":"move","x":1}), %({"act":"move","x":1})]
     end
   end
 
@@ -186,10 +219,10 @@ describe Mac::RoomLink do
       room_link = seated_guest(game, opener)
       socket = opener.latest_socket
       world_before = game.world_json
-      wrong_digest = AmberGameKit::Saves::SaveEnvelope.new("pocket_rally", 1, "BCDF", "w-phone", 9_i64,
+      wrong_digest = AmberGameKit::Saves::SaveEnvelope.new("spec_game", 1, "BCDF", "w-phone", 9_i64,
         [] of AmberGameKit::Saves::HostingStint, 0_i64, world_body("phone-1"), world_sha256: "0" * 64)
       socket.receive(relay_text("snapshot", body: "not json"))
-      socket.receive(relay_text("snapshot", body: %({"cars":1})))
+      socket.receive(relay_text("snapshot", body: %({"players":1})))
       socket.receive(relay_text("welcome", code: "BCDF", role: "guest", world_identifier: "w-phone", body: "[1,2]"))
       socket.receive(relay_text("party_copy", body: "not json"))
       socket.receive(relay_text("party_copy", body: %({"world_identifier":"w-phone"})))
@@ -211,9 +244,9 @@ describe Mac::RoomLink do
       game.list_of_applied_actions.should be_empty
       room_link.envelopes_refused_by_kind.should eq({"snapshot" => 3, "welcome" => 1, "party_copy" => 3, "role" => 1, "action" => 2})
 
-      socket.receive(relay_text("action", player_id: "phone-1", body: %({"act":"honk"})))
+      socket.receive(relay_text("action", player_id: "phone-1", body: %({"act":"wave"})))
       room_link.advance(164.0)
-      game.list_of_applied_actions.should eq ["phone-1:honk"]
+      game.list_of_applied_actions.should eq ["phone-1:wave"]
     end
 
     it "counts kinds it does not answer apart from refusals" do

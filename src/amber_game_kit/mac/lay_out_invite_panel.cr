@@ -25,7 +25,7 @@ module AmberGameKit::Mac
   # left in a square as tall as the panel, drawn at a whole number of
   # recording pixels per module with a 4-module quiet zone each side, then
   # the room code (28 world px) to its right and the join link under the code
-  # on two lines at 8 world px (e.g. `agentc.consulting/rally/`, `?join=BCDF`).
+  # on two lines at 8 world px (e.g. `example.test/game/`, `?join=BCDF`).
   class LayOutInvitePanel
     RECORDING_PIXELS_PER_WORLD_PIXEL =    3
     QUIET_ZONE_MODULES               =    4

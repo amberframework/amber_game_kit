@@ -9,8 +9,8 @@ module AmberGameKit::Mac
     getter join_url : String
     @[JSON::Field(key: "player_id")]
     getter player_identifier : String
-    @[JSON::Field(key: "list_of_car_player_ids")]
-    getter list_of_car_player_identifiers : Array(String)
+    @[JSON::Field(key: "list_of_player_ids_in_world")]
+    getter list_of_player_identifiers_in_world : Array(String)
     getter invite_still_path : String?
     getter qr_rectangle : RecordingRectangle?
     getter module_count : Int32
@@ -20,7 +20,7 @@ module AmberGameKit::Mac
     getter envelopes_refused_by_kind : Hash(String, Int32)
 
     def initialize(*, @role : String, @code : String, @join_url : String, @player_identifier : String,
-                   @list_of_car_player_identifiers : Array(String), @invite_still_path : String?,
+                   @list_of_player_identifiers_in_world : Array(String), @invite_still_path : String?,
                    @qr_rectangle : RecordingRectangle?, @module_count : Int32, @tls_minimum_version : Int32,
                    @negotiated_tls_version : Int32, @snapshots_received : Int32,
                    @envelopes_refused_by_kind : Hash(String, Int32))

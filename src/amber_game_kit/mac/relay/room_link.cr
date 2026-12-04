@@ -1,13 +1,13 @@
 module AmberGameKit::Mac
   # This Mac's place in a co-op room: its role, the room's code and world,
   # its tokens, who is seated, and what it refused. It owns the relay link,
-  # answers each envelope through `AnswerRelayEnvelope` (the page handlers of
-  # `pocket_rally.js`), sends the hello on every open, and paces what a host
+  # answers each envelope through `AnswerRelayEnvelope` (the handlers of the
+  # page, built on `web/kit/relay_link.js`), sends the hello on every open, and paces what a host
   # or guest sends. The game calls `advance(now_ms)` once per frame.
   #
   # The public methods under "Answers" are the steps the `Answer*` process
   # managers take; a game calls `host_room`, `join_room`, `leave_room`,
-  # `advance`, `note_world_changed`, `offer_guest_drive` and
+  # `advance`, `note_world_changed`, `offer_guest_input` and
   # `send_guest_action`.
   class RoomLink
     MAX_RESEATED_PLAYER_IDENTIFIERS = 64
@@ -24,9 +24,6 @@ module AmberGameKit::Mac
     getter reopen_token : String = ""
     getter seat_token : String = ""
     getter list_of_seated_player_identifiers = [] of String
-    # Every player the relay named in this room (seated, joined, left, host),
-    # so a host can park the cars of players who are gone.
-    getter list_of_known_player_identifiers = [] of String
     getter welcome_count : Int32 = 0
     getter status_text : String = ""
     getter envelopes_refused_by_kind = {} of String => Int32
@@ -41,10 +38,10 @@ module AmberGameKit::Mac
     @last_snapshot_at_ms = -Float64::INFINITY
     @last_party_copy_at_ms = -Float64::INFINITY
     @snapshot_owed = false
-    @last_drive_body : String? = nil
-    @pending_drive_body : String? = nil
-    @last_drive_at_ms = -Float64::INFINITY
-    @drive_unsent = false
+    @last_input_body : String? = nil
+    @pending_input_body : String? = nil
+    @last_input_at_ms = -Float64::INFINITY
+    @input_unsent = false
 
     def initialize(*, @relay_link : RelayLink, @room_game : RoomGame, @relay_tokens : RelayTokens,
                    @relay_timing : RelayTiming, @relay_tokens_path : Path? = nil)
@@ -98,7 +95,7 @@ module AmberGameKit::Mac
       send_hello_when_owed
       list_of_envelopes.each { |envelope| AnswerRelayEnvelope.new(self, envelope, now_ms).perform }
       pace_host_sends(now_ms)
-      send_drive(now_ms) if @drive_unsent
+      send_input(now_ms) if @input_unsent
     end
 
     # The host's world changed in a way guests should see soon.
@@ -106,17 +103,17 @@ module AmberGameKit::Mac
       @snapshot_owed = true
     end
 
-    # A guest's drive *body*, offered every frame: sent at most every
-    # drive_every_ms, and again every drive_keep_alive_ms when unchanged.
-    def offer_guest_drive(body : String, now_ms : Float64) : Nil
+    # A guest's held input *body*, offered every frame: sent at most every
+    # input_every_ms, and again every input_keep_alive_ms when unchanged.
+    def offer_guest_input(body : String, now_ms : Float64) : Nil
       return unless @role.guest? && !@stopped
-      same_body = body == (@pending_drive_body || @last_drive_body)
-      return if same_body && now_ms - @last_drive_at_ms < @relay_timing.drive_keep_alive_ms
-      @pending_drive_body = body
-      send_drive(now_ms)
+      same_body = body == (@pending_input_body || @last_input_body)
+      return if same_body && now_ms - @last_input_at_ms < @relay_timing.input_keep_alive_ms
+      @pending_input_body = body
+      send_input(now_ms)
     end
 
-    # A guest's one-off action (a honk), sent at once.
+    # A guest's one-off action, sent at once.
     def send_guest_action(body : String) : Bool
       return false unless @role.guest? && !@stopped
       @relay_link.send(Relay::Envelope.new("action", body: body))
@@ -137,7 +134,6 @@ module AmberGameKit::Mac
       @welcome_count += 1
       @seat_proven = envelope.seat_proven?
       remember_seated_players([@player_identifier_in_room] + envelope.list_of_player_ids)
-      remember_known_players([envelope.host_player_id])
     end
 
     def take_role(role : RoomRole) : Nil
@@ -154,11 +150,6 @@ module AmberGameKit::Mac
 
     def remember_seated_players(list_of_player_identifiers : Array(String)) : Nil
       @list_of_seated_player_identifiers = list_to_reseat(@list_of_seated_player_identifiers, list_of_player_identifiers)
-      remember_known_players(list_of_player_identifiers)
-    end
-
-    def remember_known_players(list_of_player_identifiers : Array(String)) : Nil
-      @list_of_known_player_identifiers = list_to_reseat(@list_of_known_player_identifiers, list_of_player_identifiers)
     end
 
     # The room's world becomes this Mac's: answers whether the game adopted it.
@@ -175,20 +166,20 @@ module AmberGameKit::Mac
       true
     end
 
-    # A world from a save or another host can hold cars of players no longer
-    # seated: the host parks every known player who is neither seated now
-    # nor playing on this Mac.
-    def park_cars_of_players_gone(list_of_seated_now : Array(String)) : Nil
+    # A world from a save or another host can hold players no longer seated:
+    # the host parks every player still in its world who is neither seated
+    # now nor playing on this Mac (the page's list of owners not seated).
+    def park_players_not_seated(list_of_seated_now : Array(String)) : Nil
       list_of_local = @room_game.list_of_local_player_identifiers
-      list_of_gone = @list_of_known_player_identifiers.reject do |known|
-        list_of_seated_now.includes?(known) || list_of_local.includes?(known) || known == @player_identifier_in_room
+      list_of_gone = @room_game.list_of_player_identifiers_in_world.reject do |in_world|
+        list_of_seated_now.includes?(in_world) || list_of_local.includes?(in_world) || in_world == @player_identifier_in_room
       end
-      park_cars_of(list_of_gone)
+      park_players_who_left(list_of_gone.uniq)
     end
 
-    def park_cars_of(list_of_player_identifiers : Array(String)) : Nil
+    def park_players_who_left(list_of_player_identifiers : Array(String)) : Nil
       return if list_of_player_identifiers.empty?
-      @room_game.park_cars_of(list_of_player_identifiers)
+      @room_game.park_players_who_left(list_of_player_identifiers)
       @snapshot_owed = true
     end
 
@@ -215,10 +206,10 @@ module AmberGameKit::Mac
       @party_copy = save_envelope
     end
 
-    # The relay will seat this guest's car once the host hears a drive.
-    def send_forced_drive(now_ms : Float64) : Nil
-      @last_drive_at_ms = -Float64::INFINITY
-      send_drive(now_ms, forced: true) if @pending_drive_body || @last_drive_body
+    # The host seats this guest's player once it hears the guest's input.
+    def send_forced_input(now_ms : Float64) : Nil
+      @last_input_at_ms = -Float64::INFINITY
+      send_input(now_ms, forced: true) if @pending_input_body || @last_input_body
     end
 
     def send_snapshot_now(now_ms : Float64) : Bool
@@ -297,19 +288,19 @@ module AmberGameKit::Mac
       end
     end
 
-    private def send_drive(now_ms : Float64, forced : Bool = false) : Nil
+    private def send_input(now_ms : Float64, forced : Bool = false) : Nil
       return unless @role.guest? && !@stopped
-      if !forced && now_ms - @last_drive_at_ms < @relay_timing.drive_every_ms
-        @drive_unsent = true
+      if !forced && now_ms - @last_input_at_ms < @relay_timing.input_every_ms
+        @input_unsent = true
         return
       end
-      body = @pending_drive_body || @last_drive_body
+      body = @pending_input_body || @last_input_body
       return unless body
       @relay_link.send(Relay::Envelope.new("action", body: body))
-      @last_drive_body = body
-      @pending_drive_body = nil
-      @last_drive_at_ms = now_ms
-      @drive_unsent = false
+      @last_input_body = body
+      @pending_input_body = nil
+      @last_input_at_ms = now_ms
+      @input_unsent = false
     end
 
     # The page's `listOfPlayerIdsToReseat`: well-spelled ids, latest last,

@@ -8,13 +8,13 @@ def tls_route : AmberGameKit::Mac::RelayRoute
   AmberGameKit::Mac::RelayRoute.new("tls", "wss://agentc.consulting:8443/rally/ws")
 end
 
-def rally_relay_settings(tls_port : Int32? = nil) : AmberGameKit::Mac::RelaySettings
+def spec_relay_settings(tls_port : Int32? = nil) : AmberGameKit::Mac::RelaySettings
   AmberGameKit::Mac::RelaySettings.from_public_url(public_url: "https://agentc.consulting/rally/", tls_port: tls_port,
     game_identifier: "pocket_rally", max_message_bytes: 61_440)
 end
 
-def rally_relay_timing : AmberGameKit::Mac::RelayTiming
-  AmberGameKit::Mac::RelayTiming.new(snapshot_every_ms: 66, drive_every_ms: 100, drive_keep_alive_ms: 1000,
+def spec_relay_timing : AmberGameKit::Mac::RelayTiming
+  AmberGameKit::Mac::RelayTiming.new(snapshot_every_ms: 66, input_every_ms: 100, input_keep_alive_ms: 1000,
     wait_for_host_ms: 60_000, party_copy_every_ms: 30_000)
 end
 

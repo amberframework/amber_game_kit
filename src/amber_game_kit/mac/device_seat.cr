@@ -1,8 +1,8 @@
 module AmberGameKit::Mac
-  # Which device drives which player: the keyboard is the player
+  # Which device controls which player: the keyboard is the player
   # "mac-keyboard" and each controller slot the player "mac-pad-<slot + 1>"
-  # (mac-design.md section 7). A seat's car joins the world on its player's
-  # first input, so a person alone with a pad gets one car.
+  # (mac-design.md section 7). A seat's player joins the world on its first
+  # input, so a person alone with a pad gets one player.
   struct DeviceSeat
     KEYBOARD_PLAYER = "mac-keyboard"
 

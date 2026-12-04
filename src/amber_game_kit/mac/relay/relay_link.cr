@@ -1,15 +1,4 @@
 module AmberGameKit::Mac
-  # Where the relay link stands, for the HUD and the room report.
-  enum RelayLinkState
-    Idle
-    Connecting
-    Online
-    Offline
-    WaitingForHost
-    SeatMoved
-    Stopped
-  end
-
   # The live connection to the co-op relay: the port of the kit page's
   # `web/kit/relay_link.js` (design section 2, "RelayLink rules"). It tries
   # the routes best first, falls back, demotes a route whose opens die young,
@@ -18,7 +7,9 @@ module AmberGameKit::Mac
   #
   # Nothing here runs on its own: the game calls `advance(now_ms)` once per
   # frame, and every timer is measured on that clock. Only the current socket
-  # is read; a socket the link replaces goes through `AbandonSocket` first.
+  # is read, while it is open, closing or closed (the relay sends `seat_moved`
+  # just before it closes); a socket the link replaces goes through
+  # `AbandonSocket` first and is never read again.
   class RelayLink
     TLS_ROUTE_CONNECT_TIMEOUT_MS =   3_000.0
     RETRY_TLS_ROUTE_AFTER_MS     = 600_000.0
@@ -50,6 +41,7 @@ module AmberGameKit::Mac
     @opened_at_ms : Float64? = nil
     @last_heard_at_ms = 0.0
     @ping_sent_at_ms : Float64? = nil
+    @pongs_received_at_ping = 0
     @ping_reason = AbandonReason::PingTimeout
     @reconnect_at_ms : Float64? = nil
     @retry_ms = FIRST_RETRY_MS
@@ -117,20 +109,37 @@ module AmberGameKit::Mac
       list_of_envelopes
     end
 
+    # Reads what the current socket received before answering how it stands,
+    # as the page hears `message` before `close`: a `seat_moved` (or a close
+    # with SEAT_MOVED_CLOSE_CODE) stops the link, and only then is a close
+    # answered with a reconnect.
     private def follow_the_current_socket(now_ms : Float64) : Array(Relay::Envelope)
       socket = @socket
       return [] of Relay::Envelope unless socket
-      state = socket.status.state
-      if state.closed?
-        answer_close(now_ms)
+      status = socket.status
+      if status.state.connecting?
+        fall_back_after_connect_timeout(now_ms)
         return [] of Relay::Envelope
       end
-      fall_back_after_connect_timeout(now_ms) if state.connecting?
-      return [] of Relay::Envelope unless state.open?
-      note_open(now_ms) unless @opened_at_ms
+      note_open(now_ms) if status.state.open? && @opened_at_ms.nil?
       list_of_envelopes = read_envelopes(socket, now_ms)
-      check_liveness(now_ms) unless @socket.nil?
+      return list_of_envelopes if @seat_moved
+      if status.state.open?
+        check_liveness(now_ms)
+      elsif status.close_code == SEAT_MOVED_CLOSE_CODE
+        list_of_envelopes << seat_moved_from_the_close_code
+      elsif status.state.closed?
+        answer_close(now_ms)
+      end
       list_of_envelopes
+    end
+
+    # The relay closed the socket with SEAT_MOVED_CLOSE_CODE and its
+    # `seat_moved` text never came: the close says the same thing.
+    private def seat_moved_from_the_close_code : Relay::Envelope
+      Log.info { "relay closed the socket with #{SEAT_MOVED_CLOSE_CODE} and no seat_moved text; stopping as seat_moved" }
+      note_seat_moved
+      Relay::Envelope.new("seat_moved")
     end
 
     private def first_route_index(now_ms : Float64) : Int32
@@ -336,19 +345,20 @@ module AmberGameKit::Mac
     private def send_ping(abandon_reason : AbandonReason, now_ms : Float64) : Nil
       socket = @socket
       return unless socket
+      @pongs_received_at_ping = socket.status.pongs_received
       socket.ping
       @counters.pings_sent += 1
       @ping_sent_at_ms = now_ms
       @ping_reason = abandon_reason
     end
 
-    # A pong newer than the ping keeps the socket; none within
+    # Any pong the socket counted since the ping keeps it (the count, not a
+    # clock, so the game's clock and the shim's never meet); none within
     # PONG_TIMEOUT_MS abandons it and connects again at once.
     private def check_pong(ping_sent_at_ms : Float64, now_ms : Float64) : Nil
       socket = @socket
       return unless socket
-      pong_age_ms = socket.status.last_pong_age_ms
-      if pong_age_ms >= 0 && pong_age_ms <= now_ms - ping_sent_at_ms
+      if socket.status.pongs_received > @pongs_received_at_ping
         @counters.pongs_received += 1
         @ping_sent_at_ms = nil
         @last_heard_at_ms = now_ms

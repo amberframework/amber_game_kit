@@ -82,4 +82,18 @@ describe Mac::ReadRelayTokens do
   ensure
     FileUtils.rm_rf(path.parent) if path
   end
+
+  it "keeps a seat whose 19-digit expiry is far off, comparing in seconds without overflow" do
+    path = scratch_tokens_path
+    now_unix_ms = 1_800_000_000_999_i64
+    relay_tokens = Mac::RelayTokens.new("m-0123456789abcdef0123")
+      .with_guest_seat("BCDF", Mac::GuestSeat.new("m-a", "9223372036854775807.s", 0_i64))
+      .with_guest_seat("GHJK", Mac::GuestSeat.new("m-b", "1800000000.s", now_unix_ms))
+      .with_guest_seat("LMNP", Mac::GuestSeat.new("m-c", "1800000001.s", 0_i64))
+    Mac::WriteRelayTokens.new(path, relay_tokens).perform
+    read_back = Mac::ReadRelayTokens.new(path, now_unix_ms).perform
+    read_back.guest_seat_by_code.keys.sort.should eq ["BCDF", "LMNP"]
+  ensure
+    FileUtils.rm_rf(path.parent) if path
+  end
 end

@@ -2,7 +2,7 @@ module AmberGameKit::Mac
   # One frame's picture as colored triangles in world units, the only thing
   # the Metal renderer draws. Shapes are triangulated here (fans for the
   # convex ones). A transform (translate, then rotate) places shapes drawn
-  # in a car's own frame, as the page's canvas does with translate/rotate.
+  # in a sprite's own frame, as the page's canvas does with translate/rotate.
   class DrawList
     getter list_of_vertices : Array(LibGameShell::Vertex)
 

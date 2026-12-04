@@ -193,6 +193,63 @@ describe Mac::RelayLink do
       opener.list_of_sockets.size.should eq 1
     end
 
+    it "reads a seat_moved the relay sent just before closing, and stays stopped" do
+      opener = Mac::FakeRelaySocketOpener.new
+      link = open_relay_link(opener)
+      socket = opener.latest_socket
+      socket.receive(relay_text("seat_moved", code: "BCDF"))
+      socket.close_from_relay(Mac::SEAT_MOVED_CLOSE_CODE)
+      link.advance(16.0).map(&.kind).should eq ["seat_moved"]
+      link.seat_moved?.should be_true
+      link.state.seat_moved?.should be_true
+      (32..60_032).step(100) { |now_ms| link.advance(now_ms.to_f) }
+      opener.list_of_sockets.size.should eq 1
+    end
+
+    it "takes a close with SEAT_MOVED_CLOSE_CODE as seat_moved when the text never came" do
+      opener = Mac::FakeRelaySocketOpener.new
+      link = open_relay_link(opener)
+      opener.latest_socket.close_from_relay(Mac::SEAT_MOVED_CLOSE_CODE)
+      link.advance(16.0).map(&.kind).should eq ["seat_moved"]
+      link.seat_moved?.should be_true
+      (32..60_032).step(100) { |now_ms| link.advance(now_ms.to_f) }
+      opener.list_of_sockets.size.should eq 1
+    end
+
+    it "answers what a closing or closed socket received before it reconnects" do
+      opener = Mac::FakeRelaySocketOpener.new
+      link = open_relay_link(opener)
+      socket = opener.latest_socket
+      socket.receive(relay_text("snapshot", body: "{}"))
+      socket.close_from_relay(1006)
+      link.advance(16.0).map(&.kind).should eq ["snapshot"]
+      link.seat_moved?.should be_false
+      link.state.offline?.should be_true
+      link.advance(516.0)
+      opener.list_of_sockets.size.should eq 2
+    end
+
+    it "reads a closing socket's texts and answers the close only once it is closed" do
+      opener = Mac::FakeRelaySocketOpener.new
+      link = open_relay_link(opener)
+      socket = opener.latest_socket
+      socket.receive(relay_text("snapshot", body: "{}"))
+      socket.start_closing_from_relay(1001)
+      link.advance(16.0).map(&.kind).should eq ["snapshot"]
+      link.state.online?.should be_true
+      socket.close_from_relay(1001)
+      link.advance(32.0).should be_empty
+      link.state.offline?.should be_true
+    end
+
+    it "stops on seat_moved while the relay is still closing the socket" do
+      opener = Mac::FakeRelaySocketOpener.new
+      link = open_relay_link(opener)
+      opener.latest_socket.start_closing_from_relay(Mac::SEAT_MOVED_CLOSE_CODE)
+      link.advance(16.0).map(&.kind).should eq ["seat_moved"]
+      link.seat_moved?.should be_true
+    end
+
     it "never reads a seat_moved sent to a socket it abandoned" do
       opener = Mac::FakeRelaySocketOpener.new
       link = open_relay_link(opener)
@@ -219,7 +276,7 @@ describe Mac::RelayLink do
       socket.ping_count.should eq 0
       link.advance(45_000.0)
       socket.ping_count.should eq 1
-      socket.answer_pong(10)
+      socket.answer_pong
       link.advance(45_100.0)
       link.counters.pongs_received.should eq 1
       link.advance(60_000.0)
@@ -260,11 +317,36 @@ describe Mac::RelayLink do
       socket = opener.latest_socket
       opener.wake
       link.advance(1_000.0)
-      socket.answer_pong(0)
+      socket.answer_pong
       link.advance(1_200.0)
       link.advance(7_000.0)
       socket.list_of_close_codes.should be_empty
       opener.list_of_sockets.size.should eq 1
+    end
+  end
+
+  describe "pong counting" do
+    it "takes only a pong counted after the ping, never an older one" do
+      opener = Mac::FakeRelaySocketOpener.new
+      link = open_relay_link(opener)
+      socket = opener.latest_socket
+      socket.answer_pong
+      opener.wake
+      link.advance(1_000.0)
+      socket.ping_count.should eq 1
+      link.advance(6_000.0)
+      socket.list_of_close_codes.should eq [4902]
+
+      socket = opener.latest_socket
+      socket.open_now
+      link.advance(6_016.0)
+      opener.wake
+      link.advance(6_032.0)
+      socket.answer_pong
+      link.advance(6_100.0)
+      link.counters.pongs_received.should eq 1
+      link.advance(10_000.0)
+      socket.list_of_close_codes.should be_empty
     end
   end
 

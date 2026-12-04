@@ -39,7 +39,7 @@ describe Mac::WriteRoomReport do
     folder = Path.new(Dir.tempdir, "gk8m2-room-report-#{Random::Secure.hex(6)}")
     path = folder / "room.json"
     report = Mac::RoomReport.new(role: "host", code: "BCDF", join_url: "https://agentc.consulting/rally/?join=BCDF",
-      player_identifier: "m-0123456789abcdef0123", list_of_car_player_identifiers: ["m-0123456789abcdef0123", "phone-1"],
+      player_identifier: "m-0123456789abcdef0123", list_of_player_identifiers_in_world: ["m-0123456789abcdef0123", "phone-1"],
       invite_still_path: "/tmp/invite.png", qr_rectangle: Mac::RecordingRectangle.new(264, 264, 259, 259),
       module_count: 29, tls_minimum_version: 0x0304, negotiated_tls_version: 0x0304, snapshots_received: 0,
       envelopes_refused_by_kind: {} of String => Int32)

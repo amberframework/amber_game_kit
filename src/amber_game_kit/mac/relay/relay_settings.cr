@@ -20,7 +20,7 @@ module AmberGameKit::Mac
     end
 
     # Settings whose host and base path are read from *public_url*
-    # (`https://agentc.consulting/rally/` gives `agentc.consulting` and `/rally/`).
+    # (`https://example.test/game/` gives `example.test` and `/game/`).
     def self.from_public_url(*, public_url : String, tls_port : Int32?, game_identifier : String,
                              max_message_bytes : Int32) : self
       uri = URI.parse(public_url)

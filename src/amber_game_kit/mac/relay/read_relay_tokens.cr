@@ -36,7 +36,7 @@ module AmberGameKit::Mac
 
     private def live?(guest_seat : GuestSeat) : Bool
       if expiry_seconds = ReadTokenExpiry.new(guest_seat.seat_token).perform
-        return @now_unix_ms < expiry_seconds * 1000
+        return @now_unix_ms // 1000 < expiry_seconds
       end
       guest_seat.kept_at > @now_unix_ms - GUEST_SEAT_LIFETIME_MS
     end
