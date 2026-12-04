@@ -79,8 +79,16 @@ jobs:
       - uses: ./.github/actions/kit-toolchain
       - name: Install the kit's shards
         run: minecart install --frozen
+      - name: Relay socket slot table spec (pure C, no window, no network)
+        run: |
+          mkdir -p build
+          clang -std=c11 -Wall -Wextra -Werror -I mac/native mac/native/game_shell_relay_table.c \
+            mac/native/spec/relay_table_spec.c -o build/relay_table_spec
+          build/relay_table_spec
       - name: Mac shell specs
         run: crystal-alpha spec spec/mac
+      - name: Invite specs (QR modules against the page's makeQr fixtures, join codes, panel layout)
+        run: crystal-alpha spec spec/invite
       - name: Sample game Mac specs
         working-directory: sample_game
         run: |

@@ -14,6 +14,7 @@
 require "fileutils"
 require "json"
 require "open3"
+require "tmpdir"
 require "stringio"
 require_relative "kit_tooling"
 require_relative "budget_check"
@@ -59,6 +60,28 @@ module AmberGameKit
         loaded = @save_check["loaded_save_fingerprint"].to_s
         @list_of_misses << "run 1 recorded no save fingerprint" if written.empty?
         @list_of_misses << "the relaunch loaded #{loaded.inspect}; run 1 saved #{written.inspect}" unless !written.empty? && loaded == written
+      end
+    end
+
+    # The relay socket slot table's pure-C spec (mac/native/spec/relay_table_spec.c):
+    # no window, no network. Kit CI runs it too; the playtest preflight runs it
+    # so a playtest never starts on a shim whose slot bookkeeping is broken.
+    class RunRelayTableSpec
+      def initialize(kit_root: File.expand_path("..", __dir__))
+        @native = File.join(kit_root, "mac", "native")
+      end
+
+      def perform
+        Dir.mktmpdir("relay_table_spec") do |dir|
+          binary = File.join(dir, "relay_table_spec")
+          output, status = Open3.capture2e("clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", @native,
+                                           File.join(@native, "game_shell_relay_table.c"),
+                                           File.join(@native, "spec", "relay_table_spec.c"), "-o", binary)
+          raise Refusal, "the relay table spec did not compile:\n#{output}" unless status.success?
+          output, status = Open3.capture2e(binary)
+          raise Refusal, "the relay table spec failed:\n#{output}" unless status.success?
+          output.strip
+        end
       end
     end
 
@@ -112,6 +135,7 @@ module AmberGameKit
         bundle_id = `/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "#{File.join(@app_path, "Contents", "Info.plist")}" 2>/dev/null`.strip
         wanted = @config.fetch("bundle_identifier")
         raise Refusal, "#{@app_path} is #{bundle_id.inspect}; config/mac_app.json names #{wanted}" unless bundle_id == wanted
+        RunRelayTableSpec.new.perform
       end
 
       # caffeinate wakes the display and keeps it and the Mac awake while the app runs; open -W waits for the app to quit.

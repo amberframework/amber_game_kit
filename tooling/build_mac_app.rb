@@ -25,7 +25,10 @@
 #   bundle_identifier, display_name, executable_name, crystal_module, version, build_number,
 #   minimum_macos, category, window_scale, frames_per_second               (required)
 #   entry_point (default src/<executable_name>_mac.cr), copyright, icon_file (a .icns in the game),
-#   signing_identity (needed by sign), notary_profile (needed by notarize)  (optional)
+#   signing_identity (needed by sign), notary_profile (needed by notarize),
+#   relay_timing (needed when config/deploy.json names a public_url)        (optional)
+# for relay co-op, config/deploy.json (public_url, tls_port, game) and
+# relay/config/environments/production.yml (max_websocket_message_bytes),
 # and config/bindings.json when the game has one (docs/guide.md, "Key bindings").
 # The native shim comes from the kit this tool belongs to (lib/amber_game_kit/mac/native/
 # in a game, mac/native/ in the kit checkout). Every step writes into
@@ -36,6 +39,8 @@ require "json"
 require "open3"
 require "time"
 require "timeout"
+require "uri"
+require "yaml"
 require_relative "kit_tooling"
 
 module AmberGameKit
@@ -44,7 +49,7 @@ module AmberGameKit
     class MacAppConfig
       LIST_OF_REQUIRED_KEYS = %w[bundle_identifier display_name executable_name crystal_module version build_number
                                  minimum_macos category window_scale frames_per_second].freeze
-      LIST_OF_OPTIONAL_KEYS = %w[entry_point copyright icon_file signing_identity notary_profile].freeze
+      LIST_OF_OPTIONAL_KEYS = %w[entry_point copyright icon_file signing_identity notary_profile relay_timing].freeze
       MODULE_PATTERN = /\A[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*\z/.freeze
       EXECUTABLE_PATTERN = /\A[a-z][a-z0-9_]*\z/.freeze
 
@@ -140,11 +145,88 @@ module AmberGameKit
       end
     end
 
-    # The Crystal source build/mac/mac_app_settings.cr: <crystal_module>::Mac::APP_SETTINGS.
+    # Relay co-op settings for the Mac (GK8M2 mac-relay-design.md section 5):
+    # the relay address from the game's config/deploy.json (the file the
+    # deploy uses), its message limit from the relay's production settings,
+    # and the pacing from config/mac_app.json relay_timing. host and base_path
+    # come only from parsing public_url: deploy.json's own host is the SSH
+    # target and its base_path the relay's internal one.
+    class MacRelaySettings
+      LIST_OF_TIMING_KEYS = %w[snapshot_every_ms drive_every_ms drive_keep_alive_ms wait_for_host_ms party_copy_every_ms].freeze
+
+      attr_reader :public_url, :host, :base_path, :tls_port, :game_identifier, :max_message_bytes, :timing_by_key
+
+      # nil for a game whose config/deploy.json names no public_url (no relay).
+      def self.from_game(game_root, config)
+        deploy_path = File.join(game_root, "config", "deploy.json")
+        return nil unless File.exist?(deploy_path)
+        deploy = Tooling.read_json(deploy_path)
+        return nil if deploy["public_url"].nil?
+        production_path = File.join(game_root, "relay", "config", "environments", "production.yml")
+        raise Refusal, "#{production_path} is missing; the Mac reads the relay's max_websocket_message_bytes there" unless File.exist?(production_path)
+        new(deploy, YAML.safe_load(File.read(production_path)) || {}, config.optional("relay_timing")).perform
+      end
+
+      def initialize(deploy, production, relay_timing)
+        @deploy = deploy
+        @production = production
+        @relay_timing = relay_timing
+      end
+
+      def perform
+        @public_url = @deploy.fetch("public_url").to_s
+        uri = URI.parse(@public_url)
+        unless uri.scheme == "https" && uri.host.to_s != "" && uri.port == 443 && uri.path.to_s.end_with?("/") && uri.query.nil?
+          raise Refusal, "config/deploy.json public_url must be https://host/path/ (default port, path ending in /), not #{@public_url.inspect}"
+        end
+        @host = uri.host
+        @base_path = uri.path
+        @tls_port = @deploy["tls_port"]
+        raise Refusal, "config/deploy.json tls_port must be a whole number or null" unless @tls_port.nil? || @tls_port.is_a?(Integer)
+        @game_identifier = @deploy.fetch("game").to_s
+        @max_message_bytes = @production.is_a?(Hash) ? @production.dig("params", "max_websocket_message_bytes") : nil
+        raise Refusal, "the relay's production.yml has no whole-number params.max_websocket_message_bytes" unless @max_message_bytes.is_a?(Integer)
+        @timing_by_key = read_timing
+        self
+      end
+
+      # The routes the Mac tries, in order: the TLS port first when the relay has one, then the page route.
+      def list_of_routes
+        page = "wss://#{@host}#{@base_path}ws"
+        @tls_port ? ["wss://#{@host}:#{@tls_port}#{@base_path}ws", page] : [page]
+      end
+
+      def source
+        "AmberGameKit::Mac::RelaySettings.new(public_url: #{@public_url.to_json}, host: #{@host.to_json}, " \
+          "base_path: #{@base_path.to_json}, tls_port: #{@tls_port.nil? ? "nil" : @tls_port}, " \
+          "game_identifier: #{@game_identifier.to_json}, max_message_bytes: #{@max_message_bytes})"
+      end
+
+      def timing_source
+        "AmberGameKit::Mac::RelayTiming.new(#{LIST_OF_TIMING_KEYS.map { |key| "#{key}: #{@timing_by_key.fetch(key)}" }.join(", ")})"
+      end
+
+      private
+
+      def read_timing
+        raise Refusal, "config/mac_app.json needs relay_timing (#{LIST_OF_TIMING_KEYS.join(", ")}) for a game with a relay" unless @relay_timing.is_a?(Hash)
+        missing = LIST_OF_TIMING_KEYS - @relay_timing.keys
+        unknown = @relay_timing.keys - LIST_OF_TIMING_KEYS
+        raise Refusal, "relay_timing lacks #{missing.join(", ")}" unless missing.empty?
+        raise Refusal, "relay_timing names #{unknown.join(", ")}, which the build does not read" unless unknown.empty?
+        list_of_bad_keys = @relay_timing.reject { |_, value| value.is_a?(Integer) && value.positive? }.keys
+        raise Refusal, "relay_timing #{list_of_bad_keys.join(", ")} must be whole positive milliseconds" unless list_of_bad_keys.empty?
+        @relay_timing
+      end
+    end
+
+    # The Crystal source build/mac/mac_app_settings.cr: <crystal_module>::Mac::APP_SETTINGS,
+    # and RELAY_SETTINGS and RELAY_TIMING (nil for a game with no relay).
     class MacAppSettingsSource
-      def initialize(config, bindings)
+      def initialize(config, bindings, relay_settings = nil)
         @config = config
         @bindings = bindings
+        @relay_settings = relay_settings
       end
 
       def perform
@@ -157,6 +239,8 @@ module AmberGameKit
               window_scale: #{Float(@config.fetch("window_scale"))},
               frames_per_second: #{Integer(@config.fetch("frames_per_second"))},
               keyboard_binding_overrides: #{keyboard_bindings})
+            RELAY_SETTINGS = #{@relay_settings ? @relay_settings.source : "nil.as(AmberGameKit::Mac::RelaySettings?)"}
+            RELAY_TIMING = #{@relay_settings ? @relay_settings.timing_source : "nil.as(AmberGameKit::Mac::RelayTiming?)"}
           end
         CR
       end
@@ -179,6 +263,7 @@ module AmberGameKit
     # The command: build, sign, notarize.
     class BuildMacApp
       BUILD_FOLDER = File.join("build", "mac")
+      SHIM_RELAY_SOURCES = %w[game_shell_relay.m game_shell_relay_table.c].freeze
       ALLOWED_LIBRARY_PREFIXES = ["/usr/lib/", "/System/Library/Frameworks/"].freeze
       ASAN_LIBRARY = "@rpath/libclang_rt.asan_osx_dynamic.dylib".freeze
       SIGN_PROBE_SECONDS = 20
@@ -220,6 +305,15 @@ module AmberGameKit
         path = File.join(@kit_root, "mac", "native", "game_shell.m")
         raise Refusal, "the kit's native shim is missing at #{path}" unless File.exist?(path)
         path
+      end
+
+      # Every source of the shim: the window and frame loop, the relay sockets and their slot table.
+      def list_of_shim_sources
+        [shim_source] + SHIM_RELAY_SOURCES.map do |name|
+          path = File.join(@kit_root, "mac", "native", name)
+          raise Refusal, "the kit's native shim is missing #{path}" unless File.exist?(path)
+          path
+        end
       end
 
       # The receipt names the commit it was built from, so the tree must be that
@@ -269,11 +363,16 @@ module AmberGameKit
         raise Refusal, "commit or set aside these changes first; the receipt must name the code that was built:\n#{changes}" unless changes.empty?
         compiler = check_compiler
         bindings = SharedBindings.from_game(@game_root)
-        shim_object = File.join(BUILD_FOLDER, "game_shell.o")
-        run("clang", "-fobjc-arc", *shim_optimization_flags, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-arch", "arm64",
-            "-mmacosx-version-min=#{@config.minimum_macos}", *shim_diagnostic_flags, "-c", shim_source, "-o", shim_object)
-        File.write(File.join(BUILD_FOLDER, "mac_app_settings.cr"), MacAppSettingsSource.new(@config, bindings).perform)
-        link_flags = ([File.expand_path(shim_object)] + (@list_of_diagnostics.include?("address_sanitizer") ? ["-fsanitize=address"] : [])).join(" ")
+        list_of_shim_objects = list_of_shim_sources.map do |source|
+          object = File.join(BUILD_FOLDER, "#{File.basename(source, ".*")}.o")
+          run("clang", *(source.end_with?(".m") ? ["-fobjc-arc"] : ["-std=c11"]), *shim_optimization_flags, "-Wall", "-Wextra", "-Werror",
+              "-Wno-unused-parameter", "-arch", "arm64", "-mmacosx-version-min=#{@config.minimum_macos}", *shim_diagnostic_flags,
+              "-c", source, "-o", object)
+          File.expand_path(object)
+        end
+        relay_settings = MacRelaySettings.from_game(@game_root, @config)
+        File.write(File.join(BUILD_FOLDER, "mac_app_settings.cr"), MacAppSettingsSource.new(@config, bindings, relay_settings).perform)
+        link_flags = (list_of_shim_objects + (@list_of_diagnostics.include?("address_sanitizer") ? ["-fsanitize=address"] : [])).join(" ")
         link_output = run("crystal-alpha", "build", @config.entry_point, "--release", "-Dmacos", "-o", binary_path,
                           "--link-flags", link_flags, env: { "MACOSX_DEPLOYMENT_TARGET" => @config.minimum_macos })
         raise Refusal, "the build printed warnings:\n#{link_output}" unless link_output.strip.empty?
@@ -284,7 +383,9 @@ module AmberGameKit
           "built_at" => Time.now.utc.iso8601, "compiler" => compiler, "game_root" => @game_root,
           "game_commit" => Tooling.git_head(@game_root), "tree_clean" => true,
           "kit_commit" => Tooling.kit_commit_for(@game_root, @kit_root) || "unknown",
-          "shim_sha256" => Digest::SHA256.file(shim_source).hexdigest, "minos" => @config.minimum_macos,
+          "shim_sha256" => Digest::SHA256.file(shim_source).hexdigest,
+          "shim_sha256_by_file" => list_of_shim_sources.map { |source| [File.basename(source), Digest::SHA256.file(source).hexdigest] }.to_h,
+          "relay_routes" => relay_settings ? relay_settings.list_of_routes : [], "minos" => @config.minimum_macos,
           "linked_libraries" => list_of_libraries, "binary_sha256" => Digest::SHA256.file(binary_path).hexdigest,
           "keyboard_bindings" => bindings.empty? ? "page layer defaults" : "config/bindings.json",
           "signed" => false, "diagnostic_options" => @list_of_diagnostics)

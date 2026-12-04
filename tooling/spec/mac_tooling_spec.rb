@@ -188,6 +188,61 @@ describe "build_mac_app" do
     AmberGameKit::Tooling::BuildMacApp.new(%w[--unsigned --release-unplugged-controllers-at-once --address-sanitizer])
   end
 
+  def relay_timing
+    { "snapshot_every_ms" => 66, "drive_every_ms" => 100, "drive_keep_alive_ms" => 1000, "wait_for_host_ms" => 60_000,
+      "party_copy_every_ms" => 30_000 }
+  end
+
+  def relay_game(deploy, timing: relay_timing)
+    dir = game_with(timing ? mac_app_json.merge("relay_timing" => timing) : mac_app_json)
+    write_json(File.join(dir, "config", "deploy.json"), deploy)
+    write_file(File.join(dir, "relay", "config", "environments", "production.yml"), "params:\n  max_websocket_message_bytes: 61440\n")
+    dir
+  end
+
+  def rally_deploy
+    { "game" => "pocket_rally", "host" => "deploy@203.0.113.9", "base_path" => "/pocket_rally/", "public_url" => "https://agentc.consulting/rally/",
+      "tls_port" => nil }
+  end
+
+  def relay_settings_for(dir)
+    AmberGameKit::Tooling::MacRelaySettings.from_game(dir, AmberGameKit::Tooling::MacAppConfig.new(dir).perform)
+  end
+
+  it "takes the relay's host and base path from public_url only, so the page route is exactly the page's" do
+    settings = relay_settings_for(relay_game(rally_deploy))
+    assert_equal ["wss://agentc.consulting/rally/ws"], settings.list_of_routes
+    assert_equal "pocket_rally", settings.game_identifier
+    assert_equal 61_440, settings.max_message_bytes
+    assert_equal ["wss://agentc.consulting:8443/rally/ws", "wss://agentc.consulting/rally/ws"],
+                 relay_settings_for(relay_game(rally_deploy.merge("tls_port" => 8443))).list_of_routes
+  end
+
+  it "writes RELAY_SETTINGS and RELAY_TIMING, and nil ones for a game with no public_url" do
+    dir = relay_game(rally_deploy)
+    config = AmberGameKit::Tooling::MacAppConfig.new(dir).perform
+    source = AmberGameKit::Tooling::MacAppSettingsSource.new(config, AmberGameKit::Tooling::SharedBindings.from_game(dir), relay_settings_for(dir)).perform
+    assert_includes source, %(RELAY_SETTINGS = AmberGameKit::Mac::RelaySettings.new(public_url: "https://agentc.consulting/rally/", host: "agentc.consulting", base_path: "/rally/", tls_port: nil, game_identifier: "pocket_rally", max_message_bytes: 61440))
+    assert_includes source, "RELAY_TIMING = AmberGameKit::Mac::RelayTiming.new(snapshot_every_ms: 66, drive_every_ms: 100, drive_keep_alive_ms: 1000, wait_for_host_ms: 60000, party_copy_every_ms: 30000)"
+    assert_nil relay_settings_for(relay_game(rally_deploy.merge("public_url" => nil), timing: nil))
+    plain = AmberGameKit::Tooling::MacAppSettingsSource.new(config, AmberGameKit::Tooling::SharedBindings.from_game(dir)).perform
+    assert_includes plain, "RELAY_SETTINGS = nil.as(AmberGameKit::Mac::RelaySettings?)"
+  end
+
+  it "refuses relay settings without timing, with a bad timing value, or with a public_url that is not https://host/path/" do
+    assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy, timing: nil)) }
+    assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy, timing: relay_timing.merge("drive_every_ms" => "100"))) }
+    assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy, timing: relay_timing.merge("snapshot_ms" => 66))) }
+    ["http://agentc.consulting/rally/", "https://agentc.consulting/rally", "https://agentc.consulting:444/rally/"].each do |url|
+      assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy.merge("public_url" => url))) }
+    end
+  end
+
+  it "compiles every shim source: the window, the relay sockets and their slot table" do
+    tool = AmberGameKit::Tooling::BuildMacApp.new(%w[--unsigned])
+    assert_equal %w[game_shell.m game_shell_relay.m game_shell_relay_table.c], tool.list_of_shim_sources.map { |path| File.basename(path) }
+  end
+
   it "finds the native shim inside the kit it belongs to" do
     tool = AmberGameKit::Tooling::BuildMacApp.new(%w[--unsigned])
     assert_equal File.join(kit_root, "mac", "native", "game_shell.m"), tool.shim_source
