@@ -1,231 +1,440 @@
 # Builds a kit game's Mac app (reports/week-relay-2026-11-28/GK8/mac-design.md section 9).
 #
-#   /usr/bin/ruby mac/shell/tooling/build_mac_app.rb build    # compile the shim and the game, assemble build/mac/<Name>.app
-#   /usr/bin/ruby mac/shell/tooling/build_mac_app.rb sign     # sign with Developer ID (hardened runtime), verify
-#   /usr/bin/ruby mac/shell/tooling/build_mac_app.rb notarize # notarize, staple, assess, write the zip
-#   /usr/bin/ruby mac/shell/tooling/build_mac_app.rb all      # the three in order
+# From the game's root (the kit's own sample game: --game-root sample_game, or
+# run from sample_game/ as ../tooling/build_mac_app.rb):
 #
-# Run from the game's root. Settings come from config/mac_app.json; every
-# step writes into build/mac/BUILD_RECEIPT.json. Apple Silicon macOS only.
-require "json"
+#   /usr/bin/ruby lib/amber_game_kit/tooling/build_mac_app.rb [STEP] [options]
+#
+# Steps:
+#   build     compile the kit's native shim and the game, assemble build/mac/<Name>.app
+#   sign      sign with the Developer ID of config/mac_app.json signing_identity (hardened runtime), verify
+#   notarize  notarize with config/mac_app.json notary_profile, staple, assess, write the zip
+#   all       the three in order (the default)
+#
+# Options:
+#   --unsigned        build only, and the receipt says the app is unsigned (CI, and games with no signing identity)
+#   --game-root DIR   the game's root (default: the working directory)
+#   --release-unplugged-controllers-at-once
+#                     diagnostic: the shim releases an unplugged simulated pad at once, as before the
+#                     GK8 crash fix (the A/B run of GK8 code review 2, MINOR 1); never signed or notarized
+#   --address-sanitizer
+#                     diagnostic: the shim and the link use AddressSanitizer; the runtime is copied into
+#                     the app; never signed or notarized
+#
+# Everything game-specific comes from the game's config/mac_app.json:
+#   bundle_identifier, display_name, executable_name, crystal_module, version, build_number,
+#   minimum_macos, category, window_scale, frames_per_second               (required)
+#   entry_point (default src/<executable_name>_mac.cr), copyright, icon_file (a .icns in the game),
+#   signing_identity (needed by sign), notary_profile (needed by notarize)  (optional)
+# and config/bindings.json when the game has one (docs/guide.md, "Key bindings").
+# The native shim comes from the kit this tool belongs to (lib/amber_game_kit/mac/native/
+# in a game, mac/native/ in the kit checkout). Every step writes into
+# build/mac/BUILD_RECEIPT.json. Apple Silicon macOS only.
 require "digest"
 require "fileutils"
+require "json"
 require "open3"
-require "timeout"
 require "time"
+require "timeout"
+require_relative "kit_tooling"
 
-class BuildMacApp
-  SHELL_FOLDER = "mac/shell"
-  BUILD_FOLDER = "build/mac"
-  ALLOWED_LIBRARY_PREFIXES = ["/usr/lib/", "/System/Library/Frameworks/"].freeze
-  SIGN_PROBE_SECONDS = 20
+module AmberGameKit
+  module Tooling
+    # config/mac_app.json, checked.
+    class MacAppConfig
+      LIST_OF_REQUIRED_KEYS = %w[bundle_identifier display_name executable_name crystal_module version build_number
+                                 minimum_macos category window_scale frames_per_second].freeze
+      LIST_OF_OPTIONAL_KEYS = %w[entry_point copyright icon_file signing_identity notary_profile].freeze
+      MODULE_PATTERN = /\A[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*\z/.freeze
+      EXECUTABLE_PATTERN = /\A[a-z][a-z0-9_]*\z/.freeze
 
-  def initialize(step)
-    @step = step
-    @settings = JSON.parse(File.read("config/mac_app.json"))
-    @receipt_path = File.join(BUILD_FOLDER, "BUILD_RECEIPT.json")
-    @receipt = File.exist?(@receipt_path) ? JSON.parse(File.read(@receipt_path)) : {}
-  end
+      attr_reader :value_by_key
 
-  def perform
-    refuse_unless_apple_silicon
-    case @step
-    when "build" then build
-    when "sign" then sign
-    when "notarize" then notarize
-    when "all" then build; sign; notarize
-    else stop("Unknown step #{@step}: build, sign, notarize or all")
-    end
-    File.write(@receipt_path, JSON.pretty_generate(@receipt) + "\n")
-    puts "Receipt: #{@receipt_path}"
-  end
-
-  private
-
-  def app_path
-    File.join(BUILD_FOLDER, "#{@settings.fetch("display_name")}.app")
-  end
-
-  def executable_path
-    File.join(app_path, "Contents", "MacOS", @settings.fetch("executable_name"))
-  end
-
-  def binary_path
-    File.join(BUILD_FOLDER, @settings.fetch("executable_name"))
-  end
-
-  def minimum_macos
-    @settings.fetch("minimum_macos")
-  end
-
-  def zip_path
-    File.join(BUILD_FOLDER, "#{@settings.fetch("display_name").delete(" ")}-#{@settings.fetch("version")}.zip")
-  end
-
-
-  def stop(message)
-    warn "build_mac_app: #{message}"
-    exit 1
-  end
-
-  def run(*command, env: {})
-    output, status = Open3.capture2e(env, *command)
-    stop("#{command.join(" ")} failed:\n#{output}") unless status.success?
-    output
-  end
-
-  def refuse_unless_apple_silicon
-    stop("Mac apps are built on Apple Silicon macOS only") unless RUBY_PLATFORM.include?("darwin") && `uname -m`.strip == "arm64"
-  end
-
-  # --- build ---
-
-  def build
-    refuse_uncommitted_changes
-    check_compiler
-    FileUtils.mkdir_p(BUILD_FOLDER)
-    shim_object = File.join(BUILD_FOLDER, "game_shell.o")
-    run("clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-arch", "arm64",
-        "-mmacosx-version-min=#{minimum_macos}", "-c", File.join(SHELL_FOLDER, "native", "game_shell.m"), "-o", shim_object)
-    write_settings_source
-    link_output = run("crystal-alpha", "build", "src/#{@settings.fetch("executable_name")}_mac.cr", "--release", "-Dmacos",
-                      "-o", binary_path, "--link-flags", File.expand_path(shim_object), env: {"MACOSX_DEPLOYMENT_TARGET" => minimum_macos})
-    stop("the build printed warnings:\n#{link_output}") unless link_output.strip.empty?
-    check_minimum_macos(binary_path)
-    list_of_libraries = check_linked_libraries(binary_path)
-    assemble_bundle
-    @receipt.merge!(
-      "built_at" => Time.now.utc.iso8601, "compiler" => `crystal-alpha --version`.lines.first.strip,
-      "game_commit" => `git rev-parse HEAD`.strip, "tree_clean" => true, "kit_commit" => kit_commit,
-      "minos" => minimum_macos, "linked_libraries" => list_of_libraries,
-      "binary_sha256" => Digest::SHA256.file(binary_path).hexdigest)
-    puts "Built #{app_path}"
-  end
-
-# The receipt names the commit it was built from, so the tree must be that commit.
-def refuse_uncommitted_changes
-  changes = `git status --porcelain --untracked-files=no`.strip
-  stop("commit or set aside these changes first; the receipt must name the code that was built:\n#{changes}") unless changes.empty?
-end
-
-  def check_compiler
-    lock = JSON.parse(File.read("lib/amber_game_kit/toolchain.lock.json"))
-    wanted = lock.fetch("crystal_alpha").fetch("version_line")
-    found = `crystal-alpha --version`.lines.first.to_s.strip
-    stop("crystal-alpha says #{found.inspect}; the kit's toolchain.lock.json wants #{wanted.inspect}") unless found == wanted
-  end
-
-  def kit_commit
-    lock = File.read("shard.lock")
-    lock[/amber_game_kit:.*?git\.commit\.(\h{40})/m, 1] || lock[/amber_game_kit:.*?commit: (\h{40})/m, 1] || "unknown"
-  end
-
-  def write_settings_source
-    File.write(File.join(BUILD_FOLDER, "mac_app_settings.cr"), <<~CR)
-      # Written by mac/shell/tooling/build_mac_app.rb from config/mac_app.json; do not edit.
-      module PocketRally::Mac
-        APP_SETTINGS = AppSettings.new(bundle_identifier: #{@settings.fetch("bundle_identifier").inspect}, display_name: #{@settings.fetch("display_name").inspect},
-          window_scale: #{Float(@settings.fetch("window_scale"))}, frames_per_second: #{Integer(@settings.fetch("frames_per_second"))})
+      def initialize(game_root)
+        @game_root = game_root
+        @value_by_key = Tooling.read_json(File.join(game_root, "config", "mac_app.json"))
       end
-    CR
-  end
 
-  def check_minimum_macos(path)
-    found = run("vtool", "-show-build", path)[/minos (\S+)/, 1]
-    stop("#{path} records minos #{found}; config/mac_app.json says #{minimum_macos}") unless found == minimum_macos
-  end
+      def perform
+        missing = LIST_OF_REQUIRED_KEYS.reject { |key| @value_by_key.key?(key) }
+        raise Refusal, "config/mac_app.json lacks #{missing.join(", ")}" unless missing.empty?
+        unknown = @value_by_key.keys - LIST_OF_REQUIRED_KEYS - LIST_OF_OPTIONAL_KEYS
+        raise Refusal, "config/mac_app.json names #{unknown.join(", ")}, which the build does not read" unless unknown.empty?
+        raise Refusal, "crystal_module #{crystal_module.inspect} is not a Crystal module path (e.g. \"SampleGame\")" unless crystal_module =~ MODULE_PATTERN
+        raise Refusal, "executable_name #{executable_name.inspect} must be snake_case" unless executable_name =~ EXECUTABLE_PATTERN
+        raise Refusal, "window_scale must be a number" unless @value_by_key["window_scale"].is_a?(Numeric)
+        raise Refusal, "frames_per_second must be a whole number" unless @value_by_key["frames_per_second"].is_a?(Integer)
+        raise Refusal, "the entry point #{entry_point} is missing" unless File.exist?(File.join(@game_root, entry_point))
+        self
+      end
 
-  def check_linked_libraries(path)
-    list_of_libraries = run("otool", "-L", path).lines.drop(1).map { |line| line.strip.split(" (").first }
-    outside = list_of_libraries.reject { |library| ALLOWED_LIBRARY_PREFIXES.any? { |prefix| library.start_with?(prefix) } }
-    stop("#{path} links libraries outside the system: #{outside.join(", ")}") unless outside.empty?
-    list_of_libraries
-  end
+      def fetch(key)
+        @value_by_key.fetch(key)
+      end
 
-  def assemble_bundle
-    FileUtils.rm_rf(app_path)
-    FileUtils.mkdir_p(File.dirname(executable_path))
-    FileUtils.mkdir_p(File.join(app_path, "Contents", "Resources"))
-    FileUtils.cp(binary_path, executable_path)
-    File.write(File.join(app_path, "Contents", "Info.plist"), info_plist)
-    icon = File.join(BUILD_FOLDER, "AppIcon.icns")
-    if File.exist?(icon)
-      FileUtils.cp(icon, File.join(app_path, "Contents", "Resources", "AppIcon.icns"))
+      def optional(key)
+        @value_by_key[key]
+      end
+
+      def crystal_module
+        fetch("crystal_module")
+      end
+
+      def executable_name
+        fetch("executable_name")
+      end
+
+      def entry_point
+        @value_by_key["entry_point"] || "src/#{executable_name}_mac.cr"
+      end
+
+      def minimum_macos
+        fetch("minimum_macos")
+      end
     end
-  end
 
-  def info_plist
-    entries = {
-      "CFBundleDevelopmentRegion" => "en", "CFBundleExecutable" => @settings.fetch("executable_name"),
-      "CFBundleIdentifier" => @settings.fetch("bundle_identifier"), "CFBundleInfoDictionaryVersion" => "6.0",
-      "CFBundleName" => @settings.fetch("display_name"), "CFBundleDisplayName" => @settings.fetch("display_name"),
-      "CFBundlePackageType" => "APPL", "CFBundleShortVersionString" => @settings.fetch("version"),
-      "CFBundleVersion" => @settings.fetch("build_number"), "LSMinimumSystemVersion" => minimum_macos,
-      "LSApplicationCategoryType" => @settings.fetch("category"), "NSHighResolutionCapable" => true,
-      "GCSupportsControllerUserInteraction" => true, "LSSupportsGameMode" => true, "CFBundleIconFile" => "AppIcon",
-      "NSHumanReadableCopyright" => "AgentC Consulting LLC",
-    }
-    body = entries.map do |key, value|
-      rendered = value == true ? "<true/>" : "<string>#{value.to_s.gsub("&", "&amp;").gsub("<", "&lt;")}</string>"
-      "  <key>#{key}</key>\n  #{rendered}"
-    end.join("\n")
-    <<~PLIST
-      <?xml version="1.0" encoding="UTF-8"?>
-      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-      <plist version="1.0">
-      <dict>
-      #{body}
-      </dict>
-      </plist>
-    PLIST
-  end
+    # config/bindings.json, checked: keys named by KeyboardEvent.code per action and direction.
+    #   {"actions": {"steer": {"negative": ["ArrowLeft", "KeyA"], "positive": ["ArrowRight", "KeyD"]},
+    #                "move":  {"left": [...], "right": [...], "up": [...], "down": [...]},
+    #                "honk":  {"keys": ["Space", "Enter"]}}}
+    # Key names are checked against AmberGameKit::Mac::MacKeyCode when the app
+    # compiles (an unknown name stops the build and the message names it).
+    class SharedBindings
+      LIST_OF_DIRECTIONS = %w[negative positive left right up down keys].freeze
+      NAME_PATTERN = /\A[A-Za-z0-9_]+\z/.freeze
 
-  # --- sign ---
+      attr_reader :list_by_direction_by_action
 
-  def sign
-    stop("#{app_path} is missing: run the build step first") unless File.exist?(executable_path)
-    identity = @settings.fetch("signing_identity")
-    probe_signing_key(identity)
-    run("codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, app_path)
-    run("codesign", "--verify", "--strict", "--deep", "--verbose=2", app_path)
-    details = run("codesign", "-dvvv", app_path)
-    @receipt.merge!("signed_at" => Time.now.utc.iso8601, "signing_identity" => identity,
-                    "codesign_details" => details.lines.map(&:strip).grep(/^(Authority|TeamIdentifier|Identifier|Runtime Version|Timestamp|CDHash)=/))
-    puts "Signed #{app_path}"
-  end
+      def self.from_game(game_root)
+        path = File.join(game_root, "config", "bindings.json")
+        new(File.exist?(path) ? Tooling.read_json(path) : nil, path).perform
+      end
 
-  # Signs a throwaway file first with a time limit, so a keychain prompt fails the step instead of waiting on someone's screen.
-  def probe_signing_key(identity)
-    probe = File.join(BUILD_FOLDER, "sign_probe")
-    FileUtils.cp("/usr/bin/true", probe)
-    pid = Process.spawn("codesign", "--force", "--sign", identity, probe, out: File::NULL, err: File::NULL)
-    Timeout.timeout(SIGN_PROBE_SECONDS) { Process.wait(pid) }
-    stop("the signing key #{identity.inspect} could not sign a probe file") unless $?.success?
-  rescue Timeout::Error
-    Process.kill("TERM", pid)
-    stop("signing waited more than #{SIGN_PROBE_SECONDS} s (a keychain prompt?); nothing was signed")
-  ensure
-    FileUtils.rm_f(probe) if probe
-  end
+      def initialize(bindings_file_content, path = "config/bindings.json")
+        @bindings_file_content = bindings_file_content
+        @path = path
+      end
 
-  # --- notarize ---
+      def perform
+        @list_by_direction_by_action = {}
+        return self if @bindings_file_content.nil?
+        actions = @bindings_file_content.is_a?(Hash) ? @bindings_file_content["actions"] : nil
+        raise Refusal, "#{@path} needs an \"actions\" object" unless actions.is_a?(Hash)
+        extra = @bindings_file_content.keys - %w[actions] - @bindings_file_content.keys.select { |key| key.start_with?("note") }
+        raise Refusal, "#{@path} names #{extra.join(", ")} beside \"actions\"" unless extra.empty?
+        actions.each do |action, by_direction|
+          raise Refusal, "#{@path}: the action name #{action.inspect} must be letters, digits and _" unless action =~ NAME_PATTERN
+          raise Refusal, "#{@path}: #{action} needs an object of directions" unless by_direction.is_a?(Hash) && !by_direction.empty?
+          by_direction.each do |direction, list_of_names|
+            raise Refusal, "#{@path}: #{action} names the direction #{direction.inspect}; use #{LIST_OF_DIRECTIONS.join(", ")}" unless LIST_OF_DIRECTIONS.include?(direction)
+            valid = list_of_names.is_a?(Array) && list_of_names.all? { |name| name.is_a?(String) && name =~ NAME_PATTERN }
+            raise Refusal, "#{@path}: #{action}.#{direction} must be a list of KeyboardEvent.code names" unless valid
+          end
+        end
+        @list_by_direction_by_action = actions
+        self
+      end
 
-  def notarize
-    run("codesign", "--verify", "--strict", "--deep", app_path)
-    FileUtils.rm_f(zip_path)
-    run("ditto", "-c", "-k", "--keepParent", app_path, zip_path)
-    answer = run("xcrun", "notarytool", "submit", zip_path, "--keychain-profile", @settings.fetch("notary_profile"), "--wait", "--output-format", "json")
-    result = JSON.parse(answer[/\{.*\}/m])
-    @receipt["notary_submission"] = result.slice("id", "status")
-    stop("notarization answered #{result["status"]}: xcrun notarytool log #{result["id"]} --keychain-profile #{@settings.fetch("notary_profile")}") unless result["status"] == "Accepted"
-    run("xcrun", "stapler", "staple", app_path)
-    assessment = run("spctl", "--assess", "--type", "execute", "-vv", app_path)
-    FileUtils.rm_f(zip_path)
-    run("ditto", "-c", "-k", "--keepParent", app_path, zip_path)
-    @receipt.merge!("notarized_at" => Time.now.utc.iso8601, "gatekeeper" => assessment.lines.map(&:strip),
-                    "stapled_zip" => zip_path, "stapled_zip_sha256" => Digest::SHA256.file(zip_path).hexdigest)
-    puts "Notarized and stapled #{app_path}; #{zip_path}"
+      def empty?
+        @list_by_direction_by_action.empty?
+      end
+    end
+
+    # The Crystal source build/mac/mac_app_settings.cr: <crystal_module>::Mac::APP_SETTINGS.
+    class MacAppSettingsSource
+      def initialize(config, bindings)
+        @config = config
+        @bindings = bindings
+      end
+
+      def perform
+        <<~CR
+          # Written by the kit's tooling/build_mac_app.rb from config/mac_app.json#{@bindings.empty? ? "" : " and config/bindings.json"}; do not edit.
+          module #{@config.crystal_module}::Mac
+            APP_SETTINGS = AmberGameKit::Mac::AppSettings.new(
+              bundle_identifier: #{@config.fetch("bundle_identifier").to_s.to_json},
+              display_name: #{@config.fetch("display_name").to_s.to_json},
+              window_scale: #{Float(@config.fetch("window_scale"))},
+              frames_per_second: #{Integer(@config.fetch("frames_per_second"))},
+              keyboard_binding_overrides: #{keyboard_bindings})
+          end
+        CR
+      end
+
+      private
+
+      def keyboard_bindings
+        return "AmberGameKit::Mac::KeyboardBindings.new" if @bindings.empty?
+        list_of_entries = @bindings.list_by_direction_by_action.map do |action, by_direction|
+          list_of_arguments = by_direction.map do |direction, list_of_names|
+            codes = list_of_names.map { |name| "AmberGameKit::Mac::MacKeyCode.key_code_for(#{name.to_json})" }
+            "#{direction}: [#{codes.join(", ")}] of UInt16"
+          end
+          "      #{action.to_json} => AmberGameKit::Mac::KeyBinding.new(#{list_of_arguments.join(", ")}),"
+        end
+        "AmberGameKit::Mac::KeyboardBindings.new({\n#{list_of_entries.join("\n")}\n    } of String => AmberGameKit::Mac::KeyBinding)"
+      end
+    end
+
+    # The command: build, sign, notarize.
+    class BuildMacApp
+      BUILD_FOLDER = File.join("build", "mac")
+      ALLOWED_LIBRARY_PREFIXES = ["/usr/lib/", "/System/Library/Frameworks/"].freeze
+      ASAN_LIBRARY = "@rpath/libclang_rt.asan_osx_dynamic.dylib".freeze
+      SIGN_PROBE_SECONDS = 20
+      LIST_OF_STEPS = %w[build sign notarize all].freeze
+
+      def initialize(list_of_arguments, kit_root: KIT_ROOT)
+        arguments = list_of_arguments.dup
+        @game_root = Tooling.take_game_root(arguments)
+        @is_unsigned = Tooling.take_flag?(arguments, "--unsigned")
+        @list_of_diagnostics = []
+        @list_of_diagnostics << "release_unplugged_controllers_at_once" if Tooling.take_flag?(arguments, "--release-unplugged-controllers-at-once")
+        @list_of_diagnostics << "address_sanitizer" if Tooling.take_flag?(arguments, "--address-sanitizer")
+        @step = arguments.shift || (@is_unsigned || !@list_of_diagnostics.empty? ? "build" : "all")
+        raise Refusal, "unknown step or option #{@step}: #{LIST_OF_STEPS.join(", ")}, --unsigned, --game-root DIR" unless LIST_OF_STEPS.include?(@step)
+        raise Refusal, "unexpected #{arguments.join(" ")}" unless arguments.empty?
+        raise Refusal, "--unsigned builds only; #{@step} signs" if @is_unsigned && @step != "build"
+        raise Refusal, "a diagnostic build (#{@list_of_diagnostics.join(", ")}) is never signed or notarized; use the build step" if !@list_of_diagnostics.empty? && @step != "build"
+        @kit_root = kit_root
+      end
+
+      def perform
+        Dir.chdir(@game_root) do
+          refuse_unless_apple_silicon
+          @config = MacAppConfig.new(@game_root).perform
+          FileUtils.mkdir_p(BUILD_FOLDER)
+          @receipt_path = File.join(BUILD_FOLDER, "BUILD_RECEIPT.json")
+          @receipt = @step == "build" || @step == "all" || !File.exist?(@receipt_path) ? {} : JSON.parse(File.read(@receipt_path))
+          build if %w[build all].include?(@step)
+          sign if %w[sign all].include?(@step)
+          notarize if %w[notarize all].include?(@step)
+          File.write(@receipt_path, JSON.pretty_generate(@receipt) + "\n")
+          puts "Receipt: #{File.join(@game_root, @receipt_path)}"
+        end
+      end
+
+      # The kit's native shim: mac/native/ beside this tool's tooling/ folder
+      # (lib/amber_game_kit/mac/native/ in a game, the checkout's own in the kit).
+      def shim_source
+        path = File.join(@kit_root, "mac", "native", "game_shell.m")
+        raise Refusal, "the kit's native shim is missing at #{path}" unless File.exist?(path)
+        path
+      end
+
+      # The receipt names the commit it was built from, so the tree must be that
+      # commit: any change, untracked files included, refuses the build.
+      def self.uncommitted_changes(directory)
+        output, status = Open3.capture2e("git", "-C", directory, "status", "--porcelain")
+        raise Refusal, "#{directory} is not a git checkout; the receipt must name a commit" unless status.success?
+        output.strip
+      end
+
+      private
+
+      def run(*command, env: {})
+        output, status = Open3.capture2e(env, *command)
+        raise Refusal, "#{command.join(" ")} failed:\n#{output}" unless status.success?
+        output
+      end
+
+      def refuse_unless_apple_silicon
+        raise Refusal, "Mac apps are built on Apple Silicon macOS only" unless RUBY_PLATFORM.include?("darwin") && `uname -m`.strip == "arm64"
+      end
+
+      def diagnostic?
+        !@list_of_diagnostics.empty?
+      end
+
+      def app_path
+        File.join(BUILD_FOLDER, "#{@config.fetch("display_name")}.app")
+      end
+
+      def executable_path
+        File.join(app_path, "Contents", "MacOS", @config.executable_name)
+      end
+
+      def binary_path
+        File.join(BUILD_FOLDER, @config.executable_name)
+      end
+
+      def zip_path
+        File.join(BUILD_FOLDER, "#{@config.fetch("display_name").delete(" ")}-#{@config.fetch("version")}.zip")
+      end
+
+      # --- build ---
+
+      def build
+        changes = BuildMacApp.uncommitted_changes(@game_root)
+        raise Refusal, "commit or set aside these changes first; the receipt must name the code that was built:\n#{changes}" unless changes.empty?
+        compiler = check_compiler
+        bindings = SharedBindings.from_game(@game_root)
+        shim_object = File.join(BUILD_FOLDER, "game_shell.o")
+        run("clang", "-fobjc-arc", *shim_optimization_flags, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-arch", "arm64",
+            "-mmacosx-version-min=#{@config.minimum_macos}", *shim_diagnostic_flags, "-c", shim_source, "-o", shim_object)
+        File.write(File.join(BUILD_FOLDER, "mac_app_settings.cr"), MacAppSettingsSource.new(@config, bindings).perform)
+        link_flags = ([File.expand_path(shim_object)] + (@list_of_diagnostics.include?("address_sanitizer") ? ["-fsanitize=address"] : [])).join(" ")
+        link_output = run("crystal-alpha", "build", @config.entry_point, "--release", "-Dmacos", "-o", binary_path,
+                          "--link-flags", link_flags, env: { "MACOSX_DEPLOYMENT_TARGET" => @config.minimum_macos })
+        raise Refusal, "the build printed warnings:\n#{link_output}" unless link_output.strip.empty?
+        check_minimum_macos(binary_path)
+        list_of_libraries = check_linked_libraries(binary_path)
+        assemble_bundle
+        @receipt.merge!(
+          "built_at" => Time.now.utc.iso8601, "compiler" => compiler, "game_root" => @game_root,
+          "game_commit" => Tooling.git_head(@game_root), "tree_clean" => true,
+          "kit_commit" => Tooling.kit_commit_for(@game_root, @kit_root) || "unknown",
+          "shim_sha256" => Digest::SHA256.file(shim_source).hexdigest, "minos" => @config.minimum_macos,
+          "linked_libraries" => list_of_libraries, "binary_sha256" => Digest::SHA256.file(binary_path).hexdigest,
+          "keyboard_bindings" => bindings.empty? ? "page layer defaults" : "config/bindings.json",
+          "signed" => false, "diagnostic_options" => @list_of_diagnostics)
+        @receipt["unsigned_by_request"] = true if @is_unsigned
+        puts "Built #{File.join(@game_root, app_path)}#{diagnostic? ? " (diagnostic: #{@list_of_diagnostics.join(", ")})" : ""}"
+      end
+
+      def shim_optimization_flags
+        @list_of_diagnostics.include?("address_sanitizer") ? ["-O1", "-g", "-fno-omit-frame-pointer"] : ["-O2"]
+      end
+
+      def shim_diagnostic_flags
+        flags = []
+        flags << "-DGAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE" if @list_of_diagnostics.include?("release_unplugged_controllers_at_once")
+        flags << "-fsanitize=address" if @list_of_diagnostics.include?("address_sanitizer")
+        flags
+      end
+
+      def check_compiler
+        wanted = Tooling.toolchain_lock(@kit_root).fetch("crystal_alpha").fetch("version_line")
+        found = `crystal-alpha --version`.lines.first.to_s.strip
+        raise Refusal, "crystal-alpha says #{found.inspect}; the kit's toolchain.lock.json wants #{wanted.inspect}" unless found == wanted
+        found
+      end
+
+      def check_minimum_macos(path)
+        found = run("vtool", "-show-build", path)[/minos (\S+)/, 1]
+        raise Refusal, "#{path} records minos #{found}; config/mac_app.json says #{@config.minimum_macos}" unless found == @config.minimum_macos
+      end
+
+      def check_linked_libraries(path)
+        list_of_libraries = run("otool", "-L", path).lines.drop(1).map { |line| line.strip.split(" (").first }
+        outside = list_of_libraries.reject do |library|
+          ALLOWED_LIBRARY_PREFIXES.any? { |prefix| library.start_with?(prefix) } ||
+            (@list_of_diagnostics.include?("address_sanitizer") && library == ASAN_LIBRARY)
+        end
+        raise Refusal, "#{path} links libraries outside the system: #{outside.join(", ")}" unless outside.empty?
+        list_of_libraries
+      end
+
+      def assemble_bundle
+        FileUtils.rm_rf(app_path)
+        FileUtils.mkdir_p(File.dirname(executable_path))
+        FileUtils.mkdir_p(File.join(app_path, "Contents", "Resources"))
+        FileUtils.cp(binary_path, executable_path)
+        File.write(File.join(app_path, "Contents", "Info.plist"), info_plist)
+        icon = @config.optional("icon_file")
+        if icon
+          raise Refusal, "icon_file #{icon} is missing" unless File.exist?(icon)
+          FileUtils.cp(icon, File.join(app_path, "Contents", "Resources", "AppIcon.icns"))
+        end
+        bundle_address_sanitizer_runtime if @list_of_diagnostics.include?("address_sanitizer")
+      end
+
+      # The ASan runtime goes into Contents/Frameworks, found through an rpath, so the app runs on a mini without Xcode's path.
+      def bundle_address_sanitizer_runtime
+        runtime = run("clang", "-print-file-name=libclang_rt.asan_osx_dynamic.dylib").strip
+        raise Refusal, "clang has no AddressSanitizer runtime at #{runtime}" unless File.exist?(runtime)
+        frameworks = File.join(app_path, "Contents", "Frameworks")
+        FileUtils.mkdir_p(frameworks)
+        FileUtils.cp(runtime, frameworks)
+        run("install_name_tool", "-add_rpath", "@executable_path/../Frameworks", executable_path)
+        run("codesign", "--force", "--sign", "-", File.join(frameworks, File.basename(runtime)))
+        run("codesign", "--force", "--sign", "-", executable_path)
+      end
+
+      def info_plist
+        entries = {
+          "CFBundleDevelopmentRegion" => "en", "CFBundleExecutable" => @config.executable_name,
+          "CFBundleIdentifier" => @config.fetch("bundle_identifier"), "CFBundleInfoDictionaryVersion" => "6.0",
+          "CFBundleName" => @config.fetch("display_name"), "CFBundleDisplayName" => @config.fetch("display_name"),
+          "CFBundlePackageType" => "APPL", "CFBundleShortVersionString" => @config.fetch("version"),
+          "CFBundleVersion" => @config.fetch("build_number"), "LSMinimumSystemVersion" => @config.minimum_macos,
+          "LSApplicationCategoryType" => @config.fetch("category"), "NSHighResolutionCapable" => true,
+          "GCSupportsControllerUserInteraction" => true, "LSSupportsGameMode" => true,
+        }
+        entries["CFBundleIconFile"] = "AppIcon" if @config.optional("icon_file")
+        entries["NSHumanReadableCopyright"] = @config.optional("copyright") if @config.optional("copyright")
+        body = entries.map do |key, value|
+          rendered = value == true ? "<true/>" : "<string>#{value.to_s.gsub("&", "&amp;").gsub("<", "&lt;")}</string>"
+          "  <key>#{key}</key>\n  #{rendered}"
+        end.join("\n")
+        <<~PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          #{body}
+          </dict>
+          </plist>
+        PLIST
+      end
+
+      # --- sign ---
+
+      def sign
+        raise Refusal, "#{app_path} is missing: run the build step first" unless File.exist?(executable_path)
+        raise Refusal, "#{app_path} is a diagnostic build (#{@receipt["diagnostic_options"].join(", ")}); it is never signed" unless Array(@receipt["diagnostic_options"]).empty?
+        identity = @config.optional("signing_identity")
+        raise Refusal, "config/mac_app.json has no signing_identity; build with --unsigned, or add one" unless identity
+        probe_signing_key(identity)
+        run("codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, app_path)
+        run("codesign", "--verify", "--strict", "--deep", "--verbose=2", app_path)
+        details = run("codesign", "-dvvv", app_path)
+        @receipt.merge!("signed" => true, "signed_at" => Time.now.utc.iso8601, "signing_identity" => identity,
+                        "codesign_details" => details.lines.map(&:strip).grep(/^(Authority|TeamIdentifier|Identifier|Runtime Version|Timestamp|CDHash)=/))
+        puts "Signed #{app_path}"
+      end
+
+      # Signs a throwaway file first with a time limit, so a keychain prompt fails the step instead of waiting on someone's screen.
+      def probe_signing_key(identity)
+        probe = File.join(BUILD_FOLDER, "sign_probe")
+        FileUtils.cp("/usr/bin/true", probe)
+        pid = Process.spawn("codesign", "--force", "--sign", identity, probe, out: File::NULL, err: File::NULL)
+        Timeout.timeout(SIGN_PROBE_SECONDS) { Process.wait(pid) }
+        raise Refusal, "the signing key #{identity.inspect} could not sign a probe file" unless $?.success?
+      rescue Timeout::Error
+        Process.kill("TERM", pid)
+        raise Refusal, "signing waited more than #{SIGN_PROBE_SECONDS} s (a keychain prompt?); nothing was signed"
+      ensure
+        FileUtils.rm_f(probe) if probe
+      end
+
+      # --- notarize ---
+
+      def notarize
+        raise Refusal, "#{app_path} is not signed: run the sign step first" unless @receipt["signed"] == true
+        profile = @config.optional("notary_profile")
+        raise Refusal, "config/mac_app.json has no notary_profile" unless profile
+        run("codesign", "--verify", "--strict", "--deep", app_path)
+        FileUtils.rm_f(zip_path)
+        run("ditto", "-c", "-k", "--keepParent", app_path, zip_path)
+        answer = run("xcrun", "notarytool", "submit", zip_path, "--keychain-profile", profile, "--wait", "--output-format", "json")
+        result = JSON.parse(answer[/\{.*\}/m])
+        @receipt["notary_submission"] = result.select { |key, _| %w[id status].include?(key) }
+        raise Refusal, "notarization answered #{result["status"]}: xcrun notarytool log #{result["id"]} --keychain-profile #{profile}" unless result["status"] == "Accepted"
+        run("xcrun", "stapler", "staple", app_path)
+        assessment = run("spctl", "--assess", "--type", "execute", "-vv", app_path)
+        FileUtils.rm_f(zip_path)
+        run("ditto", "-c", "-k", "--keepParent", app_path, zip_path)
+        @receipt.merge!("notarized_at" => Time.now.utc.iso8601, "gatekeeper" => assessment.lines.map(&:strip),
+                        "stapled_zip" => zip_path, "stapled_zip_sha256" => Digest::SHA256.file(zip_path).hexdigest)
+        puts "Notarized and stapled #{app_path}; #{zip_path}"
+      end
+    end
   end
 end
 
-BuildMacApp.new(ARGV.fetch(0, "build")).perform
+if $PROGRAM_NAME == __FILE__
+  AmberGameKit::Tooling.run_command_line do
+    AmberGameKit::Tooling::BuildMacApp.new(ARGV).perform
+  end
+end
