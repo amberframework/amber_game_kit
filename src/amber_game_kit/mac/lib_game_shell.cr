@@ -11,6 +11,8 @@
 @[Link(framework: "CoreText")]
 @[Link(framework: "ImageIO")]
 @[Link(framework: "UniformTypeIdentifiers")]
+@[Link(framework: "Foundation")]
+@[Link(framework: "Security")]
 lib LibGameShell
   KEY_COUNT        = 128
   CONTROLLER_SLOTS =   4
@@ -99,6 +101,65 @@ lib LibGameShell
     frames_dropped_by_recorder : Int64
     stills_written : Int64
   end
+
+  # Relay sockets (mac/native/game_shell_relay.m).
+  RELAY_SOCKET_SLOTS         = 4
+  RELAY_MAX_MESSAGE_BYTES    = 1024 * 1024
+  TLS_PROTOCOL_VERSION_TLS13 = 0x0304
+
+  struct RelayStatus
+    state : Int32
+    close_code : Int32
+    error_code : Int32
+    negotiated_tls_version : Int32
+    queued_message_count : Int32
+    last_pong_age_ms : Int32
+  end
+
+  struct RelayCounters
+    tls_minimum_version : Int32
+    opens_started : Int64
+    opens_succeeded : Int64
+    opens_failed : Int64
+    messages_sent : Int64
+    messages_received : Int64
+    bytes_sent : Int64
+    bytes_received : Int64
+    sends_refused : Int64
+    binary_frames_dropped : Int64
+    overflow_closes : Int64
+    late_callbacks_ignored : Int64
+    wakes : Int64
+    abandoned_tasks_cancelled : Int64
+  end
+
+  # World units.
+  struct Rect
+    x : Float32
+    y : Float32
+    width : Float32
+    height : Float32
+  end
+
+  enum RoomCommand
+    None         = 0
+    Host         = 1
+    ToggleInvite = 2
+    Join         = 3
+    Leave        = 4
+  end
+
+  fun game_shell_relay_open(url_utf8 : LibC::Char*) : Int32
+  fun game_shell_relay_send(socket : Int32, utf8 : LibC::Char*, byte_count : Int32) : Int32
+  fun game_shell_relay_poll(socket : Int32, out : LibC::Char*, capacity : Int32) : Int32
+  fun game_shell_relay_status(socket : Int32, out : RelayStatus*) : Void
+  fun game_shell_relay_ping(socket : Int32) : Void
+  fun game_shell_relay_close(socket : Int32, close_code : Int32) : Void
+  fun game_shell_relay_counters(out : RelayCounters*) : Void
+  fun game_shell_set_invite(join_url_utf8 : LibC::Char*, code_utf8 : LibC::Char*, modules : UInt8*, module_count : Int32,
+                            panel : Rect*, is_shown : Int32) : Void
+  fun game_shell_take_room_command : Int32
+  fun game_shell_take_join_text(out : LibC::Char*, capacity : Int32) : Int32
 
   fun game_shell_run(settings : Settings*, callbacks : Callbacks*) : Void
   fun game_shell_submit_triangles(list : Vertex*, count : Int32) : Void

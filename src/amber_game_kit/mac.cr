@@ -19,3 +19,14 @@ end
 require "./mac/lib_game_shell"
 require "./mac/*"
 require "./mac/playtest/*"
+
+# The relay link (reports/week-relay-2026-11-28/GK8M2/mac-relay-design.md,
+# section 2): the relay files the Mac shares with the server, by path, so
+# nothing Amber-side (or Regex, so no PCRE2) enters the Mac link.
+require "base64"
+require "./relay/hmac_sha1"
+require "./relay/ice_server"
+require "./relay/envelope"
+require "./invite/*"
+require "./mac/relay/relay_socket"
+require "./mac/relay/*"

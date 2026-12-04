@@ -12,3 +12,5 @@ end
 def rally_actions : AmberGameKit::Input::ActionSet
   AmberGameKit::Input::ActionSet.new.axis1(:steer).axis1(:throttle).button(:honk)
 end
+
+require "./relay/support/*"
