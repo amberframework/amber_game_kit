@@ -4,7 +4,7 @@
 # relay: one join for a room that does not exist, answered `no_room`.
 #   (cd mac/native && for f in game_shell.m game_shell_relay.m game_shell_relay_table.c; do
 #      clang -fobjc-arc -O2 -c $f -o ../../build/${f%.*}.o; done)
-#   crystal-alpha build spec/mac/live/relay_socket_smoke.cr -o build/relay_socket_smoke_cr \
+#   crystal-alpha build spec/mac/live/relay_socket_smoke.cr -Dwithout_mt -o build/relay_socket_smoke_cr \
 #     --link-flags "$PWD/build/game_shell.o $PWD/build/game_shell_relay.o $PWD/build/game_shell_relay_table.o"
 #   build/relay_socket_smoke_cr wss://HOST/PATH/ws   (a relay you may send one wrong code to)
 #   build/relay_socket_smoke_cr wss://127.0.0.1:8443/GAME/ws --playtest --relay-trust-anchor AUTHORITY.crt

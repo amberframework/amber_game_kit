@@ -182,6 +182,59 @@ describe "build_mac_app" do
     end
   end
 
+  # A committed kit checkout at dir/kit whose shim prints shim_text.
+  def committed_kit(dir, shim_text)
+    kit = File.join(dir, "kit")
+    write_file(File.join(kit, "mac", "native", "game_shell.m"), shim_text)
+    write_file(File.join(kit, "src", "amber_game_kit", "mac", "lib_game_shell.cr"), "lib LibGameShell\nend\n")
+    system("git", "-C", kit, "init", "-q")
+    system("git", "-C", kit, "add", ".")
+    system("git", "-C", kit, "-c", "user.name=spec", "-c", "user.email=spec@example.invalid", "commit", "-q", "-m", "kit")
+    kit
+  end
+
+  # A game at dir/game whose lib/amber_game_kit is a copy of kit (as minecart installs it), pinned to commit.
+  def game_pinned_to(dir, kit, commit)
+    game = File.join(dir, "game")
+    FileUtils.mkdir_p(File.join(game, "lib"))
+    FileUtils.cp_r(kit, File.join(game, "lib", "amber_game_kit"))
+    FileUtils.rm_rf(File.join(game, "lib", "amber_game_kit", ".git"))
+    write_file(File.join(game, "shard.lock"), "version: 2.0\nshards:\n  amber_game_kit:\n    git: https://example.invalid/kit.git\n    version: 0.1.0+git.commit.#{commit}\n")
+    game
+  end
+
+  it "refuses a build whose game compiles a kit other than the tool's own, and records the kit it built" do
+    Dir.mktmpdir do |dir|
+      kit = committed_kit(dir, "// shim v2\n")
+      head = AmberGameKit::Tooling.git_head(kit)
+      game = game_pinned_to(dir, kit, head)
+      assert_equal({ "kit_commit" => head, "kit_commit_pinned" => head },
+                   AmberGameKit::Tooling::CheckGameCompilesToolKit.new(game_root: game, kit_root: kit).perform)
+
+      File.write(File.join(game, "lib", "amber_game_kit", "mac", "native", "game_shell.m"), "// shim v1\n")
+      refusal = assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::CheckGameCompilesToolKit.new(game_root: game, kit_root: kit).perform }
+      assert_includes refusal.message, "mac/native/game_shell.m"
+
+      other = game_pinned_to(File.join(dir, "older"), kit, "0" * 40)
+      refusal = assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::CheckGameCompilesToolKit.new(game_root: other, kit_root: kit).perform }
+      assert_includes refusal.message, "pinned #{"0" * 40}"
+
+      from_lib = File.join(game, "lib", "amber_game_kit")
+      assert_equal({ "kit_commit" => head, "kit_commit_pinned" => head },
+                   AmberGameKit::Tooling::CheckGameCompilesToolKit.new(game_root: game, kit_root: from_lib).perform)
+    end
+  end
+
+  it "refuses a kit checkout with uncommitted changes" do
+    Dir.mktmpdir do |dir|
+      kit = committed_kit(dir, "// shim\n")
+      game = game_pinned_to(dir, kit, AmberGameKit::Tooling.git_head(kit))
+      File.write(File.join(kit, "mac", "native", "game_shell.m"), "// edited\n")
+      refusal = assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::CheckGameCompilesToolKit.new(game_root: game, kit_root: kit).perform }
+      assert_includes refusal.message, "uncommitted changes"
+    end
+  end
+
   it "builds only with --unsigned, and never signs a diagnostic build" do
     assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::BuildMacApp.new(%w[sign --unsigned]) }
     assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::BuildMacApp.new(%w[all --address-sanitizer]) }

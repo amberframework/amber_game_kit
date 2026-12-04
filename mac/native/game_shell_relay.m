@@ -312,18 +312,18 @@ int32_t game_shell_relay_send(int32_t socket, const char *utf8, int32_t byte_cou
   }
   os_unfair_lock_unlock(&gRelayLock);
   NSString *text = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)byte_count encoding:NSUTF8StringEncoding];
-os_unfair_lock_lock(&gRelayLock);
-if (text == nil) gRelayCounters.sends_refused++;
-else { gRelayCounters.messages_sent++; gRelayCounters.bytes_sent += byte_count; gSendsInFlight++; }
-os_unfair_lock_unlock(&gRelayLock);
-if (text == nil) return 0;
-NSURLSessionWebSocketMessage *message = [[NSURLSessionWebSocketMessage alloc] initWithString:text];
-[task sendMessage:message completionHandler:^(NSError *error) {
-  (void)error; // a failed send ends the task, which the link sees
   os_unfair_lock_lock(&gRelayLock);
-  gSendsInFlight--;
+  if (text == nil) gRelayCounters.sends_refused++;
+  else { gRelayCounters.messages_sent++; gRelayCounters.bytes_sent += byte_count; gSendsInFlight++; }
   os_unfair_lock_unlock(&gRelayLock);
-}];
+  if (text == nil) return 0;
+  NSURLSessionWebSocketMessage *message = [[NSURLSessionWebSocketMessage alloc] initWithString:text];
+  [task sendMessage:message completionHandler:^(NSError *error) {
+    (void)error; // a failed send ends the task, which the link sees
+    os_unfair_lock_lock(&gRelayLock);
+    gSendsInFlight--;
+    os_unfair_lock_unlock(&gRelayLock);
+  }];
   return 1;
 }
 

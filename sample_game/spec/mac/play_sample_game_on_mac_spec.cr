@@ -24,7 +24,7 @@ describe SampleGame::Mac::PlaySampleGameOnMac do
   it "flips the lamp on a use press, saves it, and a relaunch loads the same fingerprint" do
     with_save_folder do |folder|
       game = SampleGame::Mac::PlaySampleGameOnMac.new(spec_settings, AmberGameKit::Mac::RunOptions.new(save_root: folder))
-      game.apply_player_input(input("mac-pad-1", pressed: ["use"]), 16.0)
+      game.apply_player_input(input(AmberGameKit::Mac::DeviceSeat.controller_player(0), pressed: ["use"]), 16.0)
       game.world.lamp_lit?.should be_true
       game.save_write_count.should eq 1
       game.save_fingerprint.should eq "uses=1 lamp=lit"

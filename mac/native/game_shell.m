@@ -348,6 +348,16 @@ static void deliver_pending_keys(void) {
   }
 }
 
+// A game callback (the frame, will_quit) must come back on the main thread: a Crystal runtime
+// that moves fibers between threads would resume it elsewhere (the GK8M2 pool crash). Stop with
+// the cause named; _exit, not abort, as the pool diagnostics do, because a crash report makes the
+// next launch stop on the AppKit reopen-windows alert and stalls automated playtest runs.
+static void stop_unless_on_main_thread(const char *callback) {
+  if (pthread_main_np()) return;
+  fprintf(stderr, "game_shell: the game's %s returned on a thread other than the main thread; build with tooling/build_mac_app.rb (-Dwithout_mt)\n", callback);
+  _exit(134);
+}
+
 @implementation GameShell
 
 - (NSRect)letterboxIn:(NSRect)bounds {
@@ -743,12 +753,7 @@ dispatch_sync(self.recordQueue, ^{
   deliver_pending_keys();
   POOL_CHECK("after keys");
   self.callbacks.frame(self.callbacks.data, elapsedMs);
-  // The game's frame must come back on the main thread (a Crystal runtime that moves fibers
-  // between threads would resume it elsewhere: the GK8M2 pool crash). Stop with the cause named.
-  if (!pthread_main_np()) {
-    fprintf(stderr, "game_shell: the game's frame returned on a thread other than the main thread; build with tooling/build_mac_app.rb (-Dwithout_mt)\n");
-    abort();
-  }
+  stop_unless_on_main_thread("frame");
   POOL_CHECK("after the game frame");
   gMouse.click_count = 0;
   [self render];
@@ -875,7 +880,10 @@ dispatch_sync(self.recordQueue, ^{
   if (self.activity) { [[NSProcessInfo processInfo] endActivity:self.activity]; self.activity = nil; }
   for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) dispatch_semaphore_wait(gFrameSemaphore, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
   [self finishRecording];
-  if (self.callbacks.will_quit) self.callbacks.will_quit(self.callbacks.data);
+  if (self.callbacks.will_quit) {
+    self.callbacks.will_quit(self.callbacks.data);
+    stop_unless_on_main_thread("will_quit");
+  }
 }
 
 - (void)windowDidResignKey:(NSNotification *)note {

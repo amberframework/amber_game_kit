@@ -37,13 +37,18 @@ module AmberGameKit::Mac
     getter margin_ms : Float64
     getter? keeps_one_for_handoff : Bool
     # When each recent copy was sent (the room's, as far as this Mac knows), oldest first.
-    getter list_of_sent_at_ms = [] of Float64
+    @list_of_sent_at_ms = [] of Float64
     getter sent_count : Int32 = 0
     # True while a copy was held back and none has gone since.
     getter? copy_waiting : Bool = false
 
     def initialize(*, @every_ms : Float64 = EVERY_MS, @burst : Int32 = BURST, @margin_ms : Float64 = MARGIN_MS,
                    @keeps_one_for_handoff : Bool = true)
+    end
+
+    # A copy of the send times, oldest first; editing it leaves the pacer's history alone.
+    def list_of_sent_at_ms : Array(Float64)
+      @list_of_sent_at_ms.dup
     end
 
     # The most the relay's bucket can be short of full (in ms of refill)

@@ -100,7 +100,7 @@ jobs:
             clang "$language" -O2 -Wall -Wextra -Werror -Wno-unused-parameter -arch arm64 -mmacosx-version-min=26.0 \
               -c "mac/native/$source" -o "build/${source%.*}.o"
           done
-          MACOSX_DEPLOYMENT_TARGET=26.0 crystal-alpha build spec/mac/live/relay_socket_smoke.cr -o build/relay_socket_smoke_cr \
+          MACOSX_DEPLOYMENT_TARGET=26.0 crystal-alpha build spec/mac/live/relay_socket_smoke.cr -Dwithout_mt -o build/relay_socket_smoke_cr \
             --link-flags "$PWD/build/game_shell.o $PWD/build/game_shell_relay.o $PWD/build/game_shell_relay_table.o"
           build/relay_socket_smoke_cr --offline
           otool -L build/relay_socket_smoke_cr

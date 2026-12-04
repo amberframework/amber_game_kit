@@ -168,6 +168,13 @@ describe Mac::PartyCopyPacer do
       list_of_passed.all?.should be_true
     end
 
+    it "hands out a copy of its send times, so a caller cannot edit its history" do
+      pacer = Mac::PartyCopyPacer.new
+      pacer.note_copy_sent(1_000.0)
+      pacer.list_of_sent_at_ms << 2_000.0
+      pacer.list_of_sent_at_ms.should eq [1_000.0]
+    end
+
     it "counts the room's allowance as spent once, however often it is called" do
       {1, 2, 5}.each do |calls|
         clock_ms = 10_000.0

@@ -13,7 +13,9 @@
 #
 # The build refuses a crystal-alpha whose version line or Homebrew keg is not the
 # one toolchain.lock.json pins (pkg_version), and the receipt records compiler_keg:
-# the keg path, its version and the sha256 of the compiler binary.
+# the keg path, its version and the sha256 of the compiler binary. It refuses a game
+# whose lib/amber_game_kit is not this tool's own kit (CheckGameCompilesToolKit) and a
+# kit checkout with uncommitted changes; the receipt records kit_commit and kit_commit_pinned.
 #
 # Options:
 #   --unsigned        build only, and the receipt says the app is unsigned (CI, and games with no signing identity)
@@ -314,6 +316,69 @@ module AmberGameKit
       end
     end
 
+    # The shim this tool compiles comes from its own kit (kit_root); the game's
+    # Crystal, LibGameShell and the relay structs included, compiles from the
+    # kit in the game's lib/amber_game_kit. Two different kits link a shim
+    # against bindings of another layout and corrupt memory silently, so the
+    # build goes ahead only when they are one kit:
+    #   - the same folder (the documented path, lib/amber_game_kit/tooling/,
+    #     and the kit's own sample game, whose lib/ links back to the kit); or
+    #   - the same commit (kit_root's git HEAD and the game's shard.lock pin)
+    #     with every mac/native source and lib_game_shell.cr hashing the same.
+    # A kit checkout with uncommitted changes is refused like a dirty game tree.
+    # perform answers what the receipt records: kit_commit, the commit of the kit
+    # actually built (its git HEAD, or the game's pin when the tool runs from the
+    # game's lib/), and kit_commit_pinned, the game's shard.lock pin (nil for a path pin).
+    class CheckGameCompilesToolKit
+      BINDINGS_SOURCE = File.join("src", "amber_game_kit", "mac", "lib_game_shell.cr")
+
+      def initialize(game_root:, kit_root:)
+        @game_root = File.expand_path(game_root)
+        @kit_root = File.expand_path(kit_root)
+      end
+
+      def perform
+        game_kit = File.join(@game_root, "lib", "amber_game_kit")
+        raise Refusal, "#{game_kit} is missing; install the game's shards first (shards-alpha install --frozen)" unless File.directory?(game_kit)
+        refuse_dirty_kit_checkout
+        pinned = Tooling.locked_kit_commit(File.join(@game_root, "shard.lock"))
+        built = kit_checkout? ? Tooling.git_head(@kit_root) : Tooling.locked_kit_commit(File.join(File.dirname(File.dirname(@kit_root)), "shard.lock"))
+        refuse_other_kit(game_kit, pinned, built) unless File.realpath(game_kit) == File.realpath(@kit_root)
+        { "kit_commit" => built || "unknown", "kit_commit_pinned" => pinned }
+      end
+
+      # sha256 of every file the shim and its Crystal bindings are made from, by path inside the kit.
+      def self.sha256_by_shim_file(kit_root)
+        list_of_paths = Dir.glob(File.join(kit_root, "mac", "native", "*")).select { |path| File.file?(path) }.sort
+        list_of_paths << File.join(kit_root, BINDINGS_SOURCE) if File.file?(File.join(kit_root, BINDINGS_SOURCE))
+        list_of_paths.map { |path| [path.sub("#{kit_root}/", ""), Digest::SHA256.file(path).hexdigest] }.to_h
+      end
+
+      private
+
+      def kit_checkout?
+        File.exist?(File.join(@kit_root, ".git"))
+      end
+
+      def refuse_dirty_kit_checkout
+        return unless kit_checkout?
+        changes = BuildMacApp.uncommitted_changes(@kit_root)
+        raise Refusal, "the kit checkout #{@kit_root} has uncommitted changes; the receipt must name the kit that was built:\n#{changes}" unless changes.empty?
+      end
+
+      def refuse_other_kit(game_kit, pinned, built)
+        unless pinned && built && pinned == built
+          raise Refusal, "the game compiles the kit in #{game_kit} (pinned #{pinned || "by path"}), but this tool's shim comes from " \
+                         "#{@kit_root} (#{built || "no commit"}); run lib/amber_game_kit/tooling/build_mac_app.rb, or pin the game to #{built || "this kit"}"
+        end
+        tool_files = CheckGameCompilesToolKit.sha256_by_shim_file(@kit_root)
+        game_files = CheckGameCompilesToolKit.sha256_by_shim_file(game_kit)
+        differing = (tool_files.keys | game_files.keys).reject { |path| tool_files[path] == game_files[path] }.sort
+        return if differing.empty?
+        raise Refusal, "the game's #{game_kit} and this tool's kit #{@kit_root} share commit #{built}, but these differ: #{differing.join(", ")}"
+      end
+    end
+
     class BuildMacApp
       BUILD_FOLDER = File.join("build", "mac")
       SHIM_RELAY_SOURCES = %w[game_shell_relay.m game_shell_relay_table.c].freeze
@@ -419,6 +484,7 @@ module AmberGameKit
       def build
         changes = BuildMacApp.uncommitted_changes(@game_root)
         raise Refusal, "commit or set aside these changes first; the receipt must name the code that was built:\n#{changes}" unless changes.empty?
+        kit_commits = CheckGameCompilesToolKit.new(game_root: @game_root, kit_root: @kit_root).perform
         compiler = check_compiler
         compiler_keg = ResolveCompilerKeg.new(pin: Tooling.toolchain_lock(@kit_root).fetch("crystal_alpha")).perform
         bindings = SharedBindings.from_game(@game_root)
@@ -441,7 +507,7 @@ module AmberGameKit
         @receipt.merge!(
           "built_at" => Time.now.utc.iso8601, "compiler" => compiler, "compiler_keg" => compiler_keg, "game_root" => @game_root,
           "game_commit" => Tooling.git_head(@game_root), "tree_clean" => true,
-          "kit_commit" => Tooling.kit_commit_for(@game_root, @kit_root) || "unknown",
+          "kit_commit" => kit_commits.fetch("kit_commit"), "kit_commit_pinned" => kit_commits.fetch("kit_commit_pinned"),
           "shim_sha256" => Digest::SHA256.file(shim_source).hexdigest,
           "shim_sha256_by_file" => list_of_shim_sources.map { |source| [File.basename(source), Digest::SHA256.file(source).hexdigest] }.to_h,
           "relay_routes" => relay_settings ? relay_settings.list_of_routes : [], "minos" => @config.minimum_macos,
