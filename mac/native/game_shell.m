@@ -47,6 +47,19 @@ static NSString *const kShaderSource =
    "fragment float4 hud_fragment(VertexOut in [[stage_in]], texture2d<float> hud [[texture(0)]]) {\n"
    "  constexpr sampler s(filter::linear);\n"
    "  return hud.sample(s, in.uv);\n"
+   "}\n"
+   "vertex VertexOut invite_vertex(uint index [[vertex_id]], constant float4 &rect [[buffer(0)]], constant float2 &world [[buffer(1)]]) {\n"
+   "  float2 corners[4] = { float2(0,0), float2(1,0), float2(0,1), float2(1,1) };\n"
+   "  float2 c = corners[index];\n"
+   "  float2 p = rect.xy + c * rect.zw;\n"
+   "  VertexOut out;\n"
+   "  out.position = float4(p.x / world.x * 2.0 - 1.0, 1.0 - p.y / world.y * 2.0, 0.0, 1.0);\n"
+   "  out.color = float4(1.0); out.uv = c;\n"
+   "  return out;\n"
+   "}\n"
+   "fragment float4 invite_fragment(VertexOut in [[stage_in]], texture2d<float> invite [[texture(0)]]) {\n"
+   "  constexpr sampler s(filter::nearest);\n"
+   "  return invite.sample(s, in.uv);\n"
    "}\n";
 
 @class GameShellView;
@@ -60,6 +73,8 @@ static NSString *const kShaderSource =
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
 @property(nonatomic, strong) id<MTLRenderPipelineState> shapePipeline;
 @property(nonatomic, strong) id<MTLRenderPipelineState> hudPipeline;
+@property(nonatomic, strong) id<MTLRenderPipelineState> invitePipeline;
+@property(nonatomic, strong) id<MTLTexture> inviteTexture;
 @property(nonatomic, strong) NSArray<id<MTLBuffer>> *vertexBuffers;
 @property(nonatomic, strong) id<MTLTexture> windowSampleTexture;
 @property(nonatomic, strong) id<MTLTexture> recordSampleTexture;
@@ -106,6 +121,24 @@ static int32_t copy_samples(SampleList *list, double *out, int32_t capacity) {
   memcpy(out, list->values, sizeof(double) * count);
   os_unfair_lock_unlock(&gSampleLock);
   return count;
+}
+// The invite overlay and the Room menu (main thread only).
+#define INVITE_PIXELS_PER_WORLD_UNIT 3.0
+#define ROOM_COMMAND_CAPACITY 16
+static NSString *gInviteJoinUrl = nil;
+static NSString *gInviteCode = nil;
+static NSData *gInviteModules = nil;
+static int32_t gInviteModuleCount = 0;
+static GameShellRect gInvitePanel;
+static BOOL gIsInviteShown = NO;
+static BOOL gInviteChanged = NO;
+static BOOL gIsInviteStillWritten = NO;
+static int32_t gRoomCommands[ROOM_COMMAND_CAPACITY];
+static int32_t gRoomCommandCount = 0;
+static NSData *gJoinText = nil;
+static BOOL gIsJoinSheetOpen = NO;
+static void queue_room_command(int32_t command) {
+  if (gRoomCommandCount < ROOM_COMMAND_CAPACITY) gRoomCommands[gRoomCommandCount++] = command;
 }
 static NSString *gHudLines[GAME_SHELL_HUD_LINES];
 static BOOL gHudChanged = YES;
@@ -227,8 +260,46 @@ static void deliver_pending_keys(void) {
   [windowMenu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
   [windowMenu addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
   windowItem.submenu = windowMenu;
+  NSMenuItem *roomItem = [[NSMenuItem alloc] init];
+  [bar addItem:roomItem];
+  NSMenu *roomMenu = [[NSMenu alloc] initWithTitle:@"Room"];
+  NSMenuItem *host = [roomMenu addItemWithTitle:@"Host a Room" action:@selector(hostRoom:) keyEquivalent:@"h"];
+  host.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+  host.target = self;
+  [roomMenu addItemWithTitle:@"Show Invite" action:@selector(toggleInvite:) keyEquivalent:@"i"].target = self;
+  [roomMenu addItemWithTitle:@"Join a Room..." action:@selector(joinRoom:) keyEquivalent:@"j"].target = self;
+  NSMenuItem *leave = [roomMenu addItemWithTitle:@"Leave Room" action:@selector(leaveRoom:) keyEquivalent:@"l"];
+  leave.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+  leave.target = self;
+  roomItem.submenu = roomMenu;
   NSApp.mainMenu = bar;
   NSApp.windowsMenu = windowMenu;
+}
+
+- (void)hostRoom:(id)sender { queue_room_command(GameShellRoomCommandHost); }
+- (void)toggleInvite:(id)sender { queue_room_command(GameShellRoomCommandToggleInvite); }
+- (void)leaveRoom:(id)sender { queue_room_command(GameShellRoomCommandLeave); }
+
+// The join sheet: a code or a pasted link. It runs as a sheet, so the frame
+// timer keeps running; the game decides whether the text is a room code.
+- (void)joinRoom:(id)sender {
+  if (gIsJoinSheetOpen || !self.window) return;
+  gIsJoinSheetOpen = YES;
+  NSAlert *alert = [[NSAlert alloc] init];
+  alert.messageText = @"Join a Room";
+  alert.informativeText = @"Type the room's four-letter code, or paste its invite link.";
+  [alert addButtonWithTitle:@"Join"];
+  [alert addButtonWithTitle:@"Cancel"];
+  NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+  field.placeholderString = @"BCDF";
+  alert.accessoryView = field;
+  alert.window.initialFirstResponder = field;
+  [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+    gIsJoinSheetOpen = NO;
+    if (response != NSAlertFirstButtonReturn) return;
+    gJoinText = [field.stringValue dataUsingEncoding:NSUTF8StringEncoding];
+    queue_room_command(GameShellRoomCommandJoin);
+  }];
 }
 
 - (BOOL)buildMetal {
@@ -258,6 +329,12 @@ static void deliver_pending_keys(void) {
   hud.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne; // the HUD bitmap is premultiplied
   self.hudPipeline = [self.device newRenderPipelineStateWithDescriptor:hud error:&error];
   if (!self.hudPipeline) { fprintf(stderr, "game_shell: HUD pipeline failed: %s\n", error.localizedDescription.UTF8String); return NO; }
+
+  MTLRenderPipelineDescriptor *invite = [hud copy];
+  invite.vertexFunction = [library newFunctionWithName:@"invite_vertex"];
+  invite.fragmentFunction = [library newFunctionWithName:@"invite_fragment"];
+  self.invitePipeline = [self.device newRenderPipelineStateWithDescriptor:invite error:&error];
+  if (!self.invitePipeline) { fprintf(stderr, "game_shell: invite pipeline failed: %s\n", error.localizedDescription.UTF8String); return NO; }
 
   NSMutableArray *buffers = [NSMutableArray array];
   for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
@@ -415,6 +492,73 @@ dispatch_sync(self.recordQueue, ^{
   self.hudTexture = texture;
 }
 
+// --- Invite ---
+
+// The invite bitmap at INVITE_PIXELS_PER_WORLD_UNIT: a dark panel, the QR
+// code in a white square on the left (whole pixels per module, a 4-module
+// quiet zone), the code on the right and the link under it on two lines.
+- (void)redrawInvite {
+  self.inviteTexture = nil;
+  if (!gIsInviteShown || gInviteModuleCount <= 0 || gInviteModules.length < (NSUInteger)(gInviteModuleCount * gInviteModuleCount)) return;
+  NSUInteger width = (NSUInteger)lround(gInvitePanel.width * INVITE_PIXELS_PER_WORLD_UNIT);
+  NSUInteger height = (NSUInteger)lround(gInvitePanel.height * INVITE_PIXELS_PER_WORLD_UNIT);
+  if (width < 8 || height < 8) return;
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, width * 4, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+  CGColorSpaceRelease(space);
+  if (!context) return;
+  CGContextSetShouldAntialias(context, false);
+  CGContextSetRGBFillColor(context, 0.06, 0.07, 0.09, 0.94);
+  CGContextFillRect(context, CGRectMake(0, 0, width, height));
+  // The QR square: the panel's height, on the left.
+  int32_t count = gInviteModuleCount;
+  NSUInteger side = height;
+  NSUInteger pixelsPerModule = side / (NSUInteger)(count + 8);
+  NSUInteger symbol = pixelsPerModule * (NSUInteger)(count + 8);
+  CGFloat originX = (CGFloat)(side - symbol) / 2.0, originY = (CGFloat)(height - symbol) / 2.0;
+  CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+  CGContextFillRect(context, CGRectMake(originX, originY, symbol, symbol));
+  CGContextSetRGBFillColor(context, 0, 0, 0, 1);
+  const uint8_t *cells = gInviteModules.bytes;
+  for (int32_t row = 0; row < count; row++) {
+    for (int32_t column = 0; column < count; column++) {
+      if (!cells[row * count + column]) continue;
+      // Bitmap y runs up; row 0 is the top of the symbol.
+      CGFloat x = originX + (CGFloat)((column + 4) * pixelsPerModule);
+      CGFloat y = originY + (CGFloat)symbol - (CGFloat)((row + 5) * pixelsPerModule);
+      CGContextFillRect(context, CGRectMake(x, y, pixelsPerModule, pixelsPerModule));
+    }
+  }
+  CGContextSetShouldAntialias(context, true);
+  NSGraphicsContext *previous = NSGraphicsContext.currentContext;
+  NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:NO];
+  CGFloat scale = INVITE_PIXELS_PER_WORLD_UNIT;
+  CGFloat textX = side + 8 * scale;
+  NSDictionary *codeAttributes = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:28 * scale], NSForegroundColorAttributeName: NSColor.whiteColor };
+  NSDictionary *linkAttributes = @{ NSFontAttributeName: [NSFont systemFontOfSize:8 * scale], NSForegroundColorAttributeName: [NSColor colorWithWhite:0.86 alpha:1] };
+  NSString *code = gInviteCode ?: @"";
+  NSSize codeSize = [code sizeWithAttributes:codeAttributes];
+  CGFloat codeY = height - 12 * scale - codeSize.height;
+  [code drawAtPoint:NSMakePoint(textX, codeY) withAttributes:codeAttributes];
+  // The link on two lines: the address without its scheme, then the query.
+  NSString *link = gInviteJoinUrl ?: @"";
+  NSRange schemeEnd = [link rangeOfString:@"://"];
+  if (schemeEnd.location != NSNotFound) link = [link substringFromIndex:NSMaxRange(schemeEnd)];
+  NSRange query = [link rangeOfString:@"?"];
+  NSString *firstLine = query.location == NSNotFound ? link : [link substringToIndex:query.location];
+  NSString *secondLine = query.location == NSNotFound ? @"" : [link substringFromIndex:query.location];
+  CGFloat lineHeight = 11 * scale;
+  [firstLine drawAtPoint:NSMakePoint(textX, codeY - lineHeight - 2 * scale) withAttributes:linkAttributes];
+  [secondLine drawAtPoint:NSMakePoint(textX, codeY - 2 * lineHeight - 2 * scale) withAttributes:linkAttributes];
+  NSGraphicsContext.currentContext = previous;
+  MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];
+  d.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> texture = [self.device newTextureWithDescriptor:d];
+  [texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:CGBitmapContextGetData(context) bytesPerRow:width * 4];
+  CGContextRelease(context);
+  self.inviteTexture = texture;
+}
+
 // --- Frames ---
 
 - (void)encodeSceneInto:(id<MTLCommandBuffer>)commands sample:(id<MTLTexture>)sample resolve:(id<MTLTexture>)resolve
@@ -433,6 +577,15 @@ dispatch_sync(self.recordQueue, ^{
     [encoder setVertexBuffer:buffer offset:0 atIndex:0];
     [encoder setVertexBytes:world length:sizeof(world) atIndex:1];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:gVertexCount];
+  }
+  if (self.inviteTexture && gIsInviteShown) {
+    float rect[4] = { gInvitePanel.x, gInvitePanel.y, gInvitePanel.width, gInvitePanel.height };
+    float world[2] = { self.settings.world_width, self.settings.world_height };
+    [encoder setRenderPipelineState:self.invitePipeline];
+    [encoder setVertexBytes:rect length:sizeof(rect) atIndex:0];
+    [encoder setVertexBytes:world length:sizeof(world) atIndex:1];
+    [encoder setFragmentTexture:self.inviteTexture atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
   }
   if (self.hudTexture) {
     float share = [self hudShare];
@@ -483,6 +636,8 @@ dispatch_sync(self.recordQueue, ^{
   id<MTLCommandBuffer> commands = [self.queue commandBuffer];
   NSUInteger hudWidth = self.writer ? gRecordWidth : (NSUInteger)self.view.drawableSize.width;
   if (gHudChanged || !self.hudTexture) { [self redrawHudForWidth:MAX(hudWidth, 64)]; gHudChanged = NO; }
+  if (gInviteChanged) { [self redrawInvite]; gInviteChanged = NO; }
+  BOOL isInviteInFrame = gIsInviteShown && self.inviteTexture != nil;
 
   // The window: drawn only when it is on screen, so a hidden window never waits on a drawable.
   BOOL isVisible = self.window.isVisible && (self.window.occlusionState & NSWindowOcclusionStateVisible);
@@ -527,6 +682,7 @@ dispatch_sync(self.recordQueue, ^{
         if (input.readyForMoreMediaData && [adaptor appendPixelBuffer:pixelBuffer withPresentationTime:frameTime]) {
           int64_t recorded = atomic_fetch_add(&gCounters.frames_recorded, 1) + 1;
           if (recorded == 120 || recorded == 1200) write_still(pixelBuffer, [NSString stringWithFormat:@"frame_%lld", recorded]);
+          if (isInviteInFrame && !gIsInviteStillWritten) { gIsInviteStillWritten = YES; write_still(pixelBuffer, @"invite"); }
           if (gLastRecordedFrame) CVPixelBufferRelease(gLastRecordedFrame);
           gLastRecordedFrame = CVPixelBufferRetain(pixelBuffer);
         } else {
@@ -752,4 +908,34 @@ void game_shell_playtest_remove_controller(int32_t slot) {
   [gRetiredControllers addObject:entry];
 #endif
   gShell.controllerSlots[slot] = [NSNull null];
+}
+
+// --- Rooms ---
+
+void game_shell_set_invite(const char *join_url_utf8, const char *code_utf8, const uint8_t *modules, int32_t module_count,
+                           const GameShellRect *panel, int32_t is_shown) {
+  gIsInviteShown = is_shown != 0;
+  gInviteJoinUrl = join_url_utf8 ? [NSString stringWithUTF8String:join_url_utf8] : nil;
+  gInviteCode = code_utf8 ? [NSString stringWithUTF8String:code_utf8] : nil;
+  gInviteModuleCount = (modules && module_count > 0 && module_count <= 177) ? module_count : 0;
+  gInviteModules = gInviteModuleCount > 0 ? [NSData dataWithBytes:modules length:(NSUInteger)(module_count * module_count)] : nil;
+  if (panel) gInvitePanel = *panel;
+  gInviteChanged = YES;
+}
+
+int32_t game_shell_take_room_command(void) {
+  if (gRoomCommandCount == 0) return GameShellRoomCommandNone;
+  int32_t command = gRoomCommands[0];
+  memmove(gRoomCommands, gRoomCommands + 1, sizeof(int32_t) * (size_t)(gRoomCommandCount - 1));
+  gRoomCommandCount--;
+  return command;
+}
+
+int32_t game_shell_take_join_text(char *out, int32_t capacity) {
+  if (gJoinText == nil) return 0;
+  int32_t length = (int32_t)gJoinText.length;
+  if (length > capacity) return -length;
+  memcpy(out, gJoinText.bytes, (size_t)length);
+  gJoinText = nil;
+  return length;
 }

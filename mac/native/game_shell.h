@@ -161,4 +161,30 @@ void game_shell_relay_ping(int32_t socket);
 void game_shell_relay_close(int32_t socket, int32_t close_code);
 void game_shell_relay_counters(GameShellRelayCounters *out);
 
+// --- Rooms: the invite overlay, the Room menu and the join sheet
+// (reports/week-relay-2026-11-28/GK8M2/mac-relay-design.md section 4) ---
+typedef struct { float x, y, width, height; } GameShellRect; // world units
+typedef enum {
+  GameShellRoomCommandNone = 0,
+  GameShellRoomCommandHost = 1,
+  GameShellRoomCommandToggleInvite = 2,
+  GameShellRoomCommandJoin = 3,   // the join sheet was confirmed; its text waits in game_shell_take_join_text
+  GameShellRoomCommandLeave = 4
+} GameShellRoomCommand;
+
+// The invite panel: modules row-major, 1 dark, module_count per side. The
+// shim draws an sRGB bitmap at 3 pixels per world unit (the recording's
+// scale): a white square on the left with the modules in black at a whole
+// number of pixels per module and a 4-module quiet zone, the code in large
+// system bold on the right, and the link under it on two lines. It is
+// drawn through the HUD's premultiplied pipeline with nearest sampling, in
+// the window and in the recording. On the first recorded frame that shows
+// it, the recorder writes <recording without extension>_invite.png.
+void game_shell_set_invite(const char *join_url_utf8, const char *code_utf8, const uint8_t *modules, int32_t module_count,
+                           const GameShellRect *panel, int32_t is_shown);
+// The oldest Room menu choice not yet taken (GameShellRoomCommand); 0 when none.
+int32_t game_shell_take_room_command(void);
+// The text the join sheet took (a code or a pasted link): bytes copied, 0 when none, -n when capacity < n (kept).
+int32_t game_shell_take_join_text(char *out, int32_t capacity);
+
 #endif
