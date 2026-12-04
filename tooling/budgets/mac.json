@@ -1,0 +1,11 @@
+{
+  "note": "The Mac playtest budget (GK8 mac-design.md section 10, the GK1 design 7 numbers that apply on a Mac). A game may tighten any number in config/mac_performance_budget.json.",
+  "frame_work_p95_ms": 16.7,
+  "recorder_dropped_max_percent": 1.0,
+  "input_to_visible_p95_ms": 100.0,
+  "input_to_visible_min_samples": 10,
+  "memory_growth_max_percent": 10.0,
+  "rendered_frames_min_percent": 90.0,
+  "run_min_seconds": 60.0,
+  "stills_min_count": 3
+}
