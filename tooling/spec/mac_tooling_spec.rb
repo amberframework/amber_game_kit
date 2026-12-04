@@ -223,7 +223,7 @@ describe "build_mac_app" do
     config = AmberGameKit::Tooling::MacAppConfig.new(dir).perform
     source = AmberGameKit::Tooling::MacAppSettingsSource.new(config, AmberGameKit::Tooling::SharedBindings.from_game(dir), relay_settings_for(dir)).perform
     assert_includes source, %(RELAY_SETTINGS = AmberGameKit::Mac::RelaySettings.new(public_url: "https://agentc.consulting/rally/", host: "agentc.consulting", base_path: "/rally/", tls_port: nil, game_identifier: "pocket_rally", max_message_bytes: 61440))
-    assert_includes source, "RELAY_TIMING = AmberGameKit::Mac::RelayTiming.new(snapshot_every_ms: 66, drive_every_ms: 100, drive_keep_alive_ms: 1000, wait_for_host_ms: 60000, party_copy_every_ms: 30000)"
+    assert_includes source, "RELAY_TIMING   = AmberGameKit::Mac::RelayTiming.new(snapshot_every_ms: 66, drive_every_ms: 100, drive_keep_alive_ms: 1000, wait_for_host_ms: 60000, party_copy_every_ms: 30000)"
     assert_nil relay_settings_for(relay_game(rally_deploy.merge("public_url" => nil), timing: nil))
     plain = AmberGameKit::Tooling::MacAppSettingsSource.new(config, AmberGameKit::Tooling::SharedBindings.from_game(dir)).perform
     assert_includes plain, "RELAY_SETTINGS = nil.as(AmberGameKit::Mac::RelaySettings?)"

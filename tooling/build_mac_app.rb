@@ -240,7 +240,7 @@ module AmberGameKit
               frames_per_second: #{Integer(@config.fetch("frames_per_second"))},
               keyboard_binding_overrides: #{keyboard_bindings})
             RELAY_SETTINGS = #{@relay_settings ? @relay_settings.source : "nil.as(AmberGameKit::Mac::RelaySettings?)"}
-            RELAY_TIMING = #{@relay_settings ? @relay_settings.timing_source : "nil.as(AmberGameKit::Mac::RelayTiming?)"}
+            RELAY_TIMING   = #{@relay_settings ? @relay_settings.timing_source : "nil.as(AmberGameKit::Mac::RelayTiming?)"}
           end
         CR
       end
