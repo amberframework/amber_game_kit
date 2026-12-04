@@ -50,13 +50,11 @@ describe RelayLoad::RampGamesUntilTheRelayStrains do
       end
     end
 
-    it "counts positions the relay dropped past their allowance as lost, and stops the ramp there" do
-      relay = KitRelayForSpec.new
+    it "counts positions the relay dropped as lost, and stops the ramp there" do
+      relay = KitRelayForSpec.new(drops_every_nth_position: 5)
       report_path = File.tempname("relay_load_kit_dropped", ".jsonl")
       begin
         settings = relay.run_settings([1, 2], report_path, step_seconds: 2)
-        # The kit allows 20 positions a second (40 at once); 60 a second overruns it.
-        settings.positions_per_second = 60.0
         settings.strains_on_message_loss = true
         RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
         list_of_lines = KitRelayForSpec.list_of_step_lines(report_path)
@@ -70,13 +68,12 @@ describe RelayLoad::RampGamesUntilTheRelayStrains do
       end
     end
 
-    it "counts compact positions the relay dropped past their allowance as lost" do
-      relay = KitRelayForSpec.new
+    it "counts compact positions the relay dropped as lost" do
+      relay = KitRelayForSpec.new(drops_every_nth_position: 5)
       report_path = File.tempname("relay_load_kit_dropped_compact", ".jsonl")
       begin
         settings = relay.run_settings([1], report_path, step_seconds: 2)
         settings.position_form = "compact"
-        settings.positions_per_second = 60.0
         settings.strains_on_message_loss = true
         RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
         KitRelayForSpec.list_of_step_lines(report_path).first.messages_lost.should be > 0

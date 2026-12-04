@@ -62,13 +62,22 @@ class KitRelayForSpec
 
   # *swallows_positions*: a relay that takes every `position` and passes none
   # on, as one that stalled would, so no later message shows a gap.
-  def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new, swallows_positions : Bool = false)
+  # *drops_every_nth_position*: a relay that passes positions on but drops
+  # every Nth one it receives (0 drops none), so the next position shows a gap
+  # whatever rate the machine running the spec manages.
+  def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new,
+                 swallows_positions : Bool = false, drops_every_nth_position : Int32 = 0)
     message_kind_set = AmberGameKit::Relay::MessageKindSet.for_game(game_limits)
     @registry = AmberGameKit::Relay::Registry.new(message_kind_set, game_limits, secret_key_base: SECRET_KEY_BASE)
     registry = @registry
+    position_count = Atomic(Int32).new(0)
     handler = HTTP::WebSocketHandler.new do |socket, _context|
       socket.on_message do |message|
-        next if swallows_positions && message.includes?(%("kind":"position"))
+        is_a_position = message.includes?(%("kind":"position"))
+        next if swallows_positions && is_a_position
+        if is_a_position && drops_every_nth_position > 0
+          next if (position_count.add(1) + 1) % drops_every_nth_position == 0
+        end
         KitRelayForSpec.hand_over(registry, socket, message)
       end
       socket.on_close { registry.release(socket) }
