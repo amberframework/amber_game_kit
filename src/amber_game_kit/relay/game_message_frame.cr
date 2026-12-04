@@ -10,7 +10,13 @@ module AmberGameKit::Relay
   # types, non-ASCII text, a malformed object) is not read here: `parse?`
   # returns nil and the relay reads the message as an `Envelope`, as it
   # always has. Every field is a view of the frame, valid only while the
-  # frame is.
+  # frame is. A `world_order` of Int64::MIN is left to `Envelope` too.
+  #
+  # Its correctness check is `spec/relay/game_message_frame_differential_spec.cr`:
+  # over generated and fuzzed messages it must read exactly the messages in
+  # this form and read every field as `Envelope.from_json` does. Change the
+  # reader only with that spec green (AC11 ruling, 2026-12-04: this reader and
+  # `OutgoingGameMessage` stay hand-written and typed on the hot path).
   #
   # ```
   # frame = GameMessageFrame.parse?(%({"kind":"position","code":"ABCD","body":"[1,2]"}).to_slice)

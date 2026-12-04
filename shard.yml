@@ -17,4 +17,4 @@ repository: https://github.com/amberframework/amber_game_kit
 development_dependencies:
   amber:
     github: amberframework/amber
-    commit: 5318d9d59cd04be27d0bf377acf39379698b551a # amber#1521 (AC11), on v2-dev
+    commit: 8dd220205b37607d23849a093391f642973da488 # amber#1521 (AC11), on v2-dev

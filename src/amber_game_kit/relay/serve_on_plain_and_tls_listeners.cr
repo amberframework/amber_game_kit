@@ -6,8 +6,9 @@ module AmberGameKit::Relay
   # room, so a guest on one route plays with a host on the other.
   #
   # `Amber::Server.start` binds one listener; this does what it does for one
-  # process (checks the settings, grows the heap, prepares the pipelines,
-  # traps Ctrl-C) and binds both through Amber's own listener helpers.
+  # process (checks the settings, applies the `server.gc_*` collector
+  # settings, prepares the pipelines, traps Ctrl-C) and binds both through
+  # Amber's own listener helpers.
   class ServeOnPlainAndTlsListeners
     Log = ::Log.for(self)
 
@@ -49,7 +50,7 @@ module AmberGameKit::Relay
     def bind_both_listeners : {Socket::IPAddress, Socket::IPAddress}
       check_settings!
       settings = Amber.settings
-      Amber::Server::GrowHeapToStartingSize.new(settings.server.gc_initial_heap_mib).perform
+      Amber::Server::ApplyCollectorSettings.new(settings.server).perform
       amber_server.handler.prepare_pipelines
       plain_address = Amber::Server.bind_tcp_listener(http_server, plain_host, plain_port,
         settings.port_reuse, settings.server.tcp_nodelay?)
