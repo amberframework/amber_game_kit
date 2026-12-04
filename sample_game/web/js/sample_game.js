@@ -19,6 +19,7 @@ import { DeviceSaves, newSaveId, listOfPlayerIdsToReseat, sha256Hex } from "../k
 import { RelayLink, relayRoutes, SEAT_MOVED_STATUS, WAITING_FOR_HOST_STATUS } from "../kit/relay_link.js";
 import { chooseGuestSeat, keepGuestSeat, tokenExpiresAtMs } from "../kit/guest_seat.js";
 import { CopyExchange, copyReportFor, withQuestion } from "../kit/copy_exchange.js";
+import { PartyCopyPacer } from "../kit/party_copy_pacer.js";
 import { PLAYER_ID_PATTERN } from "../kit/player_id.js";
 import { OwnUseTally } from "./own_use_tally.js";
 
@@ -43,8 +44,11 @@ const PLACE_INDEX = 0;
 const ROUTE_ARRIVED_WORLD = 1.5;
 const TAP_MARKER_MS = 400;
 // The host shares its save with the guests this often (design 5.4), and once
-// whenever a phone joins, so a promoted guest continues the same world.
+// whenever a phone joins, so a promoted guest continues the same world. The
+// kit's PartyCopyPacer keeps every copy inside the relay's allowance for the
+// room and one in reserve for the final copy on pagehide.
 const PARTY_COPY_EVERY_MS = 30_000;
+const partyCopyPacer = new PartyCopyPacer();
 
 // The probe goes in first, so the harness finds it while the rules load.
 let rules = null;
@@ -226,11 +230,27 @@ function snapshotNow() {
   state.lastSnapshotAt = performance.now();
 }
 
-function sendPartyCopy() {
-  if (state.role !== "host" || !link || !state.code) return;
-  link.send("party_copy", { body: JSON.stringify(rules.saveEnvelope(state.code)) });
-  state.lastPartyCopyAt = performance.now();
+// A copy the relay's allowance has no room for is held and sent by the
+// frame loop once there is; the final copy (pagehide) may spend the reserve.
+// Answers true when a copy went out.
+// isUrgent: a copy the party must hear at once (a new hosting stint) may
+// spend the reserve too.
+function sendPartyCopy({ isFinal = false, isUrgent = false } = {}) {
+  if (state.role !== "host" || !link || !state.code) return false;
+  const now = performance.now();
+  const isAllowed = isFinal ? partyCopyPacer.pagehideMaySpendReserve(now)
+    : (partyCopyPacer.isCopyDue(now) || (isUrgent && partyCopyPacer.isReserveCopyDue(now)));
+  if (!isAllowed) return false;
+  if (!link.send("party_copy", { body: JSON.stringify(rules.saveEnvelope(state.code)) })) return false;
+  partyCopyPacer.copySent(now);
+  state.lastPartyCopyAt = now;
+  return true;
 }
+
+// A host leaving the page (closed, or into the back/forward cache) hands its
+// last world to the party. The kit's RelayLink lets go of the room only after
+// this has run.
+window.addEventListener("pagehide", () => sendPartyCopy({ isFinal: true }));
 
 // A guest keeps the newest party copy of the room's world, in memory and in
 // the party_copies store.
@@ -263,6 +283,12 @@ async function adoptTheRoomsWorld(envelope) {
   state.role = "host";
   ownUseTally.tookOverAsHost();
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
+  // The host before this one may have spent the room's party_copy allowance.
+  // Only a promotion counts it as spent: a host that reopens or rejoins its
+  // own room sends its first copy at once (a guest waiting on it would
+  // otherwise wait a minute), and the relay may drop that one copy when the
+  // room's allowance was still spent; the next goes 30 s later.
+  partyCopyPacer.tookOverRoom(performance.now());
   if (state.adoption === ADOPTION_REFUSED) return false;
   readWorld();
   state.worldIdentifier = envelope.world_identifier;
@@ -582,12 +608,14 @@ async function playFromOfferedCopy(offered, { playerId }) {
   saveWriter = null;
   if (ownWriter) { ownWriter.stop(); await ownWriter.writing; }
   const ownSaveId = state.saveId;
-  if (ownSaveId) {
-    const written = await deviceSaves.writeSnapshot(ownSaveId, ownSnapshot);
-    if (written.outcome === "kept_apart") await deviceSaves.keepAsOtherBranch(written.record.save_id);
+  if (state.isStopped) {
+    const written = ownSaveId ? await deviceSaves.writeSnapshot(ownSaveId, ownSnapshot) : null;
+    if (written && written.outcome === "kept_apart") await deviceSaves.keepAsOtherBranch(written.record.save_id);
+    return "loaded";
   }
-  if (state.isStopped) return "loaded";
-  const record = await deviceSaves.startFromOfferedCopy({ ownSaveId, envelope: rules.saveEnvelope(state.code), roomCode: state.code });
+  // The host's own copy is written one last time inside the move, after its
+  // tokens are read, so the new save keeps the reopen token (R9-m1).
+  const record = await deviceSaves.startFromOfferedCopy({ ownSaveId, envelope: rules.saveEnvelope(state.code), roomCode: state.code, ownSnapshot });
   if (ownSaveId && storedValue(GAME_CONFIG.saveKeys.saveId) === ownSaveId) storeValue(GAME_CONFIG.saveKeys.saveId, record.save_id);
   state.saveId = record.save_id;
   if (state.isStopped) return;
@@ -597,7 +625,7 @@ async function playFromOfferedCopy(offered, { playerId }) {
   state.isWorldDrawPending = true;
   showRoomStatus();
   snapshotNow();
-  sendPartyCopy();
+  sendPartyCopy({ isUrgent: true });
   element("save-note").textContent = `Playing from Player ${playerId}'s save; yours is kept under Other branches`;
   renderOtherBranches();
 }
@@ -928,7 +956,8 @@ function frame(now) {
     state.isSnapshotOwed = state.role === "host";
   }
   if (state.isSnapshotOwed && now - state.lastSnapshotAt >= GAME_CONFIG.snapshotEveryMs) { snapshotNow(); state.isSnapshotOwed = false; }
-  if (state.role === "host" && state.world.list_of_walkers.length > 1 && now - state.lastPartyCopyAt >= PARTY_COPY_EVERY_MS) sendPartyCopy();
+  if (state.role === "host" && state.world.list_of_walkers.length > 1 &&
+    (partyCopyPacer.isCopyWaiting() || now - state.lastPartyCopyAt >= PARTY_COPY_EVERY_MS)) sendPartyCopy();
   if (state.isFeetUnsent) sendFeet();
   if (state.tapMarker && state.tapMarker.until <= now) { state.tapMarker = null; state.isDrawNeeded = true; }
   if (state.isDrawNeeded) { draw(now); state.isDrawNeeded = false; }

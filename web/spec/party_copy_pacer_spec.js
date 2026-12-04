@@ -1,0 +1,210 @@
+import { describe, it, expect } from "./support/runner.js";
+import { PartyCopyPacer, PARTY_COPY_EVERY_MS, PARTY_COPY_BURST, PARTY_COPY_MARGIN_MS } from "../kit/party_copy_pacer.js";
+
+// The relay's per-room `party_copy` allowance as kind_allowance.cr keeps it:
+// starts full at the burst and refills continuously at one per 30 s.
+class RelayRoomAllowance {
+  constructor(now) {
+    this.tokens = PARTY_COPY_BURST;
+    this.refilledAt = now;
+  }
+
+  isSpent(now) {
+    this.tokens = Math.min(PARTY_COPY_BURST, this.tokens + (now - this.refilledAt) / PARTY_COPY_EVERY_MS);
+    this.refilledAt = now;
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
+}
+
+// A host page's sends through the pacer, each checked against the relay.
+// delayMs(n) is how late the nth copy reaches the relay; copies arrive in order.
+function hostAt(startMs = 1000, delayMs = () => 0, { keepOneForHandoff = true } = {}) {
+  let clock = startMs;
+  let lastArrivalAt = -Infinity;
+  const pacer = new PartyCopyPacer({ keepOneForHandoff, now: () => clock });
+  const relay = new RelayRoomAllowance(clock);
+  const listOfSends = [];
+  const send = (reason) => {
+    lastArrivalAt = Math.max(lastArrivalAt, clock + delayMs(listOfSends.length));
+    listOfSends.push({ reason, at: clock, isPassed: relay.isSpent(lastArrivalAt) });
+    pacer.copySent(clock);
+  };
+  return {
+    pacer, listOfSends,
+    advance(ms) { clock += ms; },
+    ordinaryCopy(reason) {
+      if (!pacer.isCopyDue(clock)) return false;
+      send(reason);
+      return true;
+    },
+    finalCopy() {
+      if (!pacer.pagehideMaySpendReserve(clock)) return false;
+      send("pagehide");
+      return true;
+    },
+    // The frame loop: a held copy goes once one is due.
+    frame() { if (pacer.isCopyWaiting()) this.ordinaryCopy("held"); },
+  };
+}
+
+describe("party_copy_pacer (kit issues #11 item 4, #2)", () => {
+  it("names the relay's party_copy allowance: one per 30 s, burst 2", () => {
+    const pacer = new PartyCopyPacer({ now: () => 0 });
+    expect([pacer.everyMs, pacer.burst, pacer.keepOneForHandoff]).toEqual([30_000, 2, true]);
+    expect(pacer.isCopyWaiting()).toBeFalsy();
+  });
+
+  it("two joins in a row and a pagehide stay inside the room's allowance with the final copy sent", () => {
+    const host = hostAt();
+    expect(host.ordinaryCopy("first join")).toBeTruthy();
+    host.advance(200);
+    expect(host.ordinaryCopy("second join")).toBeFalsy();
+    expect(host.pacer.isCopyWaiting()).toBeTruthy();
+    host.advance(200);
+    expect(host.finalCopy()).toBeTruthy();
+    expect(host.listOfSends.map((send) => send.reason)).toEqual(["first join", "pagehide"]);
+    expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
+    expect(host.pacer.isCopyWaiting()).toBeFalsy();
+    // Nothing is left for another copy straight away.
+    expect(host.pacer.pagehideMaySpendReserve()).toBeFalsy();
+  });
+
+  it("a held copy goes out when the allowance refills, and every copy the relay sees passes", () => {
+    const host = hostAt();
+    host.ordinaryCopy("first join");
+    host.advance(1000);
+    expect(host.ordinaryCopy("second join")).toBeFalsy();
+    for (let elapsed = 0; elapsed < 40_000; elapsed += 16) {
+      host.advance(16);
+      host.frame();
+    }
+    expect(host.listOfSends.map((send) => send.reason)).toEqual(["first join", "held"]);
+    const held = host.listOfSends[1];
+    expect(held.at - host.listOfSends[0].at).toBeGreaterThan(PARTY_COPY_EVERY_MS - 1);
+    expect(held.at - host.listOfSends[0].at).toBeLessThan(PARTY_COPY_EVERY_MS + PARTY_COPY_MARGIN_MS + 20);
+    expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
+    expect(host.pacer.isCopyWaiting()).toBeFalsy();
+    // The reserve was kept the whole time: the host can still leave with a final copy.
+    expect(host.finalCopy()).toBeTruthy();
+    expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
+  });
+
+  const listOfDelays = [
+    ["with every copy on time", () => 0],
+    ["with copies reaching the relay up to the margin late", (n) => (n % 3 === 0 ? PARTY_COPY_MARGIN_MS : (n * 37) % 200)],
+  ];
+  for (const keepOneForHandoff of [true, false]) {
+  for (const [label, delayMs] of listOfDelays) {
+    it(`a busy room (a copy every 30 s, joins, pagehides) never sends past the relay's allowance, ${label}, keepOneForHandoff ${keepOneForHandoff}`, () => {
+      const host = hostAt(1000, delayMs, { keepOneForHandoff });
+      let lastEveryAt = -Infinity;
+      for (let at = 0; at < 10 * 60_000; at += 50) {
+        host.advance(50);
+        if (at - lastEveryAt >= PARTY_COPY_EVERY_MS && host.ordinaryCopy("every 30 s")) lastEveryAt = at;
+        if (at % 7_000 === 0) host.ordinaryCopy("join");
+        if (at % 95_000 === 0) host.finalCopy();
+        host.frame();
+      }
+      expect(host.listOfSends.length).toBeGreaterThan(19);
+      expect(host.listOfSends.filter((send) => !send.isPassed)).toEqual([]);
+    });
+  }
+  }
+
+  it("without keepOneForHandoff an ordinary copy may spend the whole burst", () => {
+    let clock = 0;
+    const pacer = new PartyCopyPacer({ keepOneForHandoff: false, now: () => clock });
+    expect(pacer.isCopyDue()).toBeTruthy();
+    pacer.copySent();
+    expect(pacer.isCopyDue()).toBeTruthy();
+    pacer.copySent();
+    expect(pacer.isCopyDue()).toBeFalsy();
+    clock += PARTY_COPY_EVERY_MS - 1;
+    expect(pacer.isCopyDue()).toBeFalsy();
+    clock += PARTY_COPY_MARGIN_MS + 2;
+    expect(pacer.isCopyDue()).toBeTruthy();
+  });
+});
+
+describe("party_copy_pacer after a promotion (review of PR #13, m2)", () => {
+  it("a host that took over a room whose allowance the host before it spent sends nothing the relay drops", () => {
+    let clock = 5000;
+    const relay = new RelayRoomAllowance(0);
+    // The leaving host spent the room's whole allowance just before it left.
+    expect(relay.isSpent(4000)).toBeTruthy();
+    expect(relay.isSpent(4100)).toBeTruthy();
+    const pacer = new PartyCopyPacer({ now: () => clock });
+    pacer.tookOverRoom(clock);
+    const listOfPassed = [];
+    for (; clock < 5000 + 3 * PARTY_COPY_EVERY_MS; clock += 50) {
+      if (pacer.isCopyDue(clock)) { listOfPassed.push(relay.isSpent(clock)); pacer.copySent(clock); }
+      else if (pacer.pagehideMaySpendReserve(clock) && clock % 10_000 === 0) { listOfPassed.push(relay.isSpent(clock)); pacer.copySent(clock); }
+    }
+    expect(listOfPassed.length).toBeGreaterThan(1);
+    expect(listOfPassed.every((isPassed) => isPassed)).toBeTruthy();
+  });
+});
+
+describe("party_copy_pacer at the margin's edge (review of PR #13, N1)", () => {
+  it("a copy that reached the relay late still counts against copies sent soon after the next refill, in both modes", () => {
+    for (const keepOneForHandoff of [true, false]) {
+      for (let gapMs = 0; gapMs <= 1200; gapMs += 3) {
+        // The first copy reaches the relay 500 ms late; later ones on time.
+        const host = hostAt(0, (n) => (n === 0 ? PARTY_COPY_MARGIN_MS : 0), { keepOneForHandoff });
+        host.ordinaryCopy("first");
+        host.advance(PARTY_COPY_EVERY_MS);
+        host.ordinaryCopy("second") || host.finalCopy();
+        host.advance(gapMs);
+        host.ordinaryCopy("third") || host.finalCopy();
+        host.advance(1);
+        host.finalCopy();
+        const listOfDropped = host.listOfSends.filter((send) => !send.isPassed);
+        expect([keepOneForHandoff, gapMs, listOfDropped]).toEqual([keepOneForHandoff, gapMs, []]);
+      }
+    }
+  });
+});
+
+describe("party_copy_pacer tookOverRoom (review of PR #13, P1)", () => {
+  it("counts the room's allowance as spent once, however often it is called, and holds copies only as long as the relay needs", () => {
+    for (const calls of [1, 2, 5]) {
+      let clock = 10_000;
+      const pacer = new PartyCopyPacer({ now: () => clock });
+      pacer.copySent(clock - 20_000);
+      for (let count = 0; count < calls; count += 1) pacer.tookOverRoom(clock);
+      expect(pacer.listOfSentAt.length).toBe(PARTY_COPY_BURST);
+      // The reserve refills one refill after the takeover, the whole burst two.
+      clock += PARTY_COPY_EVERY_MS + 1;
+      expect([calls, pacer.pagehideMaySpendReserve(clock)]).toEqual([calls, true]);
+      expect([calls, pacer.isCopyDue(clock)]).toEqual([calls, false]);
+      clock += PARTY_COPY_EVERY_MS;
+      expect([calls, pacer.isCopyDue(clock)]).toEqual([calls, true]);
+    }
+  });
+
+  it("reconnects that each take the room over again never push the hold past one burst", () => {
+    let clock = 0;
+    const pacer = new PartyCopyPacer({ now: () => clock });
+    for (let reconnect = 0; reconnect < 10; reconnect += 1) {
+      pacer.tookOverRoom(clock);
+      clock += 1000;
+    }
+    clock += 2 * PARTY_COPY_EVERY_MS + 1;
+    expect(pacer.isCopyDue(clock)).toBeTruthy();
+  });
+});
+
+describe("party_copy_pacer isReserveCopyDue", () => {
+  it("lets a copy the party must hear at once spend the reserve, and never more than the relay allows", () => {
+    const host = hostAt();
+    host.ordinaryCopy("join");
+    host.advance(3000);
+    expect(host.ordinaryCopy("new stint")).toBeFalsy();
+    expect(host.pacer.isReserveCopyDue()).toBeTruthy();
+    host.finalCopy();
+    expect(host.pacer.isReserveCopyDue()).toBeFalsy();
+    expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
+  });
+});

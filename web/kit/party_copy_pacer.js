@@ -1,0 +1,135 @@
+// Lifted from Woodshop web/js/shop_link.js (sendPartyCopy and its allowance).
+//
+// Paces a host page's `party_copy` sends inside the relay's allowance for the
+// room (kit issues #11 item 4 and #2): the relay lets a room send one party
+// copy per 30 s with a burst of 2 (message_kind.cr, `party_copy`, a bucket
+// that starts full and refills continuously, kind_allowance.cr), and drops a
+// copy past that without a word. A page cannot see the relay's bucket, so it
+// keeps the same bucket itself and sends only what the relay will pass.
+//
+// With keepOneForHandoff (the default), an ordinary copy (every 30 s, a
+// player joining, a handoff) is due only while the whole burst is there, so
+// one copy always stays in reserve, and the final copy on pagehide may spend
+// it: a host that leaves always gets its last world out to the party. A copy
+// that is not due is held: isCopyWaiting() answers true until a copy is
+// sent, and the page sends it once isCopyDue(now) answers true again.
+//
+//   const pacer = new PartyCopyPacer();
+//   function sendPartyCopy(now = performance.now()) {
+//     if (!pacer.isCopyDue(now)) return false;           // held, sent later
+//     if (link.send("party_copy", { body })) { pacer.copySent(now); return true; }
+//     return false;
+//   }
+//   // each frame: if (pacer.isCopyWaiting()) sendPartyCopy();
+//   // pagehide:   if (pacer.pagehideMaySpendReserve()) { link.send(...); pacer.copySent(); }
+//
+// The relay counts per room, not per host: a guest promoted to host calls
+// tookOverRoom(now), and its pacer counts the room's whole allowance as
+// spent by the host before it, so its first copies wait for the refill
+// rather than being dropped. A page cannot see the room's bucket otherwise,
+// so a host that reopens or rejoins its own room within a minute of the
+// room's last copies may have its first copy dropped.
+//
+// How the bound is kept: the relay's bucket is a capped bucket, so its
+// deficit when a copy arrives is the largest, over each copy j sent since,
+// of (copies from j on) x everyMs - (time since copy j arrived). The pacer
+// takes each copy as reaching the relay as late as marginMs after it was
+// sent, and the copy it is about to send as early as now (but never before
+// the one sent before it, since a socket keeps order), which gives the
+// relay's allowance its lowest possible value; a copy goes only when even
+// that value has room. Each copy counts as arriving 1 ms later still, for
+// the relay's floating-point sums.
+
+export const PARTY_COPY_EVERY_MS = 30_000;
+export const PARTY_COPY_BURST = 2;
+// How much later than the page sent it a copy may reach the relay.
+export const PARTY_COPY_MARGIN_MS = 500;
+const SLACK_MS = 1;
+
+export class PartyCopyPacer {
+  // everyMs: one copy refills per everyMs; burst: the most the room may send
+  // at once. Both match the relay's `party_copy` kind. keepOneForHandoff
+  // keeps one copy for the final pagehide copy; marginMs is how late a copy
+  // may reach the relay. now() is for specs.
+  constructor({ everyMs = PARTY_COPY_EVERY_MS, burst = PARTY_COPY_BURST, keepOneForHandoff = true, marginMs = PARTY_COPY_MARGIN_MS,
+    now = () => performance.now() } = {}) {
+    this.everyMs = everyMs;
+    this.burst = burst;
+    this.keepOneForHandoff = keepOneForHandoff;
+    this.marginMs = marginMs;
+    this.now = now;
+    // When each recent copy was sent (the room's, as far as this page knows), oldest first.
+    this.listOfSentAt = [];
+    this.isWaiting = false;
+    this.sentCount = 0;
+  }
+
+  // The most the relay's bucket can be short of full (in ms of refill) when
+  // a copy sent at *now* reaches it.
+  worstDeficitMsAt(now) {
+    const list = this.listOfSentAt;
+    let deficit = 0;
+    for (let index = 0; index < list.length; index += 1) {
+      const sinceArrivalMs = Math.max(0, now - list[index] - this.marginMs - SLACK_MS);
+      deficit = Math.max(deficit, (list.length - index) * this.everyMs - sinceArrivalMs);
+    }
+    return deficit;
+  }
+
+  // Whether *count* copies may go at *now*.
+  hasAllowanceFor(count, now = this.now()) {
+    return this.worstDeficitMsAt(now) <= (this.burst - count) * this.everyMs;
+  }
+
+  // Whether an ordinary copy may go at *now*. One that may not is held
+  // (isCopyWaiting) until a copy goes.
+  isCopyDue(now = this.now()) {
+    const isDue = this.hasAllowanceFor(this.keepOneForHandoff ? this.burst : 1, now);
+    if (!isDue) this.isWaiting = true;
+    return isDue;
+  }
+
+  // The page sent a copy at *now*: it spends one, and any held copy is
+  // answered by it.
+  copySent(now = this.now()) {
+    this.listOfSentAt.push(now);
+    // The oldest copy stops counting once a later copy k places on always
+    // weighs at least as much: it was sent k refills after it, plus the
+    // margin and the slack, so the later copy's term stays at least as large
+    // even while the older one has not yet counted as arrived. Both terms
+    // then fall at the same pace, and every new copy adds to both.
+    const list = this.listOfSentAt;
+    const isOldestOutweighed = () => list.some((sentAt, k) => k > 0 && sentAt - list[0] >= k * this.everyMs + this.marginMs + SLACK_MS);
+    while (list.length > 1 && isOldestOutweighed()) list.shift();
+    this.isWaiting = false;
+    this.sentCount += 1;
+  }
+
+  // This page became host of a room another host was playing in at *now*:
+  // the room's allowance may be spent, so it counts as spent. The relay's
+  // bucket is never more than one burst short, so the copies counted before
+  // that moment no longer matter and a second call at the same moment
+  // changes nothing; copies sent within the last marginMs still count.
+  tookOverRoom(now = this.now()) {
+    const spentAt = now - this.marginMs;
+    this.listOfSentAt = this.listOfSentAt.filter((sentAt) => sentAt > spentAt);
+    this.listOfSentAt.unshift(...Array(this.burst).fill(spentAt));
+  }
+
+  // True while a copy was held back and none has gone since.
+  isCopyWaiting() { return this.isWaiting; }
+
+  // Whether the final copy on pagehide may go at *now*: it may spend the
+  // copy kept in reserve.
+  pagehideMaySpendReserve(now = this.now()) {
+    return this.isReserveCopyDue(now);
+  }
+
+  // Whether a copy the party must hear at once may spend the reserve at
+  // *now*: the copy that starts a new hosting stint (the host played from a
+  // guest's save), which every guest compares its own copy against. A
+  // pagehide soon after it may then find no copy left until the next refill.
+  isReserveCopyDue(now = this.now()) {
+    return this.hasAllowanceFor(1, now);
+  }
+}

@@ -34,6 +34,18 @@
 //   to WAIT_FOR_HOST_MAX_RETRY_MS) for up to the game's wait; only then does
 //   the page's own `no_room` handler run. The relay counts one code's
 //   repeated misses once, so the retries cost no wrong-code allowance.
+//
+// The back/forward cache (kit issue #9): a page sent away can be kept frozen
+// in the browser's back/forward cache with its socket still open, so a host
+// that left would keep its seat and the relay would never promote a guest.
+// On a `pagehide` that puts the page in the cache (`event.persisted`), the
+// link lets go of the room: it stops reconnecting at once and closes its
+// socket once the pagehide is over, on the document's `freeze` or the next
+// task, whichever comes first. So every pagehide listener of the page runs
+// first and may still send (a final party copy), whatever order the
+// listeners were added in. On a `pageshow` that brings the page back from
+// the cache, a link that was open when the page left connects again, and
+// onOpen sends the page's hello as on any reconnect.
 
 export const TLS_ROUTE_CONNECT_TIMEOUT_MS = 3000;
 export const SHORT_LIVED_OPEN_MS = 10000;
@@ -45,6 +57,7 @@ export const WAIT_FOR_HOST_MAX_RETRY_MS = 2000;
 export const SEAT_MOVED_KIND = "seat_moved";
 export const SEAT_MOVED_STATUS = "seat_moved";
 export const WAITING_FOR_HOST_STATUS = "waiting_for_host";
+export const AWAY_IN_BACK_FORWARD_CACHE_STATUS = "away_in_back_forward_cache";
 
 // The routes to try, best first: [{ name: "tls" | "page", url }].
 // The TLS listener's port comes from <meta name="<game>-tls-relay-port">;
@@ -89,6 +102,9 @@ export class RelayLink {
     retryTlsRouteAfterMs = RETRY_TLS_ROUTE_AFTER_MS, webSocketClass = null } = {}) {
     this.webSocketClass = webSocketClass;
     this.isSeatMoved = false;
+    // True from a persisted pagehide of a link that was open until its pageshow.
+    this.isAwayInBackForwardCache = false;
+    this.leavingTimer = null;
     this.hostWait = null;
     this.game = game;
     this.routes = typeof routes === "string" ? [{ name: "page", url: routes }] : routes;
@@ -109,6 +125,42 @@ export class RelayLink {
       if (document.visibilityState === "visible" && this.wantOpen && !this.isOpen()) this.connect();
     });
     window.addEventListener("online", () => { if (this.wantOpen && !this.isOpen()) this.connect(); });
+    window.addEventListener("pagehide", (event) => { if (event.persisted) this.leaveForBackForwardCache(); });
+    window.addEventListener("pageshow", (event) => { if (event.persisted) this.returnFromBackForwardCache(); });
+    document.addEventListener("freeze", () => this.closeAfterLeaving());
+  }
+
+  // The page went into the back/forward cache: no reconnect from here, and
+  // the socket closes once every pagehide listener has run (the page may
+  // still send from its own). A link that was not open stays as it was.
+  leaveForBackForwardCache() {
+    if (!this.wantOpen || this.isSeatMoved) return;
+    this.isAwayInBackForwardCache = true;
+    this.wantOpen = false;
+    if (this.hostWait) clearTimeout(this.hostWait.timer);
+    clearTimeout(this.leavingTimer);
+    this.leavingTimer = setTimeout(() => this.closeAfterLeaving(), 0);
+  }
+
+  // Closes the socket of a link that left for the back/forward cache.
+  closeAfterLeaving() {
+    clearTimeout(this.leavingTimer);
+    this.leavingTimer = null;
+    if (!this.isAwayInBackForwardCache || this.wantOpen) return;
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) { try { socket.close(); } catch {} }
+    this.onStatus(AWAY_IN_BACK_FORWARD_CACHE_STATUS);
+  }
+
+  // The page came back from the back/forward cache: a link that left it
+  // connects again and onOpen sends the page's hello.
+  returnFromBackForwardCache() {
+    if (!this.isAwayInBackForwardCache) return;
+    this.isAwayInBackForwardCache = false;
+    clearTimeout(this.leavingTimer);
+    this.leavingTimer = null;
+    this.connect();
   }
 
   on(kind, handler) { this.handlers.set(kind, handler); }
@@ -153,6 +205,9 @@ export class RelayLink {
   // Stops the link for good: no reconnect on close, wake or network return.
   stop() {
     this.wantOpen = false;
+    this.isAwayInBackForwardCache = false;
+    clearTimeout(this.leavingTimer);
+    this.leavingTimer = null;
     if (this.hostWait) clearTimeout(this.hostWait.timer);
     if (this.socket) { try { this.socket.close(); } catch {} }
   }

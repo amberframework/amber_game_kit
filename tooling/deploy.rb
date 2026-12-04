@@ -6,7 +6,7 @@
 # Caddy-block management and TLS-version probe.
 #
 #   /usr/bin/ruby lib/amber_game_kit/tooling/deploy.rb --preflight   read-only checks on the host
-#   /usr/bin/ruby lib/amber_game_kit/tooling/deploy.rb --dry-run     local refusals, tarball, prints the remote script, sends nothing
+#   /usr/bin/ruby lib/amber_game_kit/tooling/deploy.rb --dry-run     refusals, tarball, prints the remote script, uploads nothing
 #   /usr/bin/ruby lib/amber_game_kit/tooling/deploy.rb               deploys; rolls back on its own when a health check fails
 #   ... [--allow-chrome-override]                                    accepts a merge-gate receipt measured with AMBER_GAME_KIT_CHROME
 #
@@ -19,10 +19,17 @@
 # - a receipt the merge gate passed under a Chrome override (a non-null
 #   chrome_override: it measured with AMBER_GAME_KIT_CHROME instead of the
 #   pinned Chrome for Testing), unless deploy is given --allow-chrome-override;
-# - a missing relay binary (except --dry-run).
+# - a missing relay binary (except --dry-run);
+# - when caddy_block is set, a live site file (read over ssh, as --preflight
+#   and --dry-run also do) whose routes for the game's base_path are not all
+#   inside exactly one `# BEGIN/END amber-game-kit <game>` block holding a
+#   reverse_proxy line (a site file with no block and no route is a first
+#   deploy, and the block is added). The host script checks the same again
+#   before it switches <srv>/current.
 # On the host it writes the rollback target (<srv>/previous) before it
-# switches <srv>/current, and after the switch it verifies the sha256 of the
-# live wasm the public URL serves.
+# switches <srv>/current, and after the switch it fetches the live wasm from
+# the public URL over TLS 1.3 (Ruby's Net::HTTP, so it works from a Mac) and
+# verifies its sha256.
 #
 # config/deploy.json keys: game, host, ssh_key, plain_port, tls_port (or null),
 # unit, srv_dir, service_user, base_path ("/my_game/"), public_url, wasm,
@@ -34,7 +41,10 @@ require_relative "kit_tooling"
 require_relative "build_web"
 require "fileutils"
 require "ipaddr"
+require "net/http"
+require "openssl"
 require "shellwords"
+require "uri"
 
 module AmberGameKit
   module Tooling
@@ -65,6 +75,7 @@ module AmberGameKit
         if root_kit != relay_kit
           list_of_problems << "shard.lock pins kit #{root_kit.inspect} and relay/shard.lock pins #{relay_kit.inspect}; they must be the same commit"
         end
+        list_of_problems.concat(caddy_block_problems)
         list_of_problems.concat(receipt_problems)
         raise Refusal, "deploy refused:\n  " + list_of_problems.join("\n  ") if list_of_problems.any?
         self
@@ -91,6 +102,19 @@ module AmberGameKit
         [refusal.message]
       end
 
+      # The game's caddy_block file, as the host script will install it, must
+      # itself pass the route check every later deploy runs on the site file.
+      def caddy_block_problems
+        return [] unless @config["caddy_block"]
+        path = File.join(@game_root, @config["caddy_block"])
+        return ["missing #{path}"] unless File.exist?(path)
+        finding = FindCaddyRouteBlockProblems.new(File.read(path), game: @config.fetch("game"), base_path: @config.fetch("base_path"))
+        return ["#{path} holds no amber-game-kit #{@config["game"]} block with a route"] if finding.first_deploy?
+        finding.perform.map { |problem| "#{path}: #{problem}" }
+      rescue Refusal => refusal
+        [refusal.message]
+      end
+
       def receipt_problems
         return ["no git commit to deploy"] if @commit.to_s.empty?
         path = File.join(@game_root, "build", "merge_gate", "#{@commit}.json")
@@ -102,6 +126,257 @@ module AmberGameKit
         return [] if chrome_override.nil? || @is_chrome_override_allowed
         ["the merge gate passed #{@commit} measured with AMBER_GAME_KIT_CHROME=#{chrome_override}, not the pinned Chrome for Testing; " \
          "deploy it only with --allow-chrome-override (#{path})"]
+      end
+    end
+
+    # Runs one shell command on the deploy host; answers [output, succeeded?].
+    class RunCommandOnDeployHost
+      def initialize(config)
+        @list_of_ssh_words = ["ssh", "-i", File.expand_path(config.fetch("ssh_key")), "-o", "BatchMode=yes",
+                              "-o", "ConnectTimeout=15", config.fetch("host")]
+      end
+
+      def run(remote_command)
+        output, status = Open3.capture2e(*@list_of_ssh_words, remote_command)
+        [output, status.success?]
+      end
+    end
+
+    # A line of a Caddy site file that routes the game's path (kit issue #11
+    # item 1; GK3 review 180b3ca NIT 5): a reverse_proxy, redir, handle,
+    # handle_path, route, uri or rewrite on the path, a named matcher on it
+    # (`@game path /game/*`), or a `path` line inside a matcher block. One
+    # extended regular expression, with %<prefix>s the base path without its
+    # last slash, read both here (Ruby) and by awk in the host script.
+    CADDY_ROUTE_LINE_PATTERN = "^(reverse_proxy|redir|handle_path|handle|route|uri|rewrite|@[A-Za-z0-9_-]+[ \t]+path|path)[ \t]+%<prefix>s(/|[ \t]|$)".freeze
+    BASE_PATH_PATTERN = %r{\A/[A-Za-z0-9_-]+/\z}.freeze
+
+    def self.caddy_marker(game, side)
+      "# #{side} amber-game-kit #{game}"
+    end
+
+    # The route pattern for *base_path*, refusing a base path the pattern
+    # cannot carry as it is.
+    def self.caddy_route_line_pattern(base_path)
+      raise Refusal, "base_path #{base_path.inspect} must look like /my_game/" unless base_path =~ BASE_PATH_PATTERN
+      format(CADDY_ROUTE_LINE_PATTERN, prefix: base_path.chomp("/"))
+    end
+
+    # The site file's routes for the game, as text: answers the problems
+    # found, none when every route line of the game's path sits in exactly
+    # one `# BEGIN/END amber-game-kit <game>` block that holds a reverse_proxy.
+    # A site file with no block and no route of the game is the first deploy
+    # (the host script adds the block); first_deploy? answers it.
+    class FindCaddyRouteBlockProblems
+      def initialize(site_text, game:, base_path:)
+        @list_of_lines = site_text.lines.map(&:strip)
+        @begin_marker = Tooling.caddy_marker(game, "BEGIN")
+        @end_marker = Tooling.caddy_marker(game, "END")
+        @route_pattern = Regexp.new(Tooling.caddy_route_line_pattern(base_path))
+        @base_path = base_path
+      end
+
+      def first_deploy?
+        indexes_of(@begin_marker).empty? && indexes_of(@end_marker).empty? && list_of_route_indexes.empty?
+      end
+
+      def perform
+        return [] if first_deploy?
+        list_of_begin_indexes = indexes_of(@begin_marker)
+        list_of_end_indexes = indexes_of(@end_marker)
+        unless list_of_begin_indexes.size == 1 && list_of_end_indexes.size == 1
+          list_of_problems = ["it holds #{list_of_begin_indexes.size} `#{@begin_marker}` and #{list_of_end_indexes.size} `#{@end_marker}` lines; it must hold exactly one of each"]
+          if list_of_begin_indexes.empty? && list_of_route_indexes.any?
+            list_of_problems << "#{list_of_route_indexes.size} #{@base_path} route line(s) without their marker block"
+          end
+          return list_of_problems
+        end
+        first = list_of_begin_indexes.first
+        last = list_of_end_indexes.first
+        return ["`#{@end_marker}` comes before `#{@begin_marker}`"] unless first < last
+        list_of_inside, list_of_outside = list_of_route_indexes.partition { |index| index > first && index < last }
+        list_of_problems = list_of_outside.map { |index| "line #{index + 1} routes #{@base_path} outside the marker block: #{@list_of_lines[index]}" }
+        has_proxy = proxy_for_the_path_inside?(first, last)
+        unless list_of_inside.any? && has_proxy
+          list_of_problems << "the marker block holds no #{@base_path} route with a reverse_proxy"
+        end
+        list_of_problems
+      end
+
+      private
+
+      # A reverse_proxy that names the path itself or a named matcher for it
+      # (`reverse_proxy @game ...`), or sits inside a { } block that a route
+      # line for the path opened (`handle_path /game/* { reverse_proxy ... }`,
+      # `handle @game { ... }`). Comment lines are skipped.
+      def proxy_for_the_path_inside?(first, last)
+        list_of_matcher_names = matcher_names_for_the_path(first, last)
+        depth = 0
+        route_block_depth = 0
+        ((first + 1)...last).any? do |index|
+          line = @list_of_lines[index]
+          next false if line.start_with?("#")
+          words = line.split(/[ \t]+/)
+          is_route = line =~ @route_pattern || (LIST_OF_MATCHER_USING_DIRECTIVES.include?(words[0]) && list_of_matcher_names.include?(words[1]))
+          if line.start_with?("}")
+            route_block_depth = 0 if route_block_depth == depth
+            depth -= 1
+          end
+          is_proxy = line.start_with?("reverse_proxy") && (is_route || route_block_depth > 0)
+          if line.end_with?("{")
+            depth += 1
+            route_block_depth = depth if is_route && route_block_depth.zero?
+          end
+          is_proxy
+        end
+      end
+
+      LIST_OF_MATCHER_USING_DIRECTIVES = %w[reverse_proxy handle handle_path route].freeze
+
+      # The named matchers inside the block that match the path: `@game path
+      # /game/*`, or `@game {` with a `path /game/*` line inside it.
+      def matcher_names_for_the_path(first, last)
+        pending_name = nil
+        ((first + 1)...last).each_with_object([]) do |index, list_of_names|
+          line = @list_of_lines[index]
+          if line =~ /\A(@[A-Za-z0-9_-]+)[ \t]+\{\z/
+            pending_name = Regexp.last_match(1)
+          elsif line.start_with?("}")
+            pending_name = nil
+          elsif line =~ @route_pattern
+            name = line[/\A@[A-Za-z0-9_-]+/]
+            list_of_names << name if name
+            list_of_names << pending_name if pending_name && line.start_with?("path")
+          end
+        end
+      end
+
+      def indexes_of(marker)
+        @list_of_lines.each_index.select { |index| @list_of_lines[index] == marker }
+      end
+
+      def list_of_route_indexes
+        @list_of_route_indexes ||= @list_of_lines.each_index.select { |index| @list_of_lines[index] =~ @route_pattern }
+      end
+    end
+
+    # Reads the live site file over ssh before anything is packed or sent
+    # (--preflight, --dry-run and a deploy), and refuses a route the host
+    # script could not manage between the markers. perform answers the line
+    # it printed.
+    class CheckCaddyRouteBlockOnHost
+      def initialize(config:, ssh_runner:, out: $stdout)
+        @config = config
+        @ssh_runner = ssh_runner
+        @out = out
+      end
+
+      def perform
+        site_file = @config.fetch("site_file")
+        site_text, is_read = @ssh_runner.run("cat #{site_file.shellescape}")
+        raise Refusal, "could not read #{site_file} on #{@config["host"]}: #{site_text.strip[0, 300]}" unless is_read
+        finding = FindCaddyRouteBlockProblems.new(site_text, game: @config.fetch("game"), base_path: @config.fetch("base_path"))
+        list_of_problems = finding.perform
+        if list_of_problems.any?
+          raise Refusal, "#{site_file}: " + list_of_problems.join("; ") +
+                         " (wrap the live route in the markers by hand, with a backup, before deploying)"
+        end
+        line = if finding.first_deploy?
+                 "NOTE  #{site_file} has no #{@config["game"]} route yet; the deploy adds its marker block"
+               else
+                 "PASS  #{site_file} holds the #{@config["game"]} route in exactly one marker block"
+               end
+        @out.puts(line)
+        line
+      end
+    end
+
+    # The host script's own route check, run before the switch: the same rules
+    # as FindCaddyRouteBlockProblems, in awk. It stops the deploy while the
+    # running release is still current.
+    def self.caddy_route_check_script(config)
+      return "" unless config["caddy_block"]
+      game = config.fetch("game")
+      <<~SH
+        awk -v begin_marker=#{caddy_marker(game, "BEGIN").shellescape} -v end_marker=#{caddy_marker(game, "END").shellescape} \\
+          -v route=#{caddy_route_line_pattern(config.fetch("base_path")).shellescape} '
+          function uses_matcher(text,  words) {
+            split(text, words, /[ \t]+/)
+            return words[1] ~ /^(reverse_proxy|handle|handle_path|route)$/ && (words[2] in matcher_names)
+          }
+          { line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+          # First pass: the named matchers in the block that match the path.
+          NR == FNR {
+            if (line == begin_marker) in_block = 1
+            else if (line == end_marker) in_block = 0
+            else if (in_block) {
+              if (line ~ /^@[A-Za-z0-9_-]+[ \t]+[{]$/) { pending = line; sub(/[ \t].*/, "", pending) }
+              else if (line ~ /^[}]/) pending = ""
+              else if (line ~ route) {
+                if (line ~ /^@/) { name = line; sub(/[ \t].*/, "", name); matcher_names[name] = 1 }
+                else if (pending != "" && line ~ /^path[ \t]/) matcher_names[pending] = 1
+              }
+            }
+            next
+          }
+          line == begin_marker { begins++; inside = 1; next }
+          line == end_marker { ends++; if (!inside) misplaced++; inside = 0; next }
+          line ~ /^#/ { next }
+          { for_path = (line ~ route || (inside && uses_matcher(line))) }
+          inside && line ~ /^[}]/ { if (route_depth == depth) route_depth = 0; depth-- }
+          inside && line ~ /^reverse_proxy/ && (for_path || route_depth > 0) { proxies++ }
+          line ~ route { routes++; if (!inside || begins != 1) outside++; else inside_routes++ }
+          inside && line ~ /[{]$/ { depth++; if (for_path && route_depth == 0) route_depth = depth }
+          END {
+            if (begins == 0 && ends == 0 && routes == 0) exit 0
+            if (begins != 1 || ends != 1 || misplaced > 0 || outside > 0 || inside_routes == 0 || proxies == 0) exit 1
+          }' #{config.fetch("site_file").shellescape} #{config.fetch("site_file").shellescape} || {
+          echo "#{config["site_file"]} does not hold the #{game} route in exactly one amber-game-kit #{game} marker block; stopping before any switch" >&2
+          exit 1
+        }
+      SH
+    end
+
+    # The release's wasm as the public URL serves it, fetched over TLS 1.3
+    # with Ruby's Net::HTTP (macOS /usr/bin/curl has no --tlsv1.3; kit issue
+    # #11 item 2), must match the wasm that was packed. ca_file is for specs.
+    class VerifyLiveWasmMatchesRelease
+      # OpenSSL::SSL::TLS1_3_VERSION, which /usr/bin/ruby 2.6's openssl gem
+      # does not define although its LibreSSL speaks TLS 1.3.
+      TLS1_3_VERSION_NUMBER = 0x0304
+      TIMEOUT_SECONDS = 30
+
+      def initialize(url:, expected_sha256:, ca_file: nil)
+        @url = url
+        @expected_sha256 = expected_sha256
+        @ca_file = ca_file
+      end
+
+      def perform
+        live_sha256 = Digest::SHA256.hexdigest(fetch_body)
+        unless live_sha256 == @expected_sha256
+          raise Refusal, "the live wasm at #{@url} has sha256 #{live_sha256}, the release has #{@expected_sha256}"
+        end
+        live_sha256
+      end
+
+      private
+
+      def fetch_body
+        uri = URI(@url)
+        raise Refusal, "#{@url} is not an https URL" unless uri.scheme == "https"
+        http = Net::HTTP.new(uri.host, uri.port)
+        http.use_ssl = true
+        http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+        http.min_version = OpenSSL::SSL.const_defined?(:TLS1_3_VERSION) ? OpenSSL::SSL.const_get(:TLS1_3_VERSION) : TLS1_3_VERSION_NUMBER
+        http.ca_file = @ca_file if @ca_file
+        http.open_timeout = TIMEOUT_SECONDS
+        http.read_timeout = TIMEOUT_SECONDS
+        response = http.start { |connection| connection.get(uri.request_uri, "User-Agent" => PUBLIC_USER_AGENT) }
+        raise Refusal, "#{@url} answered HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
+        response.body.to_s
+      rescue OpenSSL::SSL::SSLError, SystemCallError, IOError, Timeout::Error, SocketError => error
+        raise Refusal, "could not fetch #{@url} over TLS 1.3: #{error.class}: #{error.message[0, 200]}"
       end
     end
 
@@ -193,6 +468,7 @@ module AmberGameKit
       <<~SH
         set -euo pipefail
         echo "#{tar_sha}  /tmp/#{config.fetch("game")}-release.tar.gz" | sha256sum -c -
+        #{caddy_route_check_script(config)}
         #{config["turn_dropin"] ? "test -f /etc/agentc-turn/secret.env || { echo \"/etc/agentc-turn/secret.env is missing (deploy agentc_turn first)\" >&2; exit 1; }" : ""}
         id #{user} >/dev/null 2>&1 || useradd --system --home #{srv} --shell /usr/sbin/nologin #{user}
         mkdir -p #{release_dir}
@@ -277,13 +553,23 @@ if $PROGRAM_NAME == __FILE__
     config = AmberGameKit::Tooling.read_json(File.join(game_root, "config", "deploy.json"))
     ssh = ["ssh", "-i", File.expand_path(config.fetch("ssh_key")), "-o", "BatchMode=yes", config.fetch("host")]
     if arguments.include?("--preflight")
+      is_route_ready = true
+      if config["caddy_block"]
+        begin
+          AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: AmberGameKit::Tooling::RunCommandOnDeployHost.new(config)).perform
+        rescue AmberGameKit::Tooling::Refusal => refusal
+          puts "FAIL  #{refusal.message}"
+          is_route_ready = false
+        end
+      end
       checks = ["set -uo pipefail", "failed=0",
                 "systemctl is-enabled #{config["unit"]} >/dev/null 2>&1 && echo \"PASS  #{config["unit"]} enabled\" || echo \"NOTE  #{config["unit"]} will be installed\"",
                 "readlink -f #{config["srv_dir"]}/current && echo 'PASS  current release present' || echo 'NOTE  first release'",
                 "ufw status | grep -q '^Status: active' && echo 'PASS  ufw active' || { echo 'FAIL  ufw is not active'; failed=1; }",
                 config["tls_port"] ? "[ -s #{config["origin_key"]} ] && echo 'PASS  origin key present' || { echo 'FAIL  origin key missing'; failed=1; }" : "true",
                 "exit $failed"].join("\n")
-      exec(*ssh, "bash", "-c", checks.shellescape)
+      is_host_ready = system(*ssh, "bash", "-c", checks.shellescape)
+      exit(is_route_ready && is_host_ready ? 0 : 1)
     end
     is_dry_run = AmberGameKit::Tooling.take_flag?(arguments, "--dry-run")
     is_chrome_override_allowed = AmberGameKit::Tooling.take_flag?(arguments, "--allow-chrome-override")
@@ -292,6 +578,9 @@ if $PROGRAM_NAME == __FILE__
     AmberGameKit::Tooling::RefuseUnsafeRelease.new(game_root: game_root, config: config, kit_root: AmberGameKit::Tooling::KIT_ROOT,
                                                    commit: commit, is_dry_run: is_dry_run,
                                                    is_chrome_override_allowed: is_chrome_override_allowed).perform
+    if config["caddy_block"]
+      AmberGameKit::Tooling::CheckCaddyRouteBlockOnHost.new(config: config, ssh_runner: AmberGameKit::Tooling::RunCommandOnDeployHost.new(config)).perform
+    end
     list_of_ranges = []
     if config["tls_port"]
       list_of_ranges = File.readlines(File.join(game_root, config.fetch("cloudflare_list"))).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
@@ -336,10 +625,11 @@ if $PROGRAM_NAME == __FILE__
       puts "origin TLS: 1.2 refused, 1.3 accepted"
     end
     wasm_url = config.fetch("public_url").chomp("/") + "/" + config["wasm"].sub(%r{\Aweb/}, "")
-    live, status = Open3.capture2("curl", "-fsS", "--max-time", "30", "--tlsv1.3", "-A", AmberGameKit::Tooling::PUBLIC_USER_AGENT, wasm_url, binmode: true)
     local_sha = Digest::SHA256.file(File.join(game_root, config["wasm"])).hexdigest
-    unless status.success? && Digest::SHA256.hexdigest(live) == local_sha
-      raise AmberGameKit::Tooling::Refusal, "the live wasm at #{wasm_url} does not match #{config["wasm"]} (#{local_sha}); run rollback.rb release if players are affected"
+    begin
+      AmberGameKit::Tooling::VerifyLiveWasmMatchesRelease.new(url: wasm_url, expected_sha256: local_sha).perform
+    rescue AmberGameKit::Tooling::Refusal => refusal
+      raise AmberGameKit::Tooling::Refusal, "#{refusal.message} (#{config["wasm"]}); run rollback.rb release if players are affected"
     end
     puts "live wasm sha256 #{local_sha} verified at #{wasm_url}"
     puts "deployed #{release}: #{config["public_url"]}"
