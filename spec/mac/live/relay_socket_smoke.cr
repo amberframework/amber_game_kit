@@ -32,7 +32,7 @@ socket = opener.open(url) || RelaySocketSmoke.fail("open refused")
 RelaySocketSmoke.fail("not open: #{socket.status}") unless RelaySocketSmoke.wait_until(10.seconds) { socket.open? }
 code = String.build { |text| 4.times { text << "BCDFGHJKLMNPQRSTVWXZ"[Random::Secure.rand(20)] } }
 player_identifier = AmberGameKit::Mac::MakePlayerIdentifier.new.perform
-join = %({"kind":"join","code":"#{code}","player_id":"#{player_identifier}"})
+join = AmberGameKit::Relay::Envelope.new("join", code, player_identifier).to_json
 RelaySocketSmoke.fail("send refused") unless socket.send_text(join)
 STDOUT.puts "sent #{join}"
 list_of_texts = [] of String
