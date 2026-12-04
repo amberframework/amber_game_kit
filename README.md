@@ -88,7 +88,7 @@ One $4 DigitalOcean droplet (1 vCPU, 512 MiB) runs the sample game's relay over 
 | Best droplet (a quiet host) | 600 | 150 |
 
 What sets the limit is the latency tail, not the CPU. At 600 players the relay used about a third of its vCPU. Two things push the p99 past 50 ms:
-- the garbage collector's pauses, about one a second, averaging 20 to 28 ms;
+- the garbage collector's pauses, about one a second, averaging 19 to 28 ms;
 - busy neighbors on the droplet's host.
 
 Memory stays far from the limit: about 170 KiB per player. Each player sends about 3.8 KB a second through the relay and receives about 12.8 KB, so the droplet's 0.5 TB monthly transfer covers about 10,900 player-hours of relay-fed play. Players on direct links cost the relay less.
