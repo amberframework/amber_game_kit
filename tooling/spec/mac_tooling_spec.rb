@@ -189,7 +189,7 @@ describe "build_mac_app" do
   end
 
   def relay_timing
-    { "snapshot_every_ms" => 66, "drive_every_ms" => 100, "drive_keep_alive_ms" => 1000, "wait_for_host_ms" => 60_000,
+    { "snapshot_every_ms" => 66, "input_every_ms" => 100, "input_keep_alive_ms" => 1000, "wait_for_host_ms" => 60_000,
       "party_copy_every_ms" => 30_000 }
   end
 
@@ -223,7 +223,7 @@ describe "build_mac_app" do
     config = AmberGameKit::Tooling::MacAppConfig.new(dir).perform
     source = AmberGameKit::Tooling::MacAppSettingsSource.new(config, AmberGameKit::Tooling::SharedBindings.from_game(dir), relay_settings_for(dir)).perform
     assert_includes source, %(RELAY_SETTINGS = AmberGameKit::Mac::RelaySettings.new(public_url: "https://agentc.consulting/rally/", host: "agentc.consulting", base_path: "/rally/", tls_port: nil, game_identifier: "pocket_rally", max_message_bytes: 61440))
-    assert_includes source, "RELAY_TIMING   = AmberGameKit::Mac::RelayTiming.new(snapshot_every_ms: 66, drive_every_ms: 100, drive_keep_alive_ms: 1000, wait_for_host_ms: 60000, party_copy_every_ms: 30000)"
+    assert_includes source, "RELAY_TIMING   = AmberGameKit::Mac::RelayTiming.new(snapshot_every_ms: 66, input_every_ms: 100, input_keep_alive_ms: 1000, wait_for_host_ms: 60000, party_copy_every_ms: 30000)"
     assert_nil relay_settings_for(relay_game(rally_deploy.merge("public_url" => nil), timing: nil))
     plain = AmberGameKit::Tooling::MacAppSettingsSource.new(config, AmberGameKit::Tooling::SharedBindings.from_game(dir)).perform
     assert_includes plain, "RELAY_SETTINGS = nil.as(AmberGameKit::Mac::RelaySettings?)"
@@ -231,9 +231,12 @@ describe "build_mac_app" do
 
   it "refuses relay settings without timing, with a bad timing value, or with a public_url that is not https://host/path/" do
     assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy, timing: nil)) }
-    assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy, timing: relay_timing.merge("drive_every_ms" => "100"))) }
+    assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy, timing: relay_timing.merge("input_every_ms" => "100"))) }
     assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy, timing: relay_timing.merge("snapshot_ms" => 66))) }
-    ["http://agentc.consulting/rally/", "https://agentc.consulting/rally", "https://agentc.consulting:444/rally/"].each do |url|
+    too_long = "https://agentc.consulting/#{"a" * 177}/"
+    assert_equal 214, too_long.bytesize + 10
+    relay_settings_for(relay_game(rally_deploy.merge("public_url" => too_long.sub("a/", "/"))))
+    ["http://agentc.consulting/rally/", "https://agentc.consulting/rally", "https://agentc.consulting:444/rally/", too_long].each do |url|
       assert_raises(AmberGameKit::Tooling::Refusal) { relay_settings_for(relay_game(rally_deploy.merge("public_url" => url))) }
     end
   end

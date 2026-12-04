@@ -152,7 +152,10 @@ module AmberGameKit
     # come only from parsing public_url: deploy.json's own host is the SSH
     # target and its base_path the relay's internal one.
     class MacRelaySettings
-      LIST_OF_TIMING_KEYS = %w[snapshot_every_ms drive_every_ms drive_keep_alive_ms wait_for_host_ms party_copy_every_ms].freeze
+      LIST_OF_TIMING_KEYS = %w[snapshot_every_ms input_every_ms input_keep_alive_ms wait_for_host_ms party_copy_every_ms].freeze
+      # The longest text the invite QR code holds (version 10, level M, byte mode: AmberGameKit::Invite::MakeQrModules).
+      LONGEST_JOIN_LINK_BYTES = 213
+      JOIN_QUERY_BYTES = "?join=BCDF".bytesize
 
       attr_reader :public_url, :host, :base_path, :tls_port, :game_identifier, :max_message_bytes, :timing_by_key
 
@@ -178,6 +181,9 @@ module AmberGameKit
         uri = URI.parse(@public_url)
         unless uri.scheme == "https" && uri.host.to_s != "" && uri.port == 443 && uri.path.to_s.end_with?("/") && uri.query.nil?
           raise Refusal, "config/deploy.json public_url must be https://host/path/ (default port, path ending in /), not #{@public_url.inspect}"
+        end
+        if @public_url.bytesize + JOIN_QUERY_BYTES > LONGEST_JOIN_LINK_BYTES
+          raise Refusal, "config/deploy.json public_url is #{@public_url.bytesize} bytes; with ?join=CODE it must fit the invite QR code's #{LONGEST_JOIN_LINK_BYTES}"
         end
         @host = uri.host
         @base_path = uri.path
