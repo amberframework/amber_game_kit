@@ -40,12 +40,12 @@
     },
     {
       "formula": "xz",
-      "pkg_version": "5.8.4",
+      "pkg_version": "5.8.5",
       "ghcr_repository": "homebrew/core/xz",
       "bottle_sha256": {
-        "arm64_golden_gate": "b2b5d6523153be05c20bcc51cd358ea3dd1f4bf893748fdedb779ab508ea63ce",
-        "arm64_tahoe": "d291ad2277682238329b0e4d249e5e2c948c4b10cd64dba1963d897330ad88dd",
-        "arm64_sequoia": "c2724c0db0398134694b8366d30d14f4de376115fb54c559c331d5fd0474af76"
+        "arm64_golden_gate": "39fe47cad9e769942d14213adb4a58823a6b71670563a2a4b3d1434f315e222f",
+        "arm64_tahoe": "58830f1135725271937d2a70246d6dfc63dc87212a55d0722709798f9a12686a",
+        "arm64_sequoia": "b0519a63e2489668884ccf7260a35a8357f65c72b44659ef993f424bcdd428bd"
       }
     },
     {
