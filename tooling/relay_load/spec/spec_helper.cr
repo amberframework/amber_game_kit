@@ -60,12 +60,26 @@ class KitRelayForSpec
   getter relay_url : String
   @server : HTTP::Server
 
-  def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new)
+  # *swallows_positions*: a relay that takes every `position` and passes none
+  # on, as one that stalled would, so no later message shows a gap.
+  # *drops_every_nth_position*: a relay that passes positions on but drops
+  # every Nth one it receives (0 drops none), so the next position shows a gap
+  # whatever rate the machine running the spec manages.
+  def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new,
+                 swallows_positions : Bool = false, drops_every_nth_position : Int32 = 0)
     message_kind_set = AmberGameKit::Relay::MessageKindSet.for_game(game_limits)
     @registry = AmberGameKit::Relay::Registry.new(message_kind_set, game_limits, secret_key_base: SECRET_KEY_BASE)
     registry = @registry
+    position_count = Atomic(Int32).new(0)
     handler = HTTP::WebSocketHandler.new do |socket, _context|
-      socket.on_message { |message| KitRelayForSpec.hand_over(registry, socket, message) }
+      socket.on_message do |message|
+        is_a_position = message.includes?(%("kind":"position"))
+        next if swallows_positions && is_a_position
+        if is_a_position && drops_every_nth_position > 0
+          next if (position_count.add(1) + 1) % drops_every_nth_position == 0
+        end
+        KitRelayForSpec.hand_over(registry, socket, message)
+      end
       socket.on_close { registry.release(socket) }
     end
     @server = HTTP::Server.new([handler] of HTTP::Handler)
@@ -126,6 +140,14 @@ class KitRelayForSpec
     getter handshake_samples : Int32 = -1
     getter screens : Int32 = -1
     getter screens_on_channel : Int32 = -1
+    getter messages_lost : Int32 = -1
+    getter messages_undelivered : Int32 = -1
+    getter phones_gone : Int32 = -1
+    getter games_with_lost_messages : Int32 = -1
+    getter delivery_p99_ms : Float64 = -1.0
+    getter delivery_samples : Int32 = -1
+    getter measured_from_unix_s : Float64 = -1.0
+    getter measured_to_unix_s : Float64 = -1.0
   end
 
   # Waits until the block is true or *timeout* passes.

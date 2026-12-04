@@ -77,6 +77,26 @@ The relay's limits live in the `game_limits:` section of `relay/config/environme
 | `reopen_token_lifetime_hours` | 12 | how long a host's reopen token stays good |
 | `seat_token_lifetime_hours` | 168 | how long a seat token stays good; pages keep a seat until the expiry its token carries |
 
+### Players per $4 droplet
+
+One $4 DigitalOcean droplet (1 vCPU, 512 MiB) runs the sample game's relay over WebSockets on TLS 1.3. We tested it for 10 minutes at each player count, with every message going through the relay (no direct links). The pass rule: p99 delivery at or under 50 ms, and no message lost.
+
+| | Players | Rooms of 4 |
+|---|---:|---:|
+| Held on every droplet we measured (6 of 6) | **200** | 50 |
+| Median droplet | 300 | 75 |
+| Best droplet (a quiet host) | 600 | 150 |
+
+What sets the limit is the latency tail, not the CPU. At 600 players the relay used about a third of its vCPU. Two things push the p99 past 50 ms:
+- the garbage collector's pauses, about one a second, averaging 19 to 28 ms;
+- busy neighbors on the droplet's host.
+
+Memory stays far from the limit: about 170 KiB per player. Each player sends about 3.8 KB a second through the relay and receives about 12.8 KB, so the droplet's 0.5 TB monthly transfer covers about 10,900 player-hours of relay-fed play. Players on direct links cost the relay less.
+
+The default `max_active_games` of 60 (240 players) sits between the guaranteed and the median figure. Raise it only on a bigger droplet, or after measuring yours with `tooling/relay_load`.
+
+Method, raw data and every table: amberframework/amber, `benchmarks/digitalocean/round28/AC5/RESULTS.md`.
+
 Making your own game? Read **[Your first co-op browser game](docs/guide.md)**.
 
 ## How a game fits together
