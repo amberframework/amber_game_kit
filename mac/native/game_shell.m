@@ -18,6 +18,7 @@
 #include <libproc.h>
 #include <stdatomic.h>
 #include <os/lock.h>
+#include <pthread.h>
 
 #define MAX_FRAMES_IN_FLIGHT 3
 #define VERTEX_CAPACITY 65536
@@ -153,6 +154,118 @@ static double gWorkSamples[WORK_SAMPLE_CAPACITY];
 static int32_t gWorkSampleCount = 0;
 static NSString *gRecordingPath = nil;
 static CVPixelBufferRef gLastRecordedFrame = NULL;
+
+// --- Pool diagnostics (build_mac_app.rb --pool-diagnostics) ---
+// The GK8/GK8M2 crash is objc_autoreleasePoolPop faulting at 0x10 as the
+// frame tick pops its pool. These checks abort with the step that broke the
+// tick pool: a reentered tick, a pool token that changed, or the tick pool
+// popped from under the tick (its page no longer holds the boundary).
+#ifdef GAME_SHELL_POOL_DIAGNOSTICS
+#include <execinfo.h>
+#include <pthread.h>
+void *objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void *token);
+static int gTickDepth = 0;
+static int64_t gTickNumber = 0;
+static const char *gTickStep = "idle";
+static void *gTickToken = NULL;
+static void pool_diagnostic_fail(const char *what) {
+  fprintf(stderr, "game_shell pool diagnostic: %s (tick %lld, step %s, depth %d, token %p)\n", what, (long long)gTickNumber, gTickStep, gTickDepth, gTickToken);
+  void *frames[96];
+  int count = backtrace(frames, 96);
+  backtrace_symbols_fd(frames, count, 2);
+  // _exit, not abort: a crash report makes the next launch stop on AppKit's reopen-windows alert.
+  _exit(134);
+}
+// The pool page holding token (objc4 AutoreleasePoolPage: 16-byte magic, then next, then thread).
+static BOOL pool_page_holds(void *token) {
+  static const uint32_t magic[4] = { 0xA1A1A1A1, 0x4F545541 /* AUTO */, 0x454C4552 /* RELE */, 0x21455341 /* ASE! */ };
+  // The smallest page size first: a 16 KiB-aligned base can be another pool page.
+  uintptr_t sizes[2] = { 4096, 16384 };
+  for (int i = 0; i < 2; i++) {
+    uintptr_t base = (uintptr_t)token & ~(sizes[i] - 1);
+    if (memcmp((const void *)base, magic, sizeof(magic)) != 0) continue;
+    if ((uintptr_t)token < base + 0x38) continue;
+    uintptr_t next = *(uintptr_t *)(base + 16);
+    pthread_t thread = *(pthread_t *)(base + 24);
+    if (thread != pthread_self()) return NO;
+    return next > (uintptr_t)token && *(void **)token == NULL;
+  }
+  return NO;
+}
+static void pool_check(const char *step) {
+  if (gTickDepth == 0) return;
+  gTickStep = step;
+  if (!pthread_main_np()) pool_diagnostic_fail("the frame is running on a thread other than the main thread");
+  if (!pool_page_holds(gTickToken)) pool_diagnostic_fail("the tick pool was popped from under the tick");
+}
+#define POOL_CHECK(step) pool_check(step)
+
+// A fault while the tick pool pops: name the object being released. In
+// AutoreleasePoolPage::releaseUntil the entry being released is in x21 and
+// objc_release runs frameless, so x21 still holds it at the fault. With
+// MallocStackLogging=1 in the app's environment, malloc_history prints that
+// block's allocation and free stacks before the process exits.
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <dlfcn.h>
+#include <malloc/malloc.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+extern char **environ;
+static void print_symbol(const char *label, uintptr_t address) {
+  Dl_info info;
+  if (dladdr((void *)address, &info) && info.dli_sname) fprintf(stderr, "  %s 0x%lx %s+%ld (%s)\n", label, (unsigned long)address, info.dli_sname, (long)(address - (uintptr_t)info.dli_saddr), info.dli_fname);
+  else fprintf(stderr, "  %s 0x%lx\n", label, (unsigned long)address);
+}
+static void print_block(const char *label, uintptr_t address) {
+  uint64_t words[6] = { 0 };
+  mach_vm_size_t got = 0;
+  kern_return_t status = mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)address, sizeof(words), (mach_vm_address_t)words, &got);
+  fprintf(stderr, "  %s 0x%lx: %s words %016llx %016llx %016llx %016llx %016llx %016llx malloc_size %zu\n", label, (unsigned long)address,
+          status == KERN_SUCCESS ? "readable" : "unreadable", words[0], words[1], words[2], words[3], words[4], words[5],
+          status == KERN_SUCCESS ? malloc_size((const void *)address) : 0);
+}
+static void run_malloc_history(uintptr_t address) {
+  if (!getenv("MallocStackLogging") || address < 4096) return;
+  char pid[32], block[32];
+  snprintf(pid, sizeof(pid), "%d", getpid());
+  snprintf(block, sizeof(block), "0x%lx", (unsigned long)address);
+  char *arguments[] = { "/usr/bin/malloc_history", pid, "-fullStacks", block, NULL };
+  pid_t child = 0;
+  if (posix_spawn(&child, arguments[0], NULL, NULL, arguments, environ) == 0) { int status = 0; waitpid(child, &status, 0); }
+}
+static void pool_fault_handler(int signal_number, siginfo_t *info, void *context) {
+  ucontext_t *uc = context;
+  fprintf(stderr, "game_shell pool diagnostic: signal %d at address %p (tick %lld, step %s, depth %d)\n", signal_number, info->si_addr,
+          (long long)gTickNumber, gTickStep, gTickDepth);
+  print_symbol("pc", (uintptr_t)uc->uc_mcontext->__ss.__pc);
+  print_symbol("lr", (uintptr_t)uc->uc_mcontext->__ss.__lr);
+  for (int i = 0; i < 29; i++) fprintf(stderr, "  x%d=0x%llx%s", i, uc->uc_mcontext->__ss.__x[i], i % 4 == 3 ? "\n" : "");
+  fprintf(stderr, "\n");
+  uintptr_t released = (uintptr_t)uc->uc_mcontext->__ss.__x[21];
+  print_block("x21 (entry being released)", released);
+  print_block("x0", (uintptr_t)uc->uc_mcontext->__ss.__x[0]);
+  void *frames[64];
+  int count = backtrace(frames, 64);
+  backtrace_symbols_fd(frames, count, 2);
+  run_malloc_history(released);
+  fflush(stderr);
+  _exit(139);
+}
+static void install_pool_fault_handler(void) {
+  struct sigaction action;
+  memset(&action, 0, sizeof(action));
+  action.sa_sigaction = pool_fault_handler;
+  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGSEGV, &action, NULL);
+  sigaction(SIGBUS, &action, NULL);
+}
+#else
+#define POOL_CHECK(step) ((void)0)
+#endif
 
 @interface GameShell (Letterbox)
 - (NSRect)letterboxIn:(NSRect)bounds;
@@ -598,7 +711,23 @@ dispatch_sync(self.recordQueue, ^{
 }
 
 - (void)tick:(NSTimer *)timer {
+#ifdef GAME_SHELL_POOL_DIAGNOSTICS
+  if (gTickDepth != 0) pool_diagnostic_fail("the frame tick was entered again inside a tick");
+  void *token = objc_autoreleasePoolPush();
+  gTickToken = token;
+  gTickDepth = 1;
+  gTickNumber += 1;
+  POOL_CHECK("tick start");
+  [self tickOnce];
+  POOL_CHECK("tick end");
+  if (token != gTickToken) pool_diagnostic_fail("the tick pool token changed across the frame");
+  gTickDepth = 0;
+  gTickStep = "pop";
+  objc_autoreleasePoolPop(token);
+  gTickStep = "idle";
+#else
   @autoreleasepool { [self tickOnce]; }
+#endif
 }
 
 - (void)tickOnce {
@@ -610,10 +739,20 @@ dispatch_sync(self.recordQueue, ^{
   gBufferIndex = (gBufferIndex + 1) % MAX_FRAMES_IN_FLIGHT;
   gVertexCount = 0;
   CFTimeInterval workStartedAt = CACurrentMediaTime();
+  POOL_CHECK("before keys");
   deliver_pending_keys();
+  POOL_CHECK("after keys");
   self.callbacks.frame(self.callbacks.data, elapsedMs);
+  // The game's frame must come back on the main thread (a Crystal runtime that moves fibers
+  // between threads would resume it elsewhere: the GK8M2 pool crash). Stop with the cause named.
+  if (!pthread_main_np()) {
+    fprintf(stderr, "game_shell: the game's frame returned on a thread other than the main thread; build with tooling/build_mac_app.rb (-Dwithout_mt)\n");
+    abort();
+  }
+  POOL_CHECK("after the game frame");
   gMouse.click_count = 0;
   [self render];
+  POOL_CHECK("after render");
   if (gWorkSampleCount < WORK_SAMPLE_CAPACITY) gWorkSamples[gWorkSampleCount++] = (CACurrentMediaTime() - workStartedAt) * 1000.0;
   // The interval since the last frame, kept here in a fixed buffer so measuring it never grows the game's heap.
   if (elapsedMs > 0.0) add_sample(&gIntervalSamples, elapsedMs);
@@ -754,6 +893,9 @@ void game_shell_run(const GameShellSettings *settings, const GameShellCallbacks 
     gShell = [[GameShell alloc] init];
     gShell.settings = *settings;
     gShell.callbacks = *callbacks;
+#ifdef GAME_SHELL_POOL_DIAGNOSTICS
+    install_pool_fault_handler(); // after Crystal installed its own segfault handler
+#endif
     if (![gShell buildMetal]) exit(1);
     [gShell buildMenu];
     [gShell buildWindow];
@@ -767,6 +909,7 @@ void game_shell_run(const GameShellSettings *settings, const GameShellCallbacks 
 }
 
 void game_shell_submit_triangles(const GameShellVertex *list, int32_t count) {
+  POOL_CHECK("entering submit_triangles");
   if (count > VERTEX_CAPACITY) count = VERTEX_CAPACITY;
   if (count < 0) count = 0;
   memcpy(gShell.vertexBuffers[gBufferIndex].contents, list, sizeof(GameShellVertex) * count);
@@ -774,17 +917,20 @@ void game_shell_submit_triangles(const GameShellVertex *list, int32_t count) {
 }
 
 void game_shell_set_hud_text(const char *utf8, int32_t line) {
+  POOL_CHECK("entering set_hud_text");
   if (line < 0 || line >= GAME_SHELL_HUD_LINES) return;
   NSString *text = [NSString stringWithUTF8String:utf8 ?: ""];
   if (![text isEqualToString:gHudLines[line]]) { gHudLines[line] = text; gHudChanged = YES; }
 }
 
 void game_shell_keyboard_snapshot(GameShellKeyboard *out) {
+  POOL_CHECK("entering keyboard_snapshot");
   *out = gKeyboard;
   out->is_window_key = gShell.window.isKeyWindow ? 1 : 0;
 }
 
 int32_t game_shell_controller_snapshot(int32_t slot, GameShellController *out) {
+  POOL_CHECK("entering controller_snapshot");
   memset(out, 0, sizeof(*out));
   if (slot < 0 || slot >= GAME_SHELL_CONTROLLER_SLOTS) return 0;
   id entry = gShell.controllerSlots[slot];
@@ -826,12 +972,14 @@ void game_shell_counters(GameShellCounters *out) {
 void game_shell_quit(void) { gIsQuitRequested = YES; }
 
 int64_t game_shell_resident_bytes(void) {
+  POOL_CHECK("entering resident_bytes (after GC.collect)");
   struct rusage_info_v4 usage;
   if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage) != 0) return -1;
   return (int64_t)usage.ri_phys_footprint;
 }
 
 int32_t game_shell_session_locked(void) {
+  POOL_CHECK("entering session_locked");
   CFDictionaryRef session = CGSessionCopyCurrentDictionary();
   if (!session) return 0;
   CFBooleanRef locked = CFDictionaryGetValue(session, CFSTR("CGSSessionScreenIsLocked"));
@@ -852,6 +1000,7 @@ int32_t game_shell_frame_work_samples(double *out, int32_t capacity) {
 }
 
 static void post_key(uint16_t key_code, int32_t is_down, BOOL is_timed) {
+  POOL_CHECK("entering post_key");
   NSEvent *event = [NSEvent keyEventWithType:(is_down ? NSEventTypeKeyDown : NSEventTypeKeyUp)
                                     location:NSZeroPoint modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime]
                                 windowNumber:gShell.window.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
@@ -872,11 +1021,13 @@ void game_shell_playtest_mark_response(void) {
 }
 
 int32_t game_shell_playtest_add_simulated_controller(void) {
+  POOL_CHECK("entering add_simulated_controller");
   GCController *controller = [GCController controllerWithExtendedGamepad];
   return [gShell placeController:controller];
 }
 
 void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellSimulatedControllerValues *values) {
+  POOL_CHECK("entering set_simulated_controller");
   if (slot < 0 || slot >= GAME_SHELL_CONTROLLER_SLOTS) return;
   id entry = gShell.controllerSlots[slot];
   if (entry == [NSNull null]) return;
@@ -888,9 +1039,9 @@ void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellS
 }
 
 // A simulated controller the playtest unplugs stays referenced until the app
-// quits: the GameController framework keeps working with a simulated
-// controller after its last outside reference goes, so freeing it early
-// corrupted memory a few seconds later (GK8 runs at 538701e).
+// quits. GK8 kept it on the belief that freeing it caused the pool crash at
+// 538701e; GK8M2 found the cause elsewhere (the main fiber moving threads,
+// see run_game_shell.cr), and the retain stays as a harmless, bounded hold.
 //
 // Crash-fix proof harness (GK8 code review 2, MINOR 1): building with
 // -DGAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE (build_mac_app.rb
@@ -900,6 +1051,7 @@ void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellS
 static NSMutableArray<GCController *> *gRetiredControllers = nil;
 
 void game_shell_playtest_remove_controller(int32_t slot) {
+  POOL_CHECK("entering remove_controller");
   if (slot < 0 || slot >= GAME_SHELL_CONTROLLER_SLOTS) return;
   id entry = gShell.controllerSlots[slot];
   if (entry == [NSNull null]) return;

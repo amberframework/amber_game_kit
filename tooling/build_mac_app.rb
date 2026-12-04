@@ -24,6 +24,9 @@
 #   --address-sanitizer
 #                     diagnostic: the shim and the link use AddressSanitizer; the runtime is copied into
 #                     the app; never signed or notarized
+#   --pool-diagnostics
+#                     diagnostic: the shim checks the frame tick's autorelease pool at every step and
+#                     aborts naming the step that broke it (GK8M2 pool crash); never signed or notarized
 #
 # Everything game-specific comes from the game's config/mac_app.json:
 #   bundle_identifier, display_name, executable_name, crystal_module, version, build_number,
@@ -318,6 +321,10 @@ module AmberGameKit
       ASAN_LIBRARY = "@rpath/libclang_rt.asan_osx_dynamic.dylib".freeze
       SIGN_PROBE_SECONDS = 20
       LIST_OF_STEPS = %w[build sign notarize all].freeze
+      # The single-thread scheduler: under execution contexts the monitor thread can move the main
+      # fiber, AppKit's frames and all, to a pool thread during a Fiber.syscall (GK8M2 pool crash).
+      # src/amber_game_kit/mac/run_game_shell.cr refuses to compile without it.
+      MAC_RUNTIME_FLAGS = %w[-Dwithout_mt].freeze
 
       def initialize(list_of_arguments, kit_root: KIT_ROOT)
         arguments = list_of_arguments.dup
@@ -326,6 +333,7 @@ module AmberGameKit
         @list_of_diagnostics = []
         @list_of_diagnostics << "release_unplugged_controllers_at_once" if Tooling.take_flag?(arguments, "--release-unplugged-controllers-at-once")
         @list_of_diagnostics << "address_sanitizer" if Tooling.take_flag?(arguments, "--address-sanitizer")
+        @list_of_diagnostics << "pool_diagnostics" if Tooling.take_flag?(arguments, "--pool-diagnostics")
         @step = arguments.shift || (@is_unsigned || !@list_of_diagnostics.empty? ? "build" : "all")
         raise Refusal, "unknown step or option #{@step}: #{LIST_OF_STEPS.join(", ")}, --unsigned, --game-root DIR" unless LIST_OF_STEPS.include?(@step)
         raise Refusal, "unexpected #{arguments.join(" ")}" unless arguments.empty?
@@ -424,7 +432,7 @@ module AmberGameKit
         relay_settings = MacRelaySettings.from_game(@game_root, @config)
         File.write(File.join(BUILD_FOLDER, "mac_app_settings.cr"), MacAppSettingsSource.new(@config, bindings, relay_settings).perform)
         link_flags = (list_of_shim_objects + (@list_of_diagnostics.include?("address_sanitizer") ? ["-fsanitize=address"] : [])).join(" ")
-        link_output = run("crystal-alpha", "build", @config.entry_point, "--release", "-Dmacos", "-o", binary_path,
+        link_output = run("crystal-alpha", "build", @config.entry_point, "--release", "-Dmacos", *MAC_RUNTIME_FLAGS, "-o", binary_path,
                           "--link-flags", link_flags, env: { "MACOSX_DEPLOYMENT_TARGET" => @config.minimum_macos })
         raise Refusal, "the build printed warnings:\n#{link_output}" unless link_output.strip.empty?
         check_minimum_macos(binary_path)
@@ -439,7 +447,7 @@ module AmberGameKit
           "relay_routes" => relay_settings ? relay_settings.list_of_routes : [], "minos" => @config.minimum_macos,
           "linked_libraries" => list_of_libraries, "binary_sha256" => Digest::SHA256.file(binary_path).hexdigest,
           "keyboard_bindings" => bindings.empty? ? "page layer defaults" : "config/bindings.json",
-          "signed" => false, "diagnostic_options" => @list_of_diagnostics)
+          "signed" => false, "diagnostic_options" => @list_of_diagnostics, "runtime_flags" => MAC_RUNTIME_FLAGS)
         @receipt["unsigned_by_request"] = true if @is_unsigned
         puts "Built #{File.join(@game_root, app_path)}#{diagnostic? ? " (diagnostic: #{@list_of_diagnostics.join(", ")})" : ""}"
       end
@@ -452,6 +460,7 @@ module AmberGameKit
         flags = []
         flags << "-DGAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE" if @list_of_diagnostics.include?("release_unplugged_controllers_at_once")
         flags << "-fsanitize=address" if @list_of_diagnostics.include?("address_sanitizer")
+        flags << "-DGAME_SHELL_POOL_DIAGNOSTICS" if @list_of_diagnostics.include?("pool_diagnostics")
         flags
       end
 
