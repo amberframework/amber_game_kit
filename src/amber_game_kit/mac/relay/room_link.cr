@@ -164,7 +164,7 @@ module AmberGameKit::Mac
     # The room's world becomes this Mac's: answers whether the game adopted it.
     def adopt_room_world(kind : String, world_identifier : String, world_json : String) : Bool
       @role = RoomRole::Host
-      adoption = BuildRoomWorldAdoption.new(world_identifier, world_json, @party_copy).perform
+      adoption = Bridge::RoomWorldAdoption.new(world_identifier, world_json, @party_copy)
       outcome = @room_game.adopt_room_world(adoption)
       @adoption_outcome = outcome
       if outcome.refused?
