@@ -195,6 +195,69 @@ static void pool_check(const char *step) {
   if (!pool_page_holds(gTickToken)) pool_diagnostic_fail("the tick pool was popped from under the tick");
 }
 #define POOL_CHECK(step) pool_check(step)
+
+// A fault while the tick pool pops: name the object being released. In
+// AutoreleasePoolPage::releaseUntil the entry being released is in x21 and
+// objc_release runs frameless, so x21 still holds it at the fault. With
+// MallocStackLogging=1 in the app's environment, malloc_history prints that
+// block's allocation and free stacks before the process exits.
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <dlfcn.h>
+#include <malloc/malloc.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+extern char **environ;
+static void print_symbol(const char *label, uintptr_t address) {
+  Dl_info info;
+  if (dladdr((void *)address, &info) && info.dli_sname) fprintf(stderr, "  %s 0x%lx %s+%ld (%s)\n", label, (unsigned long)address, info.dli_sname, (long)(address - (uintptr_t)info.dli_saddr), info.dli_fname);
+  else fprintf(stderr, "  %s 0x%lx\n", label, (unsigned long)address);
+}
+static void print_block(const char *label, uintptr_t address) {
+  uint64_t words[6] = { 0 };
+  mach_vm_size_t got = 0;
+  kern_return_t status = mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)address, sizeof(words), (mach_vm_address_t)words, &got);
+  fprintf(stderr, "  %s 0x%lx: %s words %016llx %016llx %016llx %016llx %016llx %016llx malloc_size %zu\n", label, (unsigned long)address,
+          status == KERN_SUCCESS ? "readable" : "unreadable", words[0], words[1], words[2], words[3], words[4], words[5],
+          status == KERN_SUCCESS ? malloc_size((const void *)address) : 0);
+}
+static void run_malloc_history(uintptr_t address) {
+  if (!getenv("MallocStackLogging") || address < 4096) return;
+  char pid[32], block[32];
+  snprintf(pid, sizeof(pid), "%d", getpid());
+  snprintf(block, sizeof(block), "0x%lx", (unsigned long)address);
+  char *arguments[] = { "/usr/bin/malloc_history", pid, "-fullStacks", block, NULL };
+  pid_t child = 0;
+  if (posix_spawn(&child, arguments[0], NULL, NULL, arguments, environ) == 0) { int status = 0; waitpid(child, &status, 0); }
+}
+static void pool_fault_handler(int signal_number, siginfo_t *info, void *context) {
+  ucontext_t *uc = context;
+  fprintf(stderr, "game_shell pool diagnostic: signal %d at address %p (tick %lld, step %s, depth %d)\n", signal_number, info->si_addr,
+          (long long)gTickNumber, gTickStep, gTickDepth);
+  print_symbol("pc", (uintptr_t)uc->uc_mcontext->__ss.__pc);
+  print_symbol("lr", (uintptr_t)uc->uc_mcontext->__ss.__lr);
+  for (int i = 0; i < 29; i++) fprintf(stderr, "  x%d=0x%llx%s", i, uc->uc_mcontext->__ss.__x[i], i % 4 == 3 ? "\n" : "");
+  fprintf(stderr, "\n");
+  uintptr_t released = (uintptr_t)uc->uc_mcontext->__ss.__x[21];
+  print_block("x21 (entry being released)", released);
+  print_block("x0", (uintptr_t)uc->uc_mcontext->__ss.__x[0]);
+  void *frames[64];
+  int count = backtrace(frames, 64);
+  backtrace_symbols_fd(frames, count, 2);
+  run_malloc_history(released);
+  fflush(stderr);
+  _exit(139);
+}
+static void install_pool_fault_handler(void) {
+  struct sigaction action;
+  memset(&action, 0, sizeof(action));
+  action.sa_sigaction = pool_fault_handler;
+  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGSEGV, &action, NULL);
+  sigaction(SIGBUS, &action, NULL);
+}
 #else
 #define POOL_CHECK(step) ((void)0)
 #endif
@@ -819,6 +882,9 @@ void game_shell_run(const GameShellSettings *settings, const GameShellCallbacks 
     gShell = [[GameShell alloc] init];
     gShell.settings = *settings;
     gShell.callbacks = *callbacks;
+#ifdef GAME_SHELL_POOL_DIAGNOSTICS
+    install_pool_fault_handler(); // after Crystal installed its own segfault handler
+#endif
     if (![gShell buildMetal]) exit(1);
     [gShell buildMenu];
     [gShell buildWindow];
