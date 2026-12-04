@@ -173,7 +173,8 @@ static void pool_diagnostic_fail(const char *what) {
   void *frames[96];
   int count = backtrace(frames, 96);
   backtrace_symbols_fd(frames, count, 2);
-  abort();
+  // _exit, not abort: a crash report makes the next launch stop on AppKit's reopen-windows alert.
+  _exit(134);
 }
 // The pool page holding token (objc4 AutoreleasePoolPage: 16-byte magic, then next, then thread).
 static BOOL pool_page_holds(void *token) {
