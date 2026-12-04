@@ -70,36 +70,36 @@ jobs:
           crystal-alpha tool format --check src spec tooling/relay_load sample_game/src sample_game/spec sample_game/mac
           sample_game/relay/src sample_game/relay/config sample_game/relay/spec
 
-mac-target:
-  name: Mac target (shell specs, sample game Mac app, unsigned)
-  runs-on: macos-26
-  timeout-minutes: 30
-  steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: ./.github/actions/kit-toolchain
-    - name: Install the kit's shards
-      run: minecart install --frozen
-    - name: Mac shell specs
-      run: crystal-alpha spec spec/mac
-    - name: Sample game Mac specs
-      working-directory: sample_game
-      run: |
-        minecart install --frozen
-        crystal-alpha spec spec/mac
-    # build_mac_app.rb refuses a tree with any change or untracked file, so
-    # the receipt names exactly the commit that was built.
-    - name: Build the sample game's Mac app (unsigned)
-      working-directory: sample_game
-      run: |
-        git status --porcelain
-        /usr/bin/ruby ../tooling/build_mac_app.rb --unsigned
-        otool -L "build/mac/Sample Game.app/Contents/MacOS/sample_game"
-    - name: Upload the build receipt
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: sample-game-mac-build-receipt
-        path: sample_game/build/mac/BUILD_RECEIPT.json
-        if-no-files-found: error
+  mac-target:
+    name: Mac target (shell specs, sample game Mac app, unsigned)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/kit-toolchain
+      - name: Install the kit's shards
+        run: minecart install --frozen
+      - name: Mac shell specs
+        run: crystal-alpha spec spec/mac
+      - name: Sample game Mac specs
+        working-directory: sample_game
+        run: |
+          minecart install --frozen
+          crystal-alpha spec spec/mac
+      # build_mac_app.rb refuses a tree with any change or untracked file, so
+      # the receipt names exactly the commit that was built.
+      - name: Build the sample game's Mac app (unsigned)
+        working-directory: sample_game
+        run: |
+          git status --porcelain
+          /usr/bin/ruby ../tooling/build_mac_app.rb --unsigned
+          otool -L "build/mac/Sample Game.app/Contents/MacOS/sample_game"
+      - name: Upload the build receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sample-game-mac-build-receipt
+          path: sample_game/build/mac/BUILD_RECEIPT.json
+          if-no-files-found: error
 
   sample-game:
     name: Sample game build, 3-minute playtest, budget (hosted)
