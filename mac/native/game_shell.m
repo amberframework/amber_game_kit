@@ -154,6 +154,51 @@ static int32_t gWorkSampleCount = 0;
 static NSString *gRecordingPath = nil;
 static CVPixelBufferRef gLastRecordedFrame = NULL;
 
+// --- Pool diagnostics (build_mac_app.rb --pool-diagnostics) ---
+// The GK8/GK8M2 crash is objc_autoreleasePoolPop faulting at 0x10 as the
+// frame tick pops its pool. These checks abort with the step that broke the
+// tick pool: a reentered tick, a pool token that changed, or the tick pool
+// popped from under the tick (its page no longer holds the boundary).
+#ifdef GAME_SHELL_POOL_DIAGNOSTICS
+#include <execinfo.h>
+#include <pthread.h>
+void *objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void *token);
+static int gTickDepth = 0;
+static int64_t gTickNumber = 0;
+static const char *gTickStep = "idle";
+static void *gTickToken = NULL;
+static void pool_diagnostic_fail(const char *what) {
+  fprintf(stderr, "game_shell pool diagnostic: %s (tick %lld, step %s, depth %d, token %p)\n", what, (long long)gTickNumber, gTickStep, gTickDepth, gTickToken);
+  void *frames[96];
+  int count = backtrace(frames, 96);
+  backtrace_symbols_fd(frames, count, 2);
+  abort();
+}
+// The pool page holding token (objc4 AutoreleasePoolPage: 16-byte magic, then next, then thread).
+static BOOL pool_page_holds(void *token) {
+  static const uint32_t magic[4] = { 0xA1A1A1A1, 0x4F545541 /* AUTO */, 0x454C4552 /* RELE */, 0x21455341 /* ASE! */ };
+  uintptr_t sizes[2] = { 16384, 4096 };
+  for (int i = 0; i < 2; i++) {
+    uintptr_t base = (uintptr_t)token & ~(sizes[i] - 1);
+    if (memcmp((const void *)base, magic, sizeof(magic)) != 0) continue;
+    uintptr_t next = *(uintptr_t *)(base + 16);
+    pthread_t thread = *(pthread_t *)(base + 24);
+    if (thread != pthread_self()) return NO;
+    return next > (uintptr_t)token && *(void **)token == NULL;
+  }
+  return NO;
+}
+static void pool_check(const char *step) {
+  if (gTickDepth == 0) return;
+  gTickStep = step;
+  if (!pool_page_holds(gTickToken)) pool_diagnostic_fail("the tick pool was popped from under the tick");
+}
+#define POOL_CHECK(step) pool_check(step)
+#else
+#define POOL_CHECK(step) ((void)0)
+#endif
+
 @interface GameShell (Letterbox)
 - (NSRect)letterboxIn:(NSRect)bounds;
 @end
@@ -598,7 +643,23 @@ dispatch_sync(self.recordQueue, ^{
 }
 
 - (void)tick:(NSTimer *)timer {
+#ifdef GAME_SHELL_POOL_DIAGNOSTICS
+  if (gTickDepth != 0) pool_diagnostic_fail("the frame tick was entered again inside a tick");
+  void *token = objc_autoreleasePoolPush();
+  gTickToken = token;
+  gTickDepth = 1;
+  gTickNumber += 1;
+  POOL_CHECK("tick start");
+  [self tickOnce];
+  POOL_CHECK("tick end");
+  if (token != gTickToken) pool_diagnostic_fail("the tick pool token changed across the frame");
+  gTickDepth = 0;
+  gTickStep = "pop";
+  objc_autoreleasePoolPop(token);
+  gTickStep = "idle";
+#else
   @autoreleasepool { [self tickOnce]; }
+#endif
 }
 
 - (void)tickOnce {
@@ -610,10 +671,14 @@ dispatch_sync(self.recordQueue, ^{
   gBufferIndex = (gBufferIndex + 1) % MAX_FRAMES_IN_FLIGHT;
   gVertexCount = 0;
   CFTimeInterval workStartedAt = CACurrentMediaTime();
+  POOL_CHECK("before keys");
   deliver_pending_keys();
+  POOL_CHECK("after keys");
   self.callbacks.frame(self.callbacks.data, elapsedMs);
+  POOL_CHECK("after the game frame");
   gMouse.click_count = 0;
   [self render];
+  POOL_CHECK("after render");
   if (gWorkSampleCount < WORK_SAMPLE_CAPACITY) gWorkSamples[gWorkSampleCount++] = (CACurrentMediaTime() - workStartedAt) * 1000.0;
   // The interval since the last frame, kept here in a fixed buffer so measuring it never grows the game's heap.
   if (elapsedMs > 0.0) add_sample(&gIntervalSamples, elapsedMs);
@@ -767,6 +832,7 @@ void game_shell_run(const GameShellSettings *settings, const GameShellCallbacks 
 }
 
 void game_shell_submit_triangles(const GameShellVertex *list, int32_t count) {
+  POOL_CHECK("entering submit_triangles");
   if (count > VERTEX_CAPACITY) count = VERTEX_CAPACITY;
   if (count < 0) count = 0;
   memcpy(gShell.vertexBuffers[gBufferIndex].contents, list, sizeof(GameShellVertex) * count);
@@ -774,17 +840,20 @@ void game_shell_submit_triangles(const GameShellVertex *list, int32_t count) {
 }
 
 void game_shell_set_hud_text(const char *utf8, int32_t line) {
+  POOL_CHECK("entering set_hud_text");
   if (line < 0 || line >= GAME_SHELL_HUD_LINES) return;
   NSString *text = [NSString stringWithUTF8String:utf8 ?: ""];
   if (![text isEqualToString:gHudLines[line]]) { gHudLines[line] = text; gHudChanged = YES; }
 }
 
 void game_shell_keyboard_snapshot(GameShellKeyboard *out) {
+  POOL_CHECK("entering keyboard_snapshot");
   *out = gKeyboard;
   out->is_window_key = gShell.window.isKeyWindow ? 1 : 0;
 }
 
 int32_t game_shell_controller_snapshot(int32_t slot, GameShellController *out) {
+  POOL_CHECK("entering controller_snapshot");
   memset(out, 0, sizeof(*out));
   if (slot < 0 || slot >= GAME_SHELL_CONTROLLER_SLOTS) return 0;
   id entry = gShell.controllerSlots[slot];
@@ -826,12 +895,14 @@ void game_shell_counters(GameShellCounters *out) {
 void game_shell_quit(void) { gIsQuitRequested = YES; }
 
 int64_t game_shell_resident_bytes(void) {
+  POOL_CHECK("entering resident_bytes (after GC.collect)");
   struct rusage_info_v4 usage;
   if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage) != 0) return -1;
   return (int64_t)usage.ri_phys_footprint;
 }
 
 int32_t game_shell_session_locked(void) {
+  POOL_CHECK("entering session_locked");
   CFDictionaryRef session = CGSessionCopyCurrentDictionary();
   if (!session) return 0;
   CFBooleanRef locked = CFDictionaryGetValue(session, CFSTR("CGSSessionScreenIsLocked"));
@@ -852,6 +923,7 @@ int32_t game_shell_frame_work_samples(double *out, int32_t capacity) {
 }
 
 static void post_key(uint16_t key_code, int32_t is_down, BOOL is_timed) {
+  POOL_CHECK("entering post_key");
   NSEvent *event = [NSEvent keyEventWithType:(is_down ? NSEventTypeKeyDown : NSEventTypeKeyUp)
                                     location:NSZeroPoint modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime]
                                 windowNumber:gShell.window.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
@@ -872,11 +944,13 @@ void game_shell_playtest_mark_response(void) {
 }
 
 int32_t game_shell_playtest_add_simulated_controller(void) {
+  POOL_CHECK("entering add_simulated_controller");
   GCController *controller = [GCController controllerWithExtendedGamepad];
   return [gShell placeController:controller];
 }
 
 void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellSimulatedControllerValues *values) {
+  POOL_CHECK("entering set_simulated_controller");
   if (slot < 0 || slot >= GAME_SHELL_CONTROLLER_SLOTS) return;
   id entry = gShell.controllerSlots[slot];
   if (entry == [NSNull null]) return;
@@ -900,6 +974,7 @@ void game_shell_playtest_set_simulated_controller(int32_t slot, const GameShellS
 static NSMutableArray<GCController *> *gRetiredControllers = nil;
 
 void game_shell_playtest_remove_controller(int32_t slot) {
+  POOL_CHECK("entering remove_controller");
   if (slot < 0 || slot >= GAME_SHELL_CONTROLLER_SLOTS) return;
   id entry = gShell.controllerSlots[slot];
   if (entry == [NSNull null]) return;

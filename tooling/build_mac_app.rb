@@ -20,6 +20,9 @@
 #   --address-sanitizer
 #                     diagnostic: the shim and the link use AddressSanitizer; the runtime is copied into
 #                     the app; never signed or notarized
+#   --pool-diagnostics
+#                     diagnostic: the shim checks the frame tick's autorelease pool at every step and
+#                     aborts naming the step that broke it (GK8M2 pool crash); never signed or notarized
 #
 # Everything game-specific comes from the game's config/mac_app.json:
 #   bundle_identifier, display_name, executable_name, crystal_module, version, build_number,
@@ -282,6 +285,7 @@ module AmberGameKit
         @list_of_diagnostics = []
         @list_of_diagnostics << "release_unplugged_controllers_at_once" if Tooling.take_flag?(arguments, "--release-unplugged-controllers-at-once")
         @list_of_diagnostics << "address_sanitizer" if Tooling.take_flag?(arguments, "--address-sanitizer")
+        @list_of_diagnostics << "pool_diagnostics" if Tooling.take_flag?(arguments, "--pool-diagnostics")
         @step = arguments.shift || (@is_unsigned || !@list_of_diagnostics.empty? ? "build" : "all")
         raise Refusal, "unknown step or option #{@step}: #{LIST_OF_STEPS.join(", ")}, --unsigned, --game-root DIR" unless LIST_OF_STEPS.include?(@step)
         raise Refusal, "unexpected #{arguments.join(" ")}" unless arguments.empty?
@@ -407,6 +411,7 @@ module AmberGameKit
         flags = []
         flags << "-DGAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE" if @list_of_diagnostics.include?("release_unplugged_controllers_at_once")
         flags << "-fsanitize=address" if @list_of_diagnostics.include?("address_sanitizer")
+        flags << "-DGAME_SHELL_POOL_DIAGNOSTICS" if @list_of_diagnostics.include?("pool_diagnostics")
         flags
       end
 
