@@ -9,6 +9,8 @@ require "socket"
 require "../relay_load"
 # The kit relay itself, so a spec can run a load against a real Registry.
 require "../../../src/amber_game_kit/relay"
+require "file_utils"
+require "../../../spec/support/spec_certificate_chain"
 
 # Builders shared by the relay_load specs.
 module RelayLoadSpec
@@ -50,15 +52,21 @@ module RelayLoadSpec
 end
 
 # A kit relay in this process: a real `AmberGameKit::Relay::Registry` behind
-# a plain HTTP::Server WebSocket handler that hands it each frame as
+# a WebSocket handler that hands it each frame as
 # `AmberGameKit::Relay::GameSocket` does (message rate, then `handle`, and
-# `release` when the socket closes).
+# `release` when the socket closes). By default a plain HTTP::Server on ws://;
+# with *serves_tls* Amber's `DualProtocolServer` on wss:// (TLS 1.3, ALPN
+# h2 and http/1.1) with Amber's socket handler, which takes WebSockets over
+# HTTP/2 (RFC 8441) unless *allows_extended_connect* is false.
 class KitRelayForSpec
   SECRET_KEY_BASE = "agentc-placeholder:relay-load-spec-secret-key-base"
 
   getter registry : AmberGameKit::Relay::Registry
   getter relay_url : String
+  # The CA a wss:// relay's certificate chains to; empty for ws://.
+  getter ca_file : String = ""
   @server : HTTP::Server
+  @certificate_directory : String? = nil
 
   # *swallows_positions*: a relay that takes every `position` and passes none
   # on, as one that stalled would, so no later message shows a gap.
@@ -66,12 +74,13 @@ class KitRelayForSpec
   # every Nth one it receives (0 drops none), so the next position shows a gap
   # whatever rate the machine running the spec manages.
   def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new,
-                 swallows_positions : Bool = false, drops_every_nth_position : Int32 = 0)
+                 swallows_positions : Bool = false, drops_every_nth_position : Int32 = 0,
+                 serves_tls : Bool = false, allows_extended_connect : Bool = true)
     message_kind_set = AmberGameKit::Relay::MessageKindSet.for_game(game_limits)
     @registry = AmberGameKit::Relay::Registry.new(message_kind_set, game_limits, secret_key_base: SECRET_KEY_BASE)
     registry = @registry
     position_count = Atomic(Int32).new(0)
-    handler = HTTP::WebSocketHandler.new do |socket, _context|
+    on_socket = ->(socket : HTTP::WebSocket) do
       socket.on_message do |message|
         is_a_position = message.includes?(%("kind":"position"))
         next if swallows_positions && is_a_position
@@ -81,10 +90,25 @@ class KitRelayForSpec
         KitRelayForSpec.hand_over(registry, socket, message)
       end
       socket.on_close { registry.release(socket) }
+      nil
     end
-    @server = HTTP::Server.new([handler] of HTTP::Handler)
-    address = @server.bind_tcp("127.0.0.1", 0)
-    @relay_url = "ws://127.0.0.1:#{address.port}/sample_game/ws"
+    if serves_tls
+      directory = File.tempname("relay_load_spec_tls")
+      @certificate_directory = directory
+      chain = SpecCertificateChain.make(directory)
+      @ca_file = chain.ca_file
+      http2_settings = Amber::Configuration::HTTP2Config.new
+      http2_settings.allows_extended_connect = allows_extended_connect
+      handler = Amber::WebSockets::Server::Handler.new("/sample_game/ws") { |socket, _context| on_socket.call(socket) }
+      @server = Amber::HTTP2::DualProtocolServer.new(handler, http2_settings)
+      address = Amber::TLS::Backend.bind_listener(@server, "127.0.0.1", 0, chain.key_file, chain.chain_file, false)
+      @relay_url = "wss://localhost:#{address.port}/sample_game/ws"
+    else
+      handler = HTTP::WebSocketHandler.new { |socket, _context| on_socket.call(socket) }
+      @server = HTTP::Server.new([handler] of HTTP::Handler)
+      address = @server.bind_tcp("127.0.0.1", 0)
+      @relay_url = "ws://127.0.0.1:#{address.port}/sample_game/ws"
+    end
     server = @server
     spawn { server.listen }
   end
@@ -105,6 +129,7 @@ class KitRelayForSpec
   def run_settings(list_of_game_steps : Array(Int32), report_path : String, step_seconds : Int32 = 2) : RelayLoad::RunSettings
     settings = RelayLoad::RunSettings.new
     settings.relay_url = relay_url
+    settings.ca_file = ca_file
     settings.list_of_game_steps = list_of_game_steps
     settings.step_seconds = step_seconds
     settings.warmup_seconds = 1
@@ -120,6 +145,7 @@ class KitRelayForSpec
 
   def close : Nil
     @server.close
+    @certificate_directory.try { |directory| FileUtils.rm_rf(directory) }
   end
 
   # The step lines (those with a game count) of the report at *path*.
@@ -148,6 +174,9 @@ class KitRelayForSpec
     getter delivery_samples : Int32 = -1
     getter measured_from_unix_s : Float64 = -1.0
     getter measured_to_unix_s : Float64 = -1.0
+    getter transport : String = ""
+    getter sockets_over_h1 : Int32 = -1
+    getter sockets_over_h2 : Int32 = -1
   end
 
   # Waits until the block is true or *timeout* passes.

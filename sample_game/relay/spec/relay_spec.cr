@@ -36,6 +36,13 @@ describe "the sample game's relay" do
     response_io.to_s.should end_with("\r\n\r\n")
   end
 
+  it "turns HTTP/2 and WebSockets over HTTP/2 (extended CONNECT) on in its production config" do
+    production = YAML.parse(File.read(File.expand_path("../config/environments/production.yml", __DIR__)))
+    http2 = Amber::Configuration::HTTP2Config.from_yaml(production["server"]["http2"].to_yaml)
+    http2.enabled?.should be_true
+    http2.allows_extended_connect?.should be_true
+  end
+
   it "serves the game's page from public/sample_game" do
     File.read(GameController::GAME_PAGE).should contain(%(<meta name="viewport"))
   end

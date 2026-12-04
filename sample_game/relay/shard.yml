@@ -19,6 +19,6 @@ targets:
 dependencies:
   amber:
     github: amberframework/amber
-    commit: c49aa6549c95b77b591a9f373312ddafd1daf961 # v2-dev, amber#1488
+    commit: e134bd70c646129f956155efc0bf0d4f587f297a # amber#1520 (RFC 8441 WebSockets over HTTP/2), ahead of v2-dev
   amber_game_kit:
     path: ../..

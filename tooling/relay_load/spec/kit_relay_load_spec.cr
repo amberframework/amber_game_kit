@@ -177,3 +177,94 @@ describe RelayLoad::SimulatedScreen do
     end
   end
 end
+
+# `--transport`: each phone's socket as an HTTP/1.1 Upgrade (AC5's default)
+# or as an RFC 8441 stream of an HTTP/2 connection, against a relay on TLS 1.3.
+describe "RelayLoad --transport" do
+  it "reports transport h1 by default, with every socket an HTTP/1.1 Upgrade" do
+    relay = KitRelayForSpec.new(serves_tls: true)
+    report_path = File.tempname("relay_load_kit_h1", ".jsonl")
+    begin
+      RelayLoad::RampGamesUntilTheRelayStrains.new(relay.run_settings([2], report_path)).perform
+      line = KitRelayForSpec.list_of_step_lines(report_path).first
+      line.transport.should eq("h1")
+      line.sockets_over_h1.should eq(8)
+      line.sockets_over_h2.should eq(0)
+      line.games_running.should eq(2)
+      File.read_lines(report_path).first.should contain(%("requested_transport":"h1"))
+    ensure
+      relay.close
+      File.delete?(report_path)
+    end
+  end
+
+  it "runs every phone over its own HTTP/2 connection with --transport h2, delivering with nothing lost" do
+    relay = KitRelayForSpec.new(serves_tls: true)
+    report_path = File.tempname("relay_load_kit_h2", ".jsonl")
+    begin
+      settings = relay.run_settings([2], report_path)
+      settings.transport = RelayLoad::Transport::Http2
+      settings.position_form = "compact"
+      settings.positions_per_second = 6.0
+      settings.strains_on_message_loss = true
+      settings.delivery_p99_limit_ms = 10_000.0
+      ramp = RelayLoad::RampGamesUntilTheRelayStrains.new(settings)
+      ramp.perform
+      line = KitRelayForSpec.list_of_step_lines(report_path).first
+      line.transport.should eq("h2")
+      line.sockets_over_h2.should eq(8)
+      line.sockets_over_h1.should eq(0)
+      line.games_running.should eq(2)
+      line.position_samples.should be > 0
+      line.world_samples.should be > 0
+      line.messages_lost.should eq(0)
+      line.messages_undelivered.should eq(0)
+      File.read(report_path).should_not contain(%("verdict"))
+      ramp.list_of_games.each { |game| game.list_of_phones.each(&.stop) }
+    ensure
+      relay.close
+      File.delete?(report_path)
+    end
+  end
+
+  it "shares one HTTP/2 connection among --phones-per-connection phones" do
+    relay = KitRelayForSpec.new(serves_tls: true)
+    settings = relay.run_settings([1], "")
+    settings.transport = RelayLoad::Transport::Http2
+    settings.phones_per_connection = 4
+    pool = RelayLoad::Http2ConnectionPool.new(settings)
+    begin
+      pool.owns_whole_connection?.should be_false
+      (0..3).map { |phone_number| pool.client_for(phone_number) }.uniq.size.should eq(1)
+      pool.client_for(4).should_not be(pool.client_for(3))
+      traffic_log = RelayLoad::TrafficLog.new
+      game = RelayLoad::SimulateOneGame.new(settings, traffic_log, 0, pool)
+      game.perform
+      game.is_running?.should be_true
+      pool.client_for(0).protocol.should eq(Amber::HTTP2::Client::Protocol::HTTP2)
+      traffic_log.take_counts.socket_count_by_transport[RelayLoad::Transport::Http2].should eq(4)
+      game.list_of_phones.each(&.stop)
+    ensure
+      relay.close
+    end
+  end
+
+  it "falls back to HTTP/1.1 and reports transport h1 when the relay offers no extended CONNECT" do
+    relay = KitRelayForSpec.new(serves_tls: true, allows_extended_connect: false)
+    report_path = File.tempname("relay_load_kit_h2_fallback", ".jsonl")
+    begin
+      settings = relay.run_settings([1], report_path)
+      settings.transport = RelayLoad::Transport::Http2
+      RelayLoad::RampGamesUntilTheRelayStrains.new(settings).perform
+      line = KitRelayForSpec.list_of_step_lines(report_path).first
+      line.transport.should eq("h1")
+      line.sockets_over_h1.should eq(4)
+      line.sockets_over_h2.should eq(0)
+      line.games_running.should eq(1)
+      File.read_lines(report_path).first.should contain(%("requested_transport":"h2"))
+    ensure
+      relay.close
+      File.delete?(report_path)
+    end
+  end
+end

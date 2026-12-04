@@ -51,8 +51,24 @@
 # Snapshots: `--snapshots-per-second` while any guest in the game is
 # relay-fed, `--snapshots-per-second-all-channel` while every guest is on a
 # channel (a backup snapshot at most once a second, planter growth in 24ths).
+#
+# `--transport h2` opens each phone's socket as a browser does over HTTP/2:
+# one HTTP/2 connection per phone (one tab, one connection), TLS 1.3 with
+# ALPN h2 (Amber's HTTP/2 client on Beryl), and the WebSocket as an RFC 8441
+# extended CONNECT stream of it. A relay that answers in HTTP/1.1 or offers
+# no extended CONNECT gets the phone over an HTTP/1.1 Upgrade instead, as a
+# browser falls back. `--phones-per-connection N` puts N phones' streams on
+# one connection (a multiplexing diagnostic; browsers never do this across
+# tabs). Every step line carries `transport`: "h2" when every socket of the
+# run so far ran over HTTP/2, otherwise "h1".
+#
+# Amber's HTTP/2 client comes from the relay's lib/ (amber, mica, beryl), so
+# build from a game's relay folder (the command above) or with that lib/ on
+# CRYSTAL_PATH.
 require "http/web_socket"
 require "json"
+require "amber/http2/client"
+require "amber/http2/client/tls"
 
 module RelayLoad
   START = Time.instant
@@ -138,6 +154,43 @@ module RelayLoad
     end
   end
 
+  # The TLS context of an HTTP/2 phone: TLS 1.3 on Beryl (Amber's client
+  # offers ALPN h2 and http/1.1 on it), trusting the CA file when the run
+  # names one, else the Mozilla roots.
+  def self.http2_tls_context(ca_file : String) : ::Beryl::TLS::Context::Client
+    context = ::Beryl::TLS::Context::Client.new
+    context.ca_certificates = ca_file unless ca_file.empty?
+    context
+  end
+
+  # Opens phone *phone_number*'s socket over the run's transport. With
+  # `--transport h2` the WebSocket is an extended CONNECT stream of the
+  # phone's HTTP/2 connection from *pool*; a relay that answers in HTTP/1.1
+  # or without extended CONNECT gets an HTTP/1.1 Upgrade instead, as a
+  # browser falls back. The socket's transport is counted in *traffic_log*.
+  def self.open_phone_socket(settings : RunSettings, traffic_log : TrafficLog, pool : Http2ConnectionPool,
+                             phone_number : Int32) : PhoneSocket
+    uri = URI.parse(settings.relay_url)
+    socket = if settings.transport.http2?
+               open_http2_phone_socket(settings, pool, phone_number, uri)
+             else
+               Http1PhoneSocket.new(open_websocket(uri, settings.ca_file, settings.tcp_nodelay?))
+             end
+    traffic_log.record_socket_opened(socket.transport)
+    socket
+  end
+
+  private def self.open_http2_phone_socket(settings : RunSettings, pool : Http2ConnectionPool, phone_number : Int32,
+                                           uri : URI) : PhoneSocket
+    client = pool.client_for(phone_number)
+    path = uri.path.presence || "/"
+    begin
+      Http2PhoneSocket.new(client.open_websocket(path), client, pool.owns_whole_connection?)
+    rescue Amber::HTTP2::Client::ExtendedConnectUnavailableError
+      Http1PhoneSocket.new(open_websocket(uri, settings.ca_file, settings.tcp_nodelay?))
+    end
+  end
+
   def self.milliseconds_since_start : Float64
     (Time.instant - START).total_milliseconds
   end
@@ -160,6 +213,12 @@ module RelayLoad
     # Whether each generator socket sets TCP_NODELAY, as browsers do on
     # their WebSockets (`--tcp-nodelay on`, the default).
     property? tcp_nodelay : Bool = true
+    # `--transport`: HTTP/1.1 Upgrades (the default, AC5's) or extended
+    # CONNECT streams of HTTP/2 connections.
+    property transport : Transport = Transport::Http1
+    # `--phones-per-connection`: phones whose HTTP/2 streams share one
+    # connection (1, the default, is one connection a phone, as browsers).
+    property phones_per_connection : Int32 = 1
     # keyed: a JSON object `position` body at 12.5 a second.
     # compact: a JSON array `position` body at 6 a second.
     property position_form : String = "keyed"
@@ -273,6 +332,148 @@ module RelayLoad
     Turn
   end
 
+  # `--transport`: how a phone's WebSocket reaches the relay.
+  enum Transport
+    # An HTTP/1.1 Upgrade on a connection of its own (AC5's generator).
+    Http1
+    # An RFC 8441 extended CONNECT stream of an HTTP/2 connection.
+    Http2
+
+    # "h1" or "h2", as `--transport` and the report name it.
+    def label : String
+      http2? ? "h2" : "h1"
+    end
+
+    # The transport *label* ("h1" or "h2") names, or nil.
+    def self.from_label?(label : String) : Transport?
+      case label
+      when "h1" then Http1
+      when "h2" then Http2
+      end
+    end
+  end
+
+  # One phone's WebSocket to the relay, over either transport. `run` reads
+  # until the socket closes, handing each text message to the block given to
+  # `on_message`; any fiber may `send` (sends are serialized).
+  abstract class PhoneSocket
+    @message_handler : Proc(String, Nil)? = nil
+
+    abstract def transport : Transport
+    abstract def send(message : String) : Nil
+    abstract def closed? : Bool
+    abstract def close : Nil
+    abstract def run : Nil
+
+    # Set before `run`.
+    def on_message(&handler : String -> Nil) : Nil
+      @message_handler = handler
+    end
+
+    protected def hand_on(message : String) : Nil
+      @message_handler.try &.call(message)
+    end
+  end
+
+  # A WebSocket on an HTTP/1.1 connection of its own.
+  class Http1PhoneSocket < PhoneSocket
+    @write_lock = Mutex.new
+
+    def initialize(@socket : HTTP::WebSocket)
+      @socket.on_message { |message| hand_on(message) }
+      @socket.on_ping { |message| answer_ping(message) }
+    end
+
+    def transport : Transport
+      Transport::Http1
+    end
+
+    def send(message : String) : Nil
+      @write_lock.synchronize { @socket.send(message) }
+    end
+
+    def closed? : Bool
+      @socket.closed?
+    end
+
+    def close : Nil
+      @write_lock.synchronize { @socket.close }
+    end
+
+    def run : Nil
+      @socket.run
+    end
+
+    private def answer_ping(message : String) : Nil
+      @write_lock.synchronize { @socket.pong(message) unless @socket.closed? }
+    rescue IO::Error
+    end
+  end
+
+  # A WebSocket that is one stream of an HTTP/2 connection. When the phone
+  # owns its connection (`--phones-per-connection 1`, as a browser tab),
+  # closing the socket closes the connection too.
+  class Http2PhoneSocket < PhoneSocket
+    def initialize(@session : Amber::HTTP2::Client::WebSocketSession, @client : Amber::HTTP2::Client,
+                   @owns_whole_connection : Bool)
+    end
+
+    def transport : Transport
+      Transport::Http2
+    end
+
+    def send(message : String) : Nil
+      @session.send(message)
+    end
+
+    def closed? : Bool
+      @session.closed?
+    end
+
+    def close : Nil
+      @session.close
+    ensure
+      @client.close if @owns_whole_connection
+    end
+
+    # Binary messages are not part of the kit relay's protocol; they are skipped.
+    def run : Nil
+      while message = @session.receive?
+        hand_on(message) if message.is_a?(String)
+      end
+    end
+  end
+
+  # The HTTP/2 connections of one run: phone N uses connection
+  # N / `phones_per_connection`, so with 1 each phone has a connection of its
+  # own. Each connection is an `Amber::HTTP2::Client`, which opens it on the
+  # first WebSocket and again when it was lost.
+  class Http2ConnectionPool
+    @lock = Mutex.new
+    @client_by_connection_number = {} of Int32 => Amber::HTTP2::Client
+
+    def initialize(@settings : RunSettings)
+    end
+
+    # True when each phone has a connection of its own.
+    def owns_whole_connection? : Bool
+      @settings.phones_per_connection == 1
+    end
+
+    def client_for(phone_number : Int32) : Amber::HTTP2::Client
+      connection_number = phone_number // @settings.phones_per_connection
+      @lock.synchronize do
+        @client_by_connection_number[connection_number] ||= new_client
+      end
+    end
+
+    private def new_client : Amber::HTTP2::Client
+      uri = URI.parse(@settings.relay_url)
+      host = uri.host.presence || "127.0.0.1"
+      Amber::HTTP2::Client.new(host, uri.port || 443, RelayLoad.http2_tls_context(@settings.ca_file))
+    end
+  end
+
   # What one game's guests ended up on, for the per-game traffic counts.
   enum GameShape
     # `--p2p off`.
@@ -326,6 +527,8 @@ module RelayLoad
     # Positions and worlds that never arrived, by game number.
     @lost_messages_by_game = Hash(Int32, Int64).new(0_i64)
     @out_of_order_message_count = 0_i64
+    # Sockets opened since the run began, by the transport each ran over.
+    @socket_count_by_transport = Hash(Transport, Int32).new(0)
 
     # *count* positions or worlds of game *game_number* skipped by one phone.
     def record_lost_messages(game_number : Int32, count : Int64) : Nil
@@ -372,6 +575,11 @@ module RelayLoad
       @lock.synchronize { @list_of_world_latencies << milliseconds }
     end
 
+    # A phone's socket opened over *transport* (a rejoin's socket too).
+    def record_socket_opened(transport : Transport) : Nil
+      @lock.synchronize { @socket_count_by_transport[transport] += 1 }
+    end
+
     def record_refused_game : Nil
       @lock.synchronize { @refused_games += 1 }
     end
@@ -398,7 +606,7 @@ module RelayLoad
         counts = TrafficCounts.new(@list_of_position_latencies, @list_of_world_latencies, @list_of_signal_latencies,
           @list_of_handshake_latencies, @messages_received, @bytes_received, @messages_sent, @bytes_sent,
           @refused_games, @messages_by_shape, @rejoins_welcomed, @rejoins_seat_proven, @rejoins_turned_away,
-          @lost_messages_by_game, @out_of_order_message_count)
+          @lost_messages_by_game, @out_of_order_message_count, @socket_count_by_transport.dup)
         @list_of_position_latencies = [] of Float64
         @list_of_world_latencies = [] of Float64
         @list_of_signal_latencies = [] of Float64
@@ -428,7 +636,15 @@ module RelayLoad
     rejoins_seat_proven : Int32,
     rejoins_turned_away : Int32,
     lost_messages_by_game : Hash(Int32, Int64),
-    out_of_order_message_count : Int64
+    out_of_order_message_count : Int64,
+    socket_count_by_transport : Hash(Transport, Int32) do
+    # "h2" when every socket opened so far ran over HTTP/2, otherwise "h1"
+    # (an asked-for h2 that fell back to HTTP/1.1 reports "h1").
+    def negotiated_transport : Transport
+      has_only_http2 = socket_count_by_transport[Transport::Http2] > 0 && socket_count_by_transport[Transport::Http1] == 0
+      has_only_http2 ? Transport::Http2 : Transport::Http1
+    end
+  end
 
   # The data of an offer, answer or candidate batch the generator
   # sends. Sizes follow the browser's: a data-channel offer of about 1.5 to 3
@@ -606,7 +822,7 @@ module RelayLoad
 
     getter player_id : String
     getter world_identifier : String
-    @socket : HTTP::WebSocket
+    @socket : PhoneSocket
     @send_lock = Mutex.new
     @welcome = Channel(String).new(1)
     @handler : Proc(Envelope, Float64, Nil)? = nil
@@ -629,10 +845,12 @@ module RelayLoad
     @position_lock = Mutex.new
 
     # *world_body* makes the world a host opens (or reopens) its room with.
+    # *phone_number* picks the phone's HTTP/2 connection in *pool*.
     def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @player_id : String, @world_identifier : String,
-                   @game_shape : GameShape, is_host : Bool, @world_body : Proc(String), @game_number : Int32)
+                   @game_shape : GameShape, is_host : Bool, @world_body : Proc(String), @game_number : Int32,
+                   @pool : Http2ConnectionPool, @phone_number : Int32)
       @is_hosting = Atomic(Bool).new(is_host)
-      @socket = RelayLoad.open_websocket(URI.parse(@settings.relay_url), @settings.ca_file, @settings.tcp_nodelay?)
+      @socket = RelayLoad.open_phone_socket(@settings, @traffic_log, @pool, @phone_number)
       listen_to(@socket)
     end
 
@@ -754,15 +972,14 @@ module RelayLoad
       end
     end
 
-    private def open_socket : HTTP::WebSocket
-      socket = RelayLoad.open_websocket(URI.parse(@settings.relay_url), @settings.ca_file, @settings.tcp_nodelay?)
+    private def open_socket : PhoneSocket
+      socket = RelayLoad.open_phone_socket(@settings, @traffic_log, @pool, @phone_number)
       listen_to(socket)
       socket
     end
 
-    private def listen_to(socket : HTTP::WebSocket) : Nil
+    private def listen_to(socket : PhoneSocket) : Nil
       socket.on_message { |message| read_message(message) }
-      socket.on_ping { |message| send_safely { socket.pong(message) } }
     end
 
     # Runs the socket; when it closes while the phone is in play, opens a
@@ -964,7 +1181,10 @@ module RelayLoad
     @world_count = Atomic(Int64).new(0_i64)
     @world_lock = Mutex.new
 
-    def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @game_number : Int32)
+    # *pool* holds the run's HTTP/2 connections (`--transport h2`); a game
+    # run on its own gets a pool of its own.
+    def initialize(@settings : RunSettings, @traffic_log : TrafficLog, @game_number : Int32,
+                   @pool : Http2ConnectionPool = Http2ConnectionPool.new(settings))
       @link_plan = @settings.link_plan_for(@game_number)
       @world_identifier = RunSettings.world_identifier_for(@game_number)
       list_of_failing_guest_indexes = (0...GUEST_COUNT).to_a.select do |guest_index|
@@ -1024,7 +1244,8 @@ module RelayLoad
 
     private def seat_phone(seat_index : Int32, list_of_seated : Array(SimulatedScreen)) : SimulatedScreen
       phone = SimulatedScreen.new(@settings, @traffic_log, RunSettings.player_id_for(@game_number, seat_index),
-        @world_identifier, @game_shape, seat_index.zero?, ->opening_world_body, @game_number)
+        @world_identifier, @game_shape, seat_index.zero?, ->opening_world_body, @game_number, @pool,
+        @game_number * (GUEST_COUNT + 1) + seat_index)
       list_of_seated << phone
       phone.on_relay_event { |envelope, received_at| react(phone, envelope, received_at) }
       phone.listen
@@ -1276,6 +1497,7 @@ module RelayLoad
 
     def initialize(@settings : RunSettings)
       @traffic_log = TrafficLog.new
+      @pool = Http2ConnectionPool.new(@settings)
       @settings.worker_count.times do |worker|
         @list_of_contexts << Fiber::ExecutionContext::Concurrent.new("games-#{worker}")
       end
@@ -1291,7 +1513,8 @@ module RelayLoad
                 relay_only_screen_share: @settings.relay_only_screen_share,
                 relay_only_screen_share_counts: @settings.screen_share_unit,
                 game_offset: @settings.game_offset, workers: @settings.worker_count,
-                tcp_nodelay: @settings.tcp_nodelay? ? "on" : "off", world_bytes: @settings.world_bytes,
+                tcp_nodelay: @settings.tcp_nodelay? ? "on" : "off", requested_transport: @settings.transport.label,
+                phones_per_connection: @settings.phones_per_connection, world_bytes: @settings.world_bytes,
                 step_seconds: @settings.step_seconds, warmup_seconds: @settings.warmup_seconds,
                 latency_limit_ms: @settings.latency_limit_ms, delivery_p99_limit_ms: @settings.delivery_p99_limit_ms,
                 strain_on_loss: @settings.strains_on_message_loss?, drain_seconds: @settings.drain_seconds}.to_json
@@ -1344,7 +1567,7 @@ module RelayLoad
     def open_games_until(target : Int32) : Int32
       opened = 0
       while @list_of_games.size < target
-        game = SimulateOneGame.new(@settings, @traffic_log, @settings.game_offset + @list_of_games.size)
+        game = SimulateOneGame.new(@settings, @traffic_log, @settings.game_offset + @list_of_games.size, @pool)
         @list_of_games << game
         start_game(@list_of_contexts[@list_of_games.size % @list_of_contexts.size], game)
         opened += 1
@@ -1394,6 +1617,10 @@ module RelayLoad
         "games_performed_distinct" => @list_of_games.count { |game| game.perform_count > 0 },
         "game_performs"            => @list_of_games.sum(&.perform_count),
         "form"                     => @settings.position_form,
+        # The transport every socket so far negotiated (see `TrafficCounts#negotiated_transport`).
+        "transport"                => counts.negotiated_transport.label,
+        "sockets_over_h1"          => counts.socket_count_by_transport[Transport::Http1],
+        "sockets_over_h2"          => counts.socket_count_by_transport[Transport::Http2],
         "p2p"                      => @settings.p2p_mode.to_s.downcase,
         "relay_out_messages_per_s" => (counts.messages_received / elapsed).round(1),
         "relay_out_kib_per_s"      => (counts.bytes_received / elapsed / 1024).round(1),

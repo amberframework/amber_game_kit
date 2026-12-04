@@ -8,6 +8,17 @@ module AmberGameKit::Relay
   # `Amber::Server.start` binds one listener; this does what it does for one
   # process (checks the settings, grows the heap, prepares the pipelines,
   # traps Ctrl-C) and binds both through Amber's own listener helpers.
+  #
+  # Both listeners speak HTTP/2 and HTTP/1.1 (`server.http2`, Amber's
+  # `DualProtocolServer`): the TLS listener offers ALPN `h2` and `http/1.1`
+  # (only `http/1.1` with `server.http2.enabled: false`), and with
+  # `server.http2.extended_connect` on, a phone's WebSocket runs as one
+  # stream of its HTTP/2 connection (RFC 8441). Each WebSocket reaches the
+  # same route, `GameSocket` and registry over either protocol, and every
+  # cap counts it once: the guard's per-visitor and listener limits and
+  # `game_limits` count WebSockets (and requests in flight), so several
+  # WebSocket streams on one HTTP/2 connection count one each, as the same
+  # sockets over HTTP/1.1 would.
   class ServeOnPlainAndTlsListeners
     Log = ::Log.for(self)
 
@@ -16,7 +27,7 @@ module AmberGameKit::Relay
 
     getter amber_server : Amber::Server
     getter tls_listener : TlsListenerSettings
-    getter http_server : HTTP::Server
+    getter http_server : Amber::HTTP2::DualProtocolServer
     # The plain listener; `server.host` and `server.port` unless given.
     getter plain_host : String
     getter plain_port : Int32
@@ -30,7 +41,8 @@ module AmberGameKit::Relay
     def initialize(@amber_server : Amber::Server, @tls_listener : TlsListenerSettings, @registry : Registry = AmberGameKit::Relay.registry,
                    @plain_host : String = Amber.settings.host, @plain_port : Int32 = Amber.settings.port)
       @guard = GuardTlsListener.from_settings(@tls_listener, @registry)
-      @http_server = HTTP::Server.new([@guard, @amber_server.handler] of HTTP::Handler)
+      handler = HTTP::Server.build_middleware([@guard, @amber_server.handler] of HTTP::Handler)
+      @http_server = Amber::HTTP2::DualProtocolServer.new(handler, Amber.settings.server.http2)
     end
 
     def perform : Nil
@@ -53,8 +65,10 @@ module AmberGameKit::Relay
       amber_server.handler.prepare_pipelines
       plain_address = Amber::Server.bind_tcp_listener(http_server, plain_host, plain_port,
         settings.port_reuse, settings.server.tcp_nodelay?)
+      list_of_alpn_protocols = settings.server.http2.enabled? ? Amber::TLS::LIST_OF_ALPN_PROTOCOLS : Amber::TLS::LIST_OF_HTTP1_ALPN_PROTOCOLS
       tls_address = Amber::TLS::Backend.bind_listener(http_server, tls_listener.host, tls_listener.port,
-        tls_listener.key_file, tls_listener.cert_file, settings.port_reuse, settings.server.tcp_nodelay?)
+        tls_listener.key_file, tls_listener.cert_file, settings.port_reuse, settings.server.tcp_nodelay?,
+        list_of_alpn_protocols: list_of_alpn_protocols)
       registry.tls_listener_port = tls_address.port
       {plain_address, tls_address}
     end
