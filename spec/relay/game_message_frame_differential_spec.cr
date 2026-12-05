@@ -186,7 +186,9 @@ end
 # Checks one message: the frame reads it exactly when it is in the narrow
 # form, never when `Envelope` refuses it, and then reads every field as
 # `Envelope` does; and `OutgoingGameMessage` writes an envelope that reads
-# back as the one the relay would have built.
+# back as the one the relay would have built. `code` and `player_id` are not
+# compared: both paths ignore what the sender wrote there and pass on
+# `room.code` and the sender's seat `player_id`.
 private def check_message(text : String, writer : AmberGameKit::Relay::OutgoingGameMessage) : Nil
   frame = Frame.parse?(text.to_slice)
   envelope = envelope_or_nil(text)

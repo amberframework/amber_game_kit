@@ -58,7 +58,7 @@ module AmberGameKit::Relay
         body_bytesize = 0
         world_order = 0_i64
         has_kind = false
-        list_of_members_seen = 0
+        members_seen_mask = 0
         skip_whitespace
         return nil unless take?('{'.ord)
         skip_whitespace
@@ -70,8 +70,8 @@ module AmberGameKit::Relay
           return nil unless take?(':'.ord)
           skip_whitespace
           member = member_bit(key[0])
-          return nil if member.zero? || list_of_members_seen & member != 0
-          list_of_members_seen |= member
+          return nil if member.zero? || members_seen_mask & member != 0
+          members_seen_mask |= member
           if member == WORLD_ORDER_MEMBER
             number = read_integer?
             return nil unless number

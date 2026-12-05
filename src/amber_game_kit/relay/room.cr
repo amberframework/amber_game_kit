@@ -23,7 +23,9 @@ module AmberGameKit::Relay
     # When the current host was last handed a reopen token.
     property reopen_token_issued_at : Time::Instant
 
-    # The latest world the host sent ("" before the first).
+    # The latest world the host sent ("" before the first). Each call builds
+    # a new String from the kept JSON, so it belongs on the welcome, hand-off
+    # and resync paths, never on a per-message one.
     def latest_world : String
       return "" if @latest_world_json.size.zero?
       quoted = String.build(@latest_world_json.size + 2) do |text|
