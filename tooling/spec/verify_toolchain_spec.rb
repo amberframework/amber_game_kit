@@ -77,7 +77,9 @@ describe "verify_toolchain" do
     write_script(@chrome_executable, File.basename(@lock["chrome_for_testing"]["executable"]), "Google Chrome for Testing #{@lock["chrome_for_testing"]["version"]}")
     write_receipt
     @game = File.join(@dir, "game")
-    write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: https://github.com/amberframework/amber.git\n    version: 2.0.0-beta.16+git.commit.c49aa6549c95b77b591a9f373312ddafd1daf961\n")
+    # The game's relay pins the Amber the sample relay pins.
+    pinned_amber_commit = AmberGameKit::Tooling.locked_amber_commit(File.join(kit_root, "sample_game", "relay", "shard.lock"))
+    write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: https://github.com/amberframework/amber.git\n    version: 2.0.0-beta.18+git.commit.#{pinned_amber_commit}\n")
   end
 
   after { FileUtils.rm_rf(@dir) }
@@ -291,6 +293,11 @@ describe "verify_toolchain" do
   it "refuses an unsupported Amber commit" do
     write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.16+git.commit.261cf2d3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
     assert_match(/pins Amber "261cf2d3/, refusal)
+  end
+
+  it "refuses an Amber commit from before Amber::Server::BuildHTTPServer, which the kit's relay builds its server with" do
+    write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.18+git.commit.55818547a5865fad8af4d847f222e1b07d5433e7\n")
+    assert_match(/pins Amber "55818547/, refusal)
   end
 
   it "refuses a Ruby other than /usr/bin/ruby" do

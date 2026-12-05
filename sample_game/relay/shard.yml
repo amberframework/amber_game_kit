@@ -19,6 +19,6 @@ targets:
 dependencies:
   amber:
     github: amberframework/amber
-    commit: 55818547a5865fad8af4d847f222e1b07d5433e7 # v2-dev, after amber#1520, #1521, #1523, #1526 and #1528 (AC11)
+    commit: 52cd265c9b15cfbe2510d78efa78f715bc4aef53 # v2-dev, after amber#1540 (HTTP/1.1 limits on every server, BuildHTTPServer) and amber#1537 (a lone HTTP/2 WebSocket reads its own socket) (AC11)
   amber_game_kit:
     path: ../..

@@ -152,7 +152,7 @@ Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`,
 | Homebrew dependencies | llvm@21 21.1.8_1, lld@21 21.1.8_1, zstd 1.6.0, xz 5.8.5, lz4 1.11.1, pkgconf 3.0.11 | bottle sha256, keg version, poured from a bottle |
 | Linux relay sysroot | Alpine 3.22 musl-dev, gc-dev, gc-static, gcc `.apk` files, linked with ld.lld from lld@21 | `.apk` sha256, sysroot tree sha256, linker `--version` |
 | Ruby | macOS `/usr/bin/ruby` 2.6.10 | version line |
-| Amber V2 | `55818547` (v2-dev after amber#1520, #1521, #1523, #1526 and #1528; WebSockets over HTTP/2) | the relay's `shard.lock` |
+| Amber V2 | `52cd265c` (v2-dev after amber#1540: HTTP/1.1 limits on every server, `BuildHTTPServer`; and amber#1537: a lone HTTP/2 WebSocket reads its own socket; Mica 0.7.0) | the relay's `shard.lock` |
 
 `tooling/fetch_wasm_toolchain.rb` downloads the WASI SDK, the wasm32 libraries, binaryen and (with `--chrome`) Chrome for Testing into `~/.amber_game_kit/toolchain/` and checks each sha256. The WebAssembly toolchain is published for Apple silicon Macs; `tooling/build_linux_relay.rb` cross-builds the relay for a Linux server. Only that build and `deploy.rb` need lld@21 and the Linux sysroot: they run `verify_toolchain.rb --linux-relay`, and a wasm-only build checks everything else.
 

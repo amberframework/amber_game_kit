@@ -11,6 +11,8 @@ require "json"
 require "open3"
 require "socket"
 require "tmpdir"
+require "fileutils"
+require "yaml"
 require_relative "../generator_reports"
 
 module RunCapacityTest
@@ -169,6 +171,19 @@ class RunCapacityExitStatusTest < Minitest::Test
       assert_equal 0, status, output
       list_of_lines = RunCapacityTest.read_lines(File.join(out_dir, "test-direct.jsonl"))
       assert_equal [[4, 4, 4], [8, 8, 8]], list_of_lines.drop(1).map { |line| line.values_at("games", "games_performed_distinct", "game_performs") }
+    end
+  end
+
+  def test_the_relay_home_lifts_the_server_connection_cap_and_keeps_the_other_server_settings
+    Dir.mktmpdir do |dir|
+      environments = File.join(dir, "config", "environments")
+      FileUtils.mkdir_p(environments)
+      File.write(File.join(environments, "production.yml"), { "server" => { "max_connections" => 2000, "read_timeout_seconds" => 30 } }.to_yaml)
+      status, output, out_dir = RunCapacityTest.run_runner(dir, "pass", 1, [4])
+      assert_equal 0, status, output
+      written = YAML.safe_load(File.read(File.join(out_dir, "relay_home-test", "config", "environments", "production.yml")))
+      assert_equal 0, written["server"]["max_connections"]
+      assert_equal 30, written["server"]["read_timeout_seconds"]
     end
   end
 

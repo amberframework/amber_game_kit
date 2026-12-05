@@ -33,6 +33,40 @@ server:
   http2:
     enabled: false
     extended_connect: true
+  # Amber's HTTP/1.1 limits, on both listeners (one server, built by Amber's
+  # Server::BuildHTTPServer). None of them reaches a WebSocket once it is
+  # upgraded, or an HTTP/2 connection (server.http2's own timeouts apply):
+  # a phone's game socket stays open for as long as the game runs.
+  #
+  # Open connections over both listeners together: every phone holds one
+  # WebSocket, so this is sized for a 1,500-player target plus 500 for page
+  # loads, warm-ups and reconnects. Past it new connections wait in the
+  # listen backlog until one closes. It counts connections; it is not a
+  # memory guard. On a small droplet memory is bounded by gc_max_heap_mib
+  # (192, below) and the droplet itself, which bind well before 2,000: AC11
+  # measured about 900 HTTP/1.1 players at most on a $4 (512 MiB) box.
+  # Each listener parks one slot while it waits to accept, so the busier
+  # listener serves at most 1,999.
+  max_connections: 2000
+  # Cloudflare reaches the TLS listener directly and keeps an idle origin
+  # connection 900 s, a limit no plan can change; an origin that closes
+  # first can make it answer 520. 905 sits above it, and above Caddy's
+  # 2-minute pool on the plain listener (Amber's docs/guides/configuration.md,
+  # the proxy table). Amber's default of 150 suits Caddy alone.
+  keep_alive_timeout_seconds: 905
+  # Near max_connections (90%), idle keep-alive connections give their slot
+  # to waiting ones after 5 s instead of 905.
+  keep_alive_timeout_under_pressure_seconds: 5
+  # A request head (TLS handshake included, for a connection's first
+  # request) must arrive within 10 s, so a client that connects and sends
+  # nothing, or a byte at a time, cannot hold a slot. The WebSocket upgrade
+  # is one short GET head.
+  request_head_timeout_seconds: 10
+  # The relay takes no large uploads; 30 s covers a slow phone's request body.
+  request_body_timeout_seconds: 30
+  # A response must keep moving at 64 KiB per 30 s (about 2 KiB/s), which
+  # the game's page and wasm downloads meet even on a poor mobile link.
+  write_timeout_seconds: 30
   # A ceiling on the garbage collector's heap, so a relay that ever ran away
   # stops and is restarted by its supervisor instead of the kernel's out of
   # memory killer picking a process on the droplet. Measured in AC11 session
@@ -45,6 +79,11 @@ server:
   # and incremental mode added memory or pauses and gained nothing). 192 MiB
   # is about four times that peak and leaves the droplet room for the kernel.
   gc_max_heap_mib: 192
+
+# The TLS listener (Cloudflare's direct route) seats as many connections as
+# server.max_connections, so neither route caps players below the other.
+tls_listener:
+  max_open_connections: 2000
 
 # The largest frame a phone may send: the smallest that carries a party_copy
 # (MessageKindSet#smallest_websocket_message_bytes: twice the party_copy limit

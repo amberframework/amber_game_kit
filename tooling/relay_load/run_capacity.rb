@@ -17,8 +17,10 @@
 # not the caps: every generator socket comes from one loopback address, so the
 # per-network caps (connections, rooms opened an hour) are lifted, and so are
 # the game cap, the rooms held in memory and the game_cost budget (its game
-# counts are lists, which an AMBER_* variable cannot set). The runner writes
-# them into <out_dir>/relay_home-<label>/config/environments/production.yml
+# counts are lists, which an AMBER_* variable cannot set). The relay's
+# server.max_connections becomes 0 (no limit, as the relay ran before it had
+# one), so sockets past production's cap are measured, not left waiting in the
+# listen backlog. The runner writes them into <out_dir>/relay_home-<label>/config/environments/production.yml
 # beside links to everything else in RELAY_DIR, and starts the relay there.
 # Every process it starts is stopped by its own pid when the run ends.
 #
@@ -133,6 +135,9 @@ def prepare_relay_home(relay_dir, out_dir, label)
   game_limits = settings["game_limits"] || {}
   LIST_OF_LIFTED_GAME_LIMITS.each { |key| game_limits[key] = LIFTED_CAP }
   settings["game_limits"] = game_limits
+  server = settings["server"] || {}
+  server["max_connections"] = 0
+  settings["server"] = server
   shares = [0.10, 0.25, 0.50, 1.0]
   settings["game_cost"] = { "list_of_relay_only_shares" => shares,
                             "list_of_games_on_tls_listener" => shares.map { LIFTED_CAP.to_f },
