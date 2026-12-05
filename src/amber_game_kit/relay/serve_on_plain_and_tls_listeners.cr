@@ -22,6 +22,18 @@ module AmberGameKit::Relay
   # WebSocket streams on one HTTP/2 connection count one each, as the same
   # sockets over HTTP/1.1 would.
   #
+  # Amber's `Server::BuildHTTPServer` builds the one server both listeners
+  # bind, from the `server:` settings, so both are held to Amber's HTTP/1.1
+  # limits as `Amber::Server.start` holds its one listener: the keep-alive,
+  # head, body and write deadlines, `max_connections` across both listeners
+  # together (past it new connections wait in the listen backlog), and
+  # `listen_backlog`. A WebSocket, once upgraded, and an HTTP/2 connection
+  # have no deadline from these settings. Each listener holds one connection
+  # slot while it waits to accept, so the busier one serves at most
+  # `max_connections - 1` at once, and a `max_connections` of 1 is refused
+  # at bind. The guard sits in front of Amber's handler, so it runs first on
+  # every request.
+  #
   # Both listeners answer `<game base>warm_up` with 204 before Amber's
   # pipelines (`AnswerWarmUpRequest`), for exactly the base of each game
   # socket route drawn when it is built; relay_link.js fetches it on the TLS
@@ -52,7 +64,7 @@ module AmberGameKit::Relay
       @answer_warm_up_request = AnswerWarmUpRequest.for_game_socket_routes(@amber_server.router)
       @guard = GuardTlsListener.from_settings(@tls_listener, @registry, @answer_warm_up_request)
       handler = HTTP::Server.build_middleware([@guard, @answer_warm_up_request, @amber_server.handler] of HTTP::Handler)
-      @http_server = Amber::HTTP2::DualProtocolServer.new(handler, Amber.settings.server.http2)
+      @http_server = Amber::Server::BuildHTTPServer.new(handler, Amber.settings.server).perform
     end
 
     def perform : Nil
@@ -74,10 +86,10 @@ module AmberGameKit::Relay
       Amber::Server::ApplyCollectorSettings.new(settings.server).perform
       amber_server.handler.prepare_pipelines
       plain_address = Amber::Server.bind_tcp_listener(http_server, plain_host, plain_port,
-        settings.port_reuse, settings.server.tcp_nodelay?)
+        settings.port_reuse, settings.server.tcp_nodelay?, settings.server.listen_backlog)
       tls_address = Amber::TLS::Backend.bind_listener(http_server, tls_listener.host, tls_listener.port,
         tls_listener.key_file, tls_listener.cert_file, settings.port_reuse, settings.server.tcp_nodelay?,
-        list_of_alpn_protocols: list_of_tls_alpn_protocols)
+        list_of_alpn_protocols: list_of_tls_alpn_protocols, listen_backlog: settings.server.listen_backlog)
       registry.tls_listener_port = tls_address.port
       {plain_address, tls_address}
     end

@@ -17,4 +17,4 @@ repository: https://github.com/amberframework/amber_game_kit
 development_dependencies:
   amber:
     github: amberframework/amber
-    commit: 55818547a5865fad8af4d847f222e1b07d5433e7 # v2-dev, after amber#1520, #1521, #1523, #1526 and #1528 (AC11)
+    commit: 718e62606b307b7dbe7cdbef8279c499bbe481a3 # v2-dev, after amber#1540 (HTTP/1.1 limits on every server, BuildHTTPServer) (AC11)
