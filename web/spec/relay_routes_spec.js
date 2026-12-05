@@ -16,7 +16,7 @@ const ROUTE_KEY = `${GAME}.relayRoute`;
 const ROUTE_AT_KEY = `${GAME}.relayRouteAt`;
 const TLS_URL = "wss://agentc.consulting:8443/woodshop/ws";
 const PAGE_URL = "wss://agentc.consulting/woodshop/ws";
-const WARM_UP_URL = "https://agentc.consulting:8443/woodshop/health";
+const WARM_UP_URL = "https://agentc.consulting:8443/woodshop/warm_up";
 
 class RecordingSocket {
   static listOfSockets = [];
@@ -282,7 +282,7 @@ describe("relay_link routes (Woodshop link_fallback_check)", () => {
       const routes = relayRoutes(GAME, pageDocument("8443", "http://127.0.0.1:3917/woodshop/"), pageAt("http://127.0.0.1:3917/woodshop/"));
       expect(routes.map((route) => route.url)).toEqual(["wss://127.0.0.1:8443/woodshop/ws", "ws://127.0.0.1:3917/woodshop/ws"]);
     });
-    it("gives the TLS route a warm-up on the game's health path at the TLS origin, and the page's route none", () => {
+    it("gives the TLS route a warm-up on the kit's warm_up route at the TLS origin, and the page's route none", () => {
       expect(productionRoutes().map((route) => route.warmUpUrl || null)).toEqual([WARM_UP_URL, null]);
     });
     it("leaves only the page's route for an empty port meta", () => {
@@ -431,7 +431,7 @@ describe("relay_link routes (Woodshop link_fallback_check)", () => {
     it("treats a connect during the warm-up as connecting: no second fetch, no socket", async () => {
       expect((await warmUpComesFirst()).afterSecondConnect).toEqual({ socketCount: 0, fetchCount: 1 });
     });
-    it("fetches the TLS origin's health path before the first socket, then opens the TLS route", async () => {
+    it("fetches the TLS origin's warm_up route before the first socket, then opens the TLS route", async () => {
       expect((await warmUpComesFirst()).afterWarmUp).toEqual({ urls: TLS_URL, calls: [{ url: WARM_UP_URL, socketCountBefore: 0 }] });
     });
     it("warms up once per link: a reconnect opens the TLS route at once", async () => {

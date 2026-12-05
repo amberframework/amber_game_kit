@@ -9,8 +9,11 @@
 // Cloudflare) and costs the server less; the page's own route (443, through
 // Caddy) is the fallback. A screen tries the TLS route first, gives it
 // TLS_ROUTE_CONNECT_TIMEOUT_MS to open, and falls back on a timeout or a
-// failure. The first route that opens is kept for the rest of the tab's
-// session (sessionStorage), so a reconnect goes straight to it.
+// failure. Before its first socket the TLS route runs a warm-up fetch of at
+// most WARM_UP_TIMEOUT_MS, so on a network that silently drops the TLS port
+// the first fallback can take WARM_UP_TIMEOUT_MS + TLS_ROUTE_CONNECT_TIMEOUT_MS
+// (4.5 s), once per tab session. The first route that opens is kept for the
+// rest of the tab's session (sessionStorage), so a reconnect goes straight to it.
 //
 // A route can open and still not carry a game: a network that lets the TLS
 // handshake through but cuts long flows. An open that closes within
@@ -61,7 +64,8 @@ export const WAITING_FOR_HOST_STATUS = "waiting_for_host";
 export const AWAY_IN_BACK_FORWARD_CACHE_STATUS = "away_in_back_forward_cache";
 
 // The routes to try, best first: [{ name: "tls" | "page", url, warmUpUrl? }].
-// The TLS route's warmUpUrl is the game's health path on the TLS origin.
+// The TLS route's warmUpUrl is the kit's warm-up route on the TLS origin
+// (<base>warm_up, which the relay answers with 204 and does no work for).
 // The TLS listener's port comes from <meta name="<game>-tls-relay-port">;
 // an empty port, or the page already on that port, leaves one route.
 // ?relay=page or ?relay=tls keeps only that route (for testing).
@@ -70,7 +74,7 @@ export function relayRoutes(game, doc = document, loc = location) {
   const pageScheme = loc.protocol === "https:" ? "wss:" : "ws:";
   const pageRoute = { name: "page", url: `${pageScheme}//${loc.host}${base}ws` };
   const tlsPort = doc.querySelector(`meta[name="${game}-tls-relay-port"]`)?.content?.trim() || "";
-  const tlsRoute = { name: "tls", url: `wss://${loc.hostname}:${tlsPort}${base}ws`, warmUpUrl: `https://${loc.hostname}:${tlsPort}${base}health` };
+  const tlsRoute = { name: "tls", url: `wss://${loc.hostname}:${tlsPort}${base}ws`, warmUpUrl: `https://${loc.hostname}:${tlsPort}${base}warm_up` };
   const forced = new URLSearchParams(loc.search).get("relay");
   if (!/^\d+$/.test(tlsPort) || (loc.protocol === "https:" && loc.port === tlsPort)) return [pageRoute];
   if (forced === "page") return [pageRoute];

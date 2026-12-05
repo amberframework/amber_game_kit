@@ -21,6 +21,10 @@ module AmberGameKit::Relay
   # `game_limits` count WebSockets (and requests in flight), so several
   # WebSocket streams on one HTTP/2 connection count one each, as the same
   # sockets over HTTP/1.1 would.
+  #
+  # Both listeners answer `<game base>warm_up` with 204 before Amber's
+  # pipelines (`AnswerWarmUpRequest`); relay_link.js fetches it on the TLS
+  # origin before a link's first socket there.
   class ServeOnPlainAndTlsListeners
     Log = ::Log.for(self)
 
@@ -43,7 +47,7 @@ module AmberGameKit::Relay
     def initialize(@amber_server : Amber::Server, @tls_listener : TlsListenerSettings, @registry : Registry = AmberGameKit::Relay.registry,
                    @plain_host : String = Amber.settings.host, @plain_port : Int32 = Amber.settings.port)
       @guard = GuardTlsListener.from_settings(@tls_listener, @registry)
-      handler = HTTP::Server.build_middleware([@guard, @amber_server.handler] of HTTP::Handler)
+      handler = HTTP::Server.build_middleware([@guard, AnswerWarmUpRequest.new, @amber_server.handler] of HTTP::Handler)
       @http_server = Amber::HTTP2::DualProtocolServer.new(handler, Amber.settings.server.http2)
     end
 

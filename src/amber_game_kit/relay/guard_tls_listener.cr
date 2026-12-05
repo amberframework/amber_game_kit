@@ -10,6 +10,10 @@ module AmberGameKit::Relay
   #   visitor while the listener is full, with 429 (`VisitorConnectionLedger`);
   # - writes one access log line per request and per refusal (`AccessLogLine`),
   #   which the game's TLS fail2ban jails read.
+  #
+  # A warm-up request (`AnswerWarmUpRequest`) from a visitor that is not
+  # banned passes straight on: it opens no socket and costs no work, so it
+  # neither counts against the visitor's limits nor writes an access log line.
   class GuardTlsListener
     include HTTP::Handler
     Log = ::Log.for(self)
@@ -46,6 +50,7 @@ module AmberGameKit::Relay
         refuse(context, visitor, peer, 403, "banned")
         return
       end
+      return call_next(context) if AnswerWarmUpRequest.warm_up_request?(context.request)
       verdict = ledger.open(visitor)
       unless verdict.admitted?
         refuse(context, visitor, peer, 429, verdict.to_s.underscore)
