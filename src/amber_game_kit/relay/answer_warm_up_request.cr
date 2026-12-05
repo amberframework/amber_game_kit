@@ -7,19 +7,49 @@ module AmberGameKit::Relay
   # reaches Amber's pipelines or their logger. Over HTTP/1.1 the server
   # closes the connection after the 204 (see `#call`).
   #
+  # A game's base is where its socket route is mounted: relay_link.js opens
+  # `<base>ws`, so `websocket "/quest/ws", GameSocket` serves the game at
+  # `/quest/` and its warm-up is `/quest/warm_up`. Only those exact paths are
+  # warm-ups; any other path, `/quest/rooms/:code/warm_up` included, goes on
+  # to the game's routes.
+  #
   # `ServeOnPlainAndTlsListeners` puts it after `GuardTlsListener` and before
   # the game's Amber handler, so every game served on both listeners has the
-  # route under any base path. On the TLS listener the guard still refuses a
-  # banned visitor, but lets a warm-up through without counting it against
-  # the visitor's connection limits or writing an access log line.
+  # route. On the TLS listener the guard still refuses a banned visitor.
   class AnswerWarmUpRequest
     include HTTP::Handler
 
-    PATH_ENDING = "/warm_up"
+    # The end of every game's socket route; relay_link.js opens `<base>ws`.
+    SOCKET_PATH_ENDING  = "/ws"
+    WARM_UP_PATH_ENDING = "warm_up"
 
-    # True for a GET or HEAD of a path ending in `/warm_up`.
-    def self.warm_up_request?(request : HTTP::Request) : Bool
-      (request.method == "GET" || request.method == "HEAD") && request.path.ends_with?(PATH_ENDING)
+    # The exact warm-up paths, one per game served.
+    getter collection_of_warm_up_paths : Set(String)
+
+    def initialize(@collection_of_warm_up_paths : Set(String))
+    end
+
+    # One warm-up path for each socket route of *router* that ends in `/ws`,
+    # the way a game's `websocket "/<game>/ws", GameSocket` does. The game's
+    # routes are drawn before the relay starts serving.
+    def self.for_game_socket_routes(router : Amber::Router::Router = Amber::Server.router) : self
+      collection_of_warm_up_paths = Set(String).new
+      router.socket_routes.each do |socket_route|
+        socket_path = socket_route[:path]
+        next unless socket_path.ends_with?(SOCKET_PATH_ENDING)
+        collection_of_warm_up_paths << warm_up_path_for_socket_path(socket_path)
+      end
+      new(collection_of_warm_up_paths)
+    end
+
+    # `/quest/ws` gives `/quest/warm_up`.
+    def self.warm_up_path_for_socket_path(socket_path : String) : String
+      socket_path.rchop("ws") + WARM_UP_PATH_ENDING
+    end
+
+    # True for a GET or HEAD of exactly one of the games' warm-up paths.
+    def warm_up_request?(request : HTTP::Request) : Bool
+      (request.method == "GET" || request.method == "HEAD") && collection_of_warm_up_paths.includes?(request.path)
     end
 
     # Answers a warm-up with 204 and `Connection: close`. Over HTTP/1.1 the
@@ -30,7 +60,7 @@ module AmberGameKit::Relay
     # header, and the connection stays open for the WebSocket's extended
     # CONNECT, which is what the warm-up is for.
     def call(context : HTTP::Server::Context) : Nil
-      return call_next(context) unless self.class.warm_up_request?(context.request)
+      return call_next(context) unless warm_up_request?(context.request)
       response = context.response
       response.headers["Connection"] = "close"
       response.status_code = 204

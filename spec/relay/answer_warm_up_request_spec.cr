@@ -13,12 +13,22 @@ Amber::Server.configure do
 
   routes :answer_warm_up_request_spec do
     websocket "/sample_game/ws", AmberGameKit::Relay::GameSocket
+    # Game routes that end in warm_up but are not a game's base + warm_up.
+    get "/rooms/:code/warm_up", AnswerWarmUpRequestSpec::RoomWarmUpController, :show
+    get "/sample_game/rooms/:code/warm_up", AnswerWarmUpRequestSpec::RoomWarmUpController, :show
   end
 end
 
 module AnswerWarmUpRequestSpec
   WARM_UP_PATH = "/sample_game/warm_up"
   SOCKET_PATH  = "/sample_game/ws"
+
+  # A game's own route whose path ends in warm_up.
+  class RoomWarmUpController < Amber::Controller::Base
+    def show
+      "room #{params[:code]} warmed up by the game"
+    end
+  end
 
   # Runs the block with `server.http2` set as given, then restores it.
   def self.with_http2(is_enabled : Bool, allows_extended_connect : Bool = true, &) : Nil
@@ -102,13 +112,44 @@ module AnswerWarmUpRequestSpec
 end
 
 describe AmberGameKit::Relay::AnswerWarmUpRequest do
-  describe ".warm_up_request?" do
-    it "is true for a GET or HEAD of a path ending in /warm_up under any base" do
-      AmberGameKit::Relay::AnswerWarmUpRequest.warm_up_request?(HTTP::Request.new("GET", "/sample_game/warm_up")).should be_true
-      AmberGameKit::Relay::AnswerWarmUpRequest.warm_up_request?(HTTP::Request.new("HEAD", "/quest/warm_up?x=1")).should be_true
-      AmberGameKit::Relay::AnswerWarmUpRequest.warm_up_request?(HTTP::Request.new("POST", "/sample_game/warm_up")).should be_false
-      AmberGameKit::Relay::AnswerWarmUpRequest.warm_up_request?(HTTP::Request.new("GET", "/sample_game/health")).should be_false
-      AmberGameKit::Relay::AnswerWarmUpRequest.warm_up_request?(HTTP::Request.new("GET", "/sample_game/warm_up/more")).should be_false
+  describe "#warm_up_request?" do
+    it "is true only for a GET or HEAD of exactly a game's base + warm_up" do
+      answer = AmberGameKit::Relay::AnswerWarmUpRequest.new(Set{"/sample_game/warm_up", "/quest/warm_up"})
+      answer.warm_up_request?(HTTP::Request.new("GET", "/sample_game/warm_up")).should be_true
+      answer.warm_up_request?(HTTP::Request.new("HEAD", "/quest/warm_up?x=1")).should be_true
+      answer.warm_up_request?(HTTP::Request.new("POST", "/sample_game/warm_up")).should be_false
+      answer.warm_up_request?(HTTP::Request.new("GET", "/sample_game/health")).should be_false
+      answer.warm_up_request?(HTTP::Request.new("GET", "/sample_game/warm_up/more")).should be_false
+      answer.warm_up_request?(HTTP::Request.new("GET", "/sample_game/rooms/ABCD/warm_up")).should be_false
+      answer.warm_up_request?(HTTP::Request.new("GET", "/rooms/ABCD/warm_up")).should be_false
+      answer.warm_up_request?(HTTP::Request.new("GET", "/other_game/warm_up")).should be_false
+    end
+  end
+
+  describe ".for_game_socket_routes" do
+    it "takes each game's base from its socket route, so /sample_game/ws gives /sample_game/warm_up" do
+      answer = AmberGameKit::Relay::AnswerWarmUpRequest.for_game_socket_routes(Amber::Server.router)
+      answer.collection_of_warm_up_paths.should eq(Set{"/sample_game/warm_up"})
+      AmberGameKit::Relay::AnswerWarmUpRequest.warm_up_path_for_socket_path("/ws").should eq("/warm_up")
+    end
+  end
+
+  it "lets a game route such as /rooms/:code/warm_up reach the game on both listeners" do
+    relay = AnswerWarmUpRequestSpec::RelayWithAccessLog.new
+    plain_client = relay.plain_client
+    tls_client = relay.tls_client
+    begin
+      {plain_client, tls_client}.each do |client|
+        {"/rooms/ABCD/warm_up", "/sample_game/rooms/ABCD/warm_up"}.each do |path|
+          response = client.get(path)
+          response.status_code.should eq(200)
+          response.body.should eq("room ABCD warmed up by the game")
+        end
+      end
+    ensure
+      plain_client.close
+      tls_client.close
+      relay.close
     end
   end
 

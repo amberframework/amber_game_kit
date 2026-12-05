@@ -23,7 +23,8 @@ module AmberGameKit::Relay
   # sockets over HTTP/1.1 would.
   #
   # Both listeners answer `<game base>warm_up` with 204 before Amber's
-  # pipelines (`AnswerWarmUpRequest`); relay_link.js fetches it on the TLS
+  # pipelines (`AnswerWarmUpRequest`), for exactly the base of each game
+  # socket route drawn when it is built; relay_link.js fetches it on the TLS
   # origin before a link's first socket there.
   class ServeOnPlainAndTlsListeners
     Log = ::Log.for(self)
@@ -43,11 +44,14 @@ module AmberGameKit::Relay
     getter registry : Registry
     # Bans, per-visitor limits and the access log for the TLS listener.
     getter guard : GuardTlsListener
+    # Answers each served game's `<game base>warm_up`.
+    getter answer_warm_up_request : AnswerWarmUpRequest
 
     def initialize(@amber_server : Amber::Server, @tls_listener : TlsListenerSettings, @registry : Registry = AmberGameKit::Relay.registry,
                    @plain_host : String = Amber.settings.host, @plain_port : Int32 = Amber.settings.port)
-      @guard = GuardTlsListener.from_settings(@tls_listener, @registry)
-      handler = HTTP::Server.build_middleware([@guard, AnswerWarmUpRequest.new, @amber_server.handler] of HTTP::Handler)
+      @answer_warm_up_request = AnswerWarmUpRequest.for_game_socket_routes(@amber_server.router)
+      @guard = GuardTlsListener.from_settings(@tls_listener, @registry, @answer_warm_up_request)
+      handler = HTTP::Server.build_middleware([@guard, @answer_warm_up_request, @amber_server.handler] of HTTP::Handler)
       @http_server = Amber::HTTP2::DualProtocolServer.new(handler, Amber.settings.server.http2)
     end
 
