@@ -273,9 +273,10 @@ end
 # own error is lost (counted in `phones_gone`), never rejoined, and its
 # generator keeps running.
 describe "RelayLoad --transport h2 lost phones" do
-  it "loses the phone on a WebSocketProtocolError or a StreamClosedError, and on no other IO::Error" do
+  it "loses the phone on a WebSocketProtocolError, and on no other IO::Error" do
     RelayLoad.loses_the_phone?(Amber::HTTP2::Client::WebSocketProtocolError.new("1009")).should be_true
-    RelayLoad.loses_the_phone?(Amber::HTTP2::Client::StreamClosedError.new("released")).should be_true
+    # The client released the stream itself: the phone rejoins, as over HTTP/1.1.
+    RelayLoad.loses_the_phone?(Amber::HTTP2::Client::StreamClosedError.new("released")).should be_false
     RelayLoad.loses_the_phone?(Amber::HTTP2::Client::ConnectionLostError.new("gone")).should be_false
     RelayLoad.loses_the_phone?(IO::Error.new("closed")).should be_false
   end

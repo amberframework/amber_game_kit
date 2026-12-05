@@ -196,11 +196,13 @@ module RelayLoad
 
   # Whether *error* ends a phone for good rather than sending it to rejoin:
   # the relay broke the WebSocket protocol on its HTTP/2 stream
-  # (`WebSocketProtocolError`), or Amber's client released the stream under
-  # a read or a send (`StreamClosedError`). A rejoin would hide the fault
-  # from the step, so the phone counts in `phones_gone` instead.
+  # (`WebSocketProtocolError`). A rejoin would hide that fault from the step,
+  # so the phone counts in `phones_gone` instead. A `StreamClosedError` is
+  # not one: Amber's client raises it when this side already released the
+  # stream (a reader that saw the relay end it, say), so the phone rejoins
+  # as it would after an HTTP/1.1 socket closed.
   def self.loses_the_phone?(error : Exception) : Bool
-    error.is_a?(Amber::HTTP2::Client::WebSocketProtocolError) || error.is_a?(Amber::HTTP2::Client::StreamClosedError)
+    error.is_a?(Amber::HTTP2::Client::WebSocketProtocolError)
   end
 
   def self.milliseconds_since_start : Float64
@@ -1044,7 +1046,8 @@ module RelayLoad
 
     # Runs the block under the send lock while the socket is open; true when
     # it ran without an IO error. An error that loses the phone
-    # (`RelayLoad.loses_the_phone?`) stops it.
+    # (`RelayLoad.loses_the_phone?`) stops it; a `StreamClosedError` (the
+    # reader released the stream first) leaves the rejoin to the read loop.
     private def send_safely(&) : Bool
       @send_lock.synchronize do
         return false if @socket.closed?
