@@ -23,8 +23,11 @@
 # - when caddy_block is set, a live site file (read over ssh, as --preflight
 #   and --dry-run also do) whose routes for the game's base_path are not all
 #   inside exactly one `# BEGIN/END amber-game-kit <game>` block holding a
-#   reverse_proxy line (a site file with no block and no route is a first
-#   deploy, and the block is added). The host script checks the same again
+#   reverse_proxy line for the base path, or one that maps the public path
+#   (from public_url, when it differs) onto the base path:
+#   `handle_path <public>/* { rewrite * <base_path>{path} reverse_proxy ... }`
+#   (a site file with no block and no route is a first deploy, and the block
+#   is added). The host script checks the same again
 #   before it switches <srv>/current.
 # On the host it writes the rollback target (<srv>/previous) before it
 # switches <srv>/current, and after the switch it fetches the live wasm from
@@ -108,7 +111,8 @@ module AmberGameKit
         return [] unless @config["caddy_block"]
         path = File.join(@game_root, @config["caddy_block"])
         return ["missing #{path}"] unless File.exist?(path)
-        finding = FindCaddyRouteBlockProblems.new(File.read(path), game: @config.fetch("game"), base_path: @config.fetch("base_path"))
+        finding = FindCaddyRouteBlockProblems.new(File.read(path), game: @config.fetch("game"), base_path: @config.fetch("base_path"),
+                                                                   public_path: Tooling.public_path_mapped_onto_base_path(@config))
         return ["#{path} holds no amber-game-kit #{@config["game"]} block with a route"] if finding.first_deploy?
         finding.perform.map { |problem| "#{path}: #{problem}" }
       rescue Refusal => refusal
@@ -155,24 +159,56 @@ module AmberGameKit
       "# #{side} amber-game-kit #{game}"
     end
 
-    # The route pattern for *base_path*, refusing a base path the pattern
-    # cannot carry as it is.
-    def self.caddy_route_line_pattern(base_path)
-      raise Refusal, "base_path #{base_path.inspect} must look like /my_game/" unless base_path =~ BASE_PATH_PATTERN
-      format(CADDY_ROUTE_LINE_PATTERN, prefix: base_path.chomp("/"))
+    # The route pattern for *base_path* (and *public_path*, when players reach
+    # the game at another path), refusing a path the pattern cannot carry as
+    # it is.
+    def self.caddy_route_line_pattern(base_path, public_path = nil)
+      list_of_paths = [base_path, public_path].compact.uniq
+      list_of_paths.each do |path|
+        raise Refusal, "base_path #{path.inspect} must look like /my_game/" unless path =~ BASE_PATH_PATTERN
+      end
+      prefix = list_of_paths.map { |path| path.chomp("/") }.join("|")
+      format(CADDY_ROUTE_LINE_PATTERN, prefix: list_of_paths.size > 1 ? "(#{prefix})" : prefix)
+    end
+
+    # The path of public_url when it differs from base_path (Pocket Rally:
+    # players use /rally/, the relay serves /pocket_rally/), else nil.
+    def self.public_path_mapped_onto_base_path(config)
+      public_url = config["public_url"].to_s
+      return nil if public_url.empty?
+      path = URI.parse(public_url).path.to_s
+      path = "#{path}/" unless path.end_with?("/")
+      return nil if path == "/" || path == config.fetch("base_path")
+      raise Refusal, "public_url #{public_url} has a path #{path.inspect} the route check cannot carry; it must look like /my_game/" unless path =~ BASE_PATH_PATTERN
+      path
+    end
+
+    # A `handle_path <public>/* {` line, and the `rewrite * <base_path>{path}`
+    # line inside it that maps the public path onto the base path.
+    def self.caddy_public_handle_pattern(public_path)
+      "^handle_path[ \t]+#{public_path.chomp("/")}/[*][ \t]*[{]$"
+    end
+
+    def self.caddy_public_rewrite_pattern(base_path)
+      "^rewrite[ \t]+[*][ \t]+#{base_path.chomp("/")}[{]path[}]$"
     end
 
     # The site file's routes for the game, as text: answers the problems
-    # found, none when every route line of the game's path sits in exactly
-    # one `# BEGIN/END amber-game-kit <game>` block that holds a reverse_proxy.
+    # found, none when every route line of the game's paths sits in exactly
+    # one `# BEGIN/END amber-game-kit <game>` block that holds a reverse_proxy
+    # for the base path, or a `handle_path <public>/*` block that rewrites
+    # onto the base path (`rewrite * <base_path>{path}`) and holds a reverse_proxy.
     # A site file with no block and no route of the game is the first deploy
     # (the host script adds the block); first_deploy? answers it.
     class FindCaddyRouteBlockProblems
-      def initialize(site_text, game:, base_path:)
+      def initialize(site_text, game:, base_path:, public_path: nil)
         @list_of_lines = site_text.lines.map(&:strip)
         @begin_marker = Tooling.caddy_marker(game, "BEGIN")
         @end_marker = Tooling.caddy_marker(game, "END")
-        @route_pattern = Regexp.new(Tooling.caddy_route_line_pattern(base_path))
+        @route_pattern = Regexp.new(Tooling.caddy_route_line_pattern(base_path, public_path))
+        @base_route_pattern = Regexp.new(Tooling.caddy_route_line_pattern(base_path))
+        @public_handle_pattern = public_path && Regexp.new(Tooling.caddy_public_handle_pattern(public_path))
+        @public_rewrite_pattern = Regexp.new(Tooling.caddy_public_rewrite_pattern(base_path))
         @base_path = base_path
       end
 
@@ -196,7 +232,7 @@ module AmberGameKit
         return ["`#{@end_marker}` comes before `#{@begin_marker}`"] unless first < last
         list_of_inside, list_of_outside = list_of_route_indexes.partition { |index| index > first && index < last }
         list_of_problems = list_of_outside.map { |index| "line #{index + 1} routes #{@base_path} outside the marker block: #{@list_of_lines[index]}" }
-        has_proxy = proxy_for_the_path_inside?(first, last)
+        has_proxy = proxy_for_the_path_inside?(first, last) || public_path_mapped_inside?(first, last)
         unless list_of_inside.any? && has_proxy
           list_of_problems << "the marker block holds no #{@base_path} route with a reverse_proxy"
         end
@@ -204,6 +240,40 @@ module AmberGameKit
       end
 
       private
+
+      # A `handle_path <public>/* {` block whose own lines rewrite onto the
+      # base path and hold a reverse_proxy.
+      def public_path_mapped_inside?(first, last)
+        public_handle_pattern = @public_handle_pattern
+        return false unless public_handle_pattern
+        depth = 0
+        mapped_depth = 0
+        has_rewrite = false
+        has_proxy = false
+        ((first + 1)...last).any? do |index|
+          line = @list_of_lines[index]
+          next false if line.start_with?("#")
+          is_mapped = false
+          if line.start_with?("}")
+            is_mapped = has_rewrite && has_proxy if mapped_depth == depth && mapped_depth > 0
+            mapped_depth = 0 if mapped_depth == depth
+            depth -= 1
+          end
+          if mapped_depth > 0
+            has_rewrite ||= line =~ @public_rewrite_pattern
+            has_proxy ||= line.start_with?("reverse_proxy")
+          end
+          if line.end_with?("{")
+            depth += 1
+            if mapped_depth.zero? && line =~ public_handle_pattern
+              mapped_depth = depth
+              has_rewrite = false
+              has_proxy = false
+            end
+          end
+          is_mapped
+        end
+      end
 
       # A reverse_proxy that names the path itself or a named matcher for it
       # (`reverse_proxy @game ...`), or sits inside a { } block that a route
@@ -217,7 +287,7 @@ module AmberGameKit
           line = @list_of_lines[index]
           next false if line.start_with?("#")
           words = line.split(/[ \t]+/)
-          is_route = line =~ @route_pattern || (LIST_OF_MATCHER_USING_DIRECTIVES.include?(words[0]) && list_of_matcher_names.include?(words[1]))
+          is_route = line =~ @base_route_pattern || (LIST_OF_MATCHER_USING_DIRECTIVES.include?(words[0]) && list_of_matcher_names.include?(words[1]))
           if line.start_with?("}")
             route_block_depth = 0 if route_block_depth == depth
             depth -= 1
@@ -243,7 +313,7 @@ module AmberGameKit
             pending_name = Regexp.last_match(1)
           elsif line.start_with?("}")
             pending_name = nil
-          elsif line =~ @route_pattern
+          elsif line =~ @base_route_pattern
             name = line[/\A@[A-Za-z0-9_-]+/]
             list_of_names << name if name
             list_of_names << pending_name if pending_name && line.start_with?("path")
@@ -275,7 +345,8 @@ module AmberGameKit
         site_file = @config.fetch("site_file")
         site_text, is_read = @ssh_runner.run("cat #{site_file.shellescape}")
         raise Refusal, "could not read #{site_file} on #{@config["host"]}: #{site_text.strip[0, 300]}" unless is_read
-        finding = FindCaddyRouteBlockProblems.new(site_text, game: @config.fetch("game"), base_path: @config.fetch("base_path"))
+        finding = FindCaddyRouteBlockProblems.new(site_text, game: @config.fetch("game"), base_path: @config.fetch("base_path"),
+                                                  public_path: Tooling.public_path_mapped_onto_base_path(@config))
         list_of_problems = finding.perform
         if list_of_problems.any?
           raise Refusal, "#{site_file}: " + list_of_problems.join("; ") +
@@ -297,9 +368,14 @@ module AmberGameKit
     def self.caddy_route_check_script(config)
       return "" unless config["caddy_block"]
       game = config.fetch("game")
+      base_path = config.fetch("base_path")
+      public_path = public_path_mapped_onto_base_path(config)
+      # With no public path, public_handle matches no line (a stripped line never starts with a tab).
+      public_handle = public_path ? caddy_public_handle_pattern(public_path) : "^\t$"
       <<~SH
         awk -v begin_marker=#{caddy_marker(game, "BEGIN").shellescape} -v end_marker=#{caddy_marker(game, "END").shellescape} \\
-          -v route=#{caddy_route_line_pattern(config.fetch("base_path")).shellescape} '
+          -v route=#{caddy_route_line_pattern(base_path, public_path).shellescape} -v base_route=#{caddy_route_line_pattern(base_path).shellescape} \\
+          -v public_handle=#{public_handle.shellescape} -v public_rewrite=#{caddy_public_rewrite_pattern(base_path).shellescape} '
           function uses_matcher(text,  words) {
             split(text, words, /[ \t]+/)
             return words[1] ~ /^(reverse_proxy|handle|handle_path|route)$/ && (words[2] in matcher_names)
@@ -312,7 +388,7 @@ module AmberGameKit
             else if (in_block) {
               if (line ~ /^@[A-Za-z0-9_-]+[ \t]+[{]$/) { pending = line; sub(/[ \t].*/, "", pending) }
               else if (line ~ /^[}]/) pending = ""
-              else if (line ~ route) {
+              else if (line ~ base_route) {
                 if (line ~ /^@/) { name = line; sub(/[ \t].*/, "", name); matcher_names[name] = 1 }
                 else if (pending != "" && line ~ /^path[ \t]/) matcher_names[pending] = 1
               }
@@ -322,14 +398,22 @@ module AmberGameKit
           line == begin_marker { begins++; inside = 1; next }
           line == end_marker { ends++; if (!inside) misplaced++; inside = 0; next }
           line ~ /^#/ { next }
-          { for_path = (line ~ route || (inside && uses_matcher(line))) }
-          inside && line ~ /^[}]/ { if (route_depth == depth) route_depth = 0; depth-- }
+          { for_path = (line ~ base_route || (inside && uses_matcher(line))) }
+          inside && line ~ /^[}]/ {
+            if (mapped_depth > 0 && mapped_depth == depth) { if (mapped_rewrite && mapped_proxy) mapped++; mapped_depth = 0 }
+            if (route_depth == depth) route_depth = 0; depth--
+          }
+          inside && mapped_depth > 0 && line ~ public_rewrite { mapped_rewrite = 1 }
+          inside && mapped_depth > 0 && line ~ /^reverse_proxy/ { mapped_proxy = 1 }
           inside && line ~ /^reverse_proxy/ && (for_path || route_depth > 0) { proxies++ }
           line ~ route { routes++; if (!inside || begins != 1) outside++; else inside_routes++ }
-          inside && line ~ /[{]$/ { depth++; if (for_path && route_depth == 0) route_depth = depth }
+          inside && line ~ /[{]$/ {
+            depth++; if (for_path && route_depth == 0) route_depth = depth
+            if (mapped_depth == 0 && line ~ public_handle) { mapped_depth = depth; mapped_rewrite = 0; mapped_proxy = 0 }
+          }
           END {
             if (begins == 0 && ends == 0 && routes == 0) exit 0
-            if (begins != 1 || ends != 1 || misplaced > 0 || outside > 0 || inside_routes == 0 || proxies == 0) exit 1
+            if (begins != 1 || ends != 1 || misplaced > 0 || outside > 0 || inside_routes == 0 || (proxies == 0 && mapped == 0)) exit 1
           }' #{config.fetch("site_file").shellescape} #{config.fetch("site_file").shellescape} || {
           echo "#{config["site_file"]} does not hold the #{game} route in exactly one amber-game-kit #{game} marker block; stopping before any switch" >&2
           exit 1
