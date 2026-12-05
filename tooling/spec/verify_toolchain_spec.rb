@@ -236,6 +236,21 @@ describe "verify_toolchain" do
     assert_match(/the receipt has no tree sha256 for .*wasi-sdk/, refusal)
   end
 
+  # kit#20 review 2 MINOR 2: a recorded chrome-headless-shell is rehashed too.
+  it "refuses a chrome-headless-shell tree changed after it was unpacked, once the receipt records its fetch" do
+    pin = @lock["chrome_headless_shell"]
+    write_file(File.join(@toolchain, pin["executable"]), "shell")
+    receipt = JSON.parse(File.read(File.join(@toolchain, "toolchain_receipt.json")))
+    receipt["sha256_by_name"]["chrome_headless_shell"] = pin["sha256"]
+    receipt["tree_sha256_by_name"]["chrome_headless_shell"] = AmberGameKit::Tooling.tree_sha256(File.join(@toolchain, pin["install_as"]))
+    write_json(File.join(@toolchain, "toolchain_receipt.json"), receipt)
+    verify
+    write_file(File.join(@toolchain, pin["executable"]), "swapped")
+    assert_match(%r{chrome-headless-shell hashes to \h{64}, the receipt recorded \h{64} at unpacking}, refusal)
+    FileUtils.rm_rf(File.join(@toolchain, pin["install_as"]))
+    assert_match(/chrome_headless_shell is missing: .* \(run fetch_wasm_toolchain.rb --chrome-headless-shell\)/, refusal)
+  end
+
   it "refuses a missing Chrome for Testing and one at another version" do
     write_script(@chrome_executable, File.basename(@lock["chrome_for_testing"]["executable"]), "Google Chrome for Testing 157.0.1.1")
     write_receipt

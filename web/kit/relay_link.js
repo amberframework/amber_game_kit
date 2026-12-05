@@ -9,8 +9,11 @@
 // Cloudflare) and costs the server less; the page's own route (443, through
 // Caddy) is the fallback. A screen tries the TLS route first, gives it
 // TLS_ROUTE_CONNECT_TIMEOUT_MS to open, and falls back on a timeout or a
-// failure. The first route that opens is kept for the rest of the tab's
-// session (sessionStorage), so a reconnect goes straight to it.
+// failure. Before its first socket the TLS route runs a warm-up fetch of at
+// most WARM_UP_TIMEOUT_MS, so on a network that silently drops the TLS port
+// the first fallback can take WARM_UP_TIMEOUT_MS + TLS_ROUTE_CONNECT_TIMEOUT_MS
+// (4.5 s), once per tab session. The first route that opens is kept for the
+// rest of the tab's session (sessionStorage), so a reconnect goes straight to it.
 //
 // A route can open and still not carry a game: a network that lets the TLS
 // handshake through but cuts long flows. An open that closes within
@@ -48,6 +51,7 @@
 // onOpen sends the page's hello as on any reconnect.
 
 export const TLS_ROUTE_CONNECT_TIMEOUT_MS = 3000;
+export const WARM_UP_TIMEOUT_MS = 1500;
 export const SHORT_LIVED_OPEN_MS = 10000;
 export const SHORT_LIVED_OPENS_BEFORE_DEMOTION = 2;
 export const RETRY_TLS_ROUTE_AFTER_MS = 10 * 60 * 1000;
@@ -59,7 +63,9 @@ export const SEAT_MOVED_STATUS = "seat_moved";
 export const WAITING_FOR_HOST_STATUS = "waiting_for_host";
 export const AWAY_IN_BACK_FORWARD_CACHE_STATUS = "away_in_back_forward_cache";
 
-// The routes to try, best first: [{ name: "tls" | "page", url }].
+// The routes to try, best first: [{ name: "tls" | "page", url, warmUpUrl? }].
+// The TLS route's warmUpUrl is the kit's warm-up route on the TLS origin
+// (<base>warm_up, which the relay answers with 204 and does no work for).
 // The TLS listener's port comes from <meta name="<game>-tls-relay-port">;
 // an empty port, or the page already on that port, leaves one route.
 // ?relay=page or ?relay=tls keeps only that route (for testing).
@@ -68,7 +74,7 @@ export function relayRoutes(game, doc = document, loc = location) {
   const pageScheme = loc.protocol === "https:" ? "wss:" : "ws:";
   const pageRoute = { name: "page", url: `${pageScheme}//${loc.host}${base}ws` };
   const tlsPort = doc.querySelector(`meta[name="${game}-tls-relay-port"]`)?.content?.trim() || "";
-  const tlsRoute = { name: "tls", url: `wss://${loc.hostname}:${tlsPort}${base}ws` };
+  const tlsRoute = { name: "tls", url: `wss://${loc.hostname}:${tlsPort}${base}ws`, warmUpUrl: `https://${loc.hostname}:${tlsPort}${base}warm_up` };
   const forced = new URLSearchParams(loc.search).get("relay");
   if (!/^\d+$/.test(tlsPort) || (loc.protocol === "https:" && loc.port === tlsPort)) return [pageRoute];
   if (forced === "page") return [pageRoute];
@@ -95,12 +101,27 @@ function rememberRouteName(game, name) {
   } catch {}
 }
 
+// The warm-up before the first socket on a route with a warmUpUrl: a
+// credentialed no-cors fetch, so the browser holds a connection to that
+// origin (an HTTP/2 one where the server offers h2) for the socket to use.
+function fetchToWarmUp(url) {
+  return fetch(url, { credentials: "include", mode: "no-cors", cache: "no-store" });
+}
+
 export class RelayLink {
   // `game` names the storage keys; `routes` is relayRoutes(game)'s list, or one URL string.
   // webSocketClass is for specs; pages leave it to the browser's WebSocket.
+  // warmUpFetch(url) is the warm-up's fetch (specs pass their own);
+  // warmUpTimeoutMs caps how long a socket waits for it.
   constructor(game, routes, { connectTimeoutMs = TLS_ROUTE_CONNECT_TIMEOUT_MS, shortLivedOpenMs = SHORT_LIVED_OPEN_MS,
-    retryTlsRouteAfterMs = RETRY_TLS_ROUTE_AFTER_MS, webSocketClass = null } = {}) {
+    retryTlsRouteAfterMs = RETRY_TLS_ROUTE_AFTER_MS, webSocketClass = null, warmUpFetch = fetchToWarmUp,
+    warmUpTimeoutMs = WARM_UP_TIMEOUT_MS } = {}) {
     this.webSocketClass = webSocketClass;
+    this.warmUpFetch = warmUpFetch;
+    this.warmUpTimeoutMs = warmUpTimeoutMs;
+    // null before the link's one warm-up, "warming" while it runs, "done"
+    // once it settled or ran out of time.
+    this.warmUpState = null;
     this.isSeatMoved = false;
     // True from a persisted pagehide of a link that was open until its pageshow.
     this.isAwayInBackForwardCache = false;
@@ -226,13 +247,32 @@ export class RelayLink {
   connect() {
     if (this.isSeatMoved) return;
     this.wantOpen = true;
+    if (this.warmUpState === "warming") return;
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) return;
     this.onStatus("connecting");
     this.openRoute(this.firstRouteIndex());
   }
 
+  // Opens the route at index. A route with a warmUpUrl waits for the link's
+  // one warm-up first, at most warmUpTimeoutMs; a failed or slow warm-up
+  // still opens the route. Chrome carries a WebSocket over HTTP/2 (RFC 8441)
+  // only on an HTTP/2 connection it already holds to that origin, so a page
+  // served from another origin (Caddy on 443) would otherwise open the TLS
+  // route over HTTP/1.1.
   openRoute(index) {
     const route = this.routes[index];
+    if (route.warmUpUrl && this.warmUpState === null) {
+      this.warmUpState = "warming";
+      let timer = null;
+      const ranOutOfTime = new Promise((resolve) => { timer = setTimeout(resolve, this.warmUpTimeoutMs); });
+      const warmUp = Promise.resolve().then(() => this.warmUpFetch(route.warmUpUrl)).catch(() => {});
+      Promise.race([warmUp, ranOutOfTime]).then(() => {
+        clearTimeout(timer);
+        this.warmUpState = "done";
+        if (this.wantOpen && !this.isSeatMoved) this.openRoute(index);
+      });
+      return;
+    }
     const SocketClass = this.webSocketClass || WebSocket;
     const socket = new SocketClass(route.url);
     const hasFallback = index + 1 < this.routes.length;

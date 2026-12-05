@@ -330,9 +330,10 @@ module AmberGameKit
         end
       end
 
-      # Every locked archive (Chrome for Testing included) is unpacked, was
-      # fetched at the locked sha256, and its tree still hashes to what the
-      # fetch recorded, so an edited or swapped tree is refused.
+      # Every locked archive (Chrome for Testing included, and
+      # chrome-headless-shell once the receipt records a fetch of it) is
+      # unpacked, was fetched at the locked sha256, and its tree still hashes
+      # to what the fetch recorded, so an edited or swapped tree is refused.
       # The linker link_linux_relay.rb uses for the Linux relay prints the
       # locked version line.
       def check_linux_linker
@@ -349,9 +350,16 @@ module AmberGameKit
         receipt_text = @machine.read_file(File.join(@toolchain_dir, "toolchain_receipt.json"))
         receipt = receipt_text ? (JSON.parse(receipt_text) rescue {}) : nil
         list_of_entries = @lock.fetch("list_of_archives") + [@lock.fetch("chrome_for_testing").merge("name" => "chrome_for_testing")]
+        # Only web_socket_transport_check.rb fetches chrome-headless-shell, so
+        # it is held to the lock where a fetch of it was recorded.
+        if receipt && receipt.dig("sha256_by_name", "chrome_headless_shell")
+          list_of_entries += [@lock.fetch("chrome_headless_shell").merge("name" => "chrome_headless_shell")]
+        end
+        fetch_hint_by_name = { "chrome_for_testing" => "fetch_wasm_toolchain.rb --chrome",
+                               "chrome_headless_shell" => "fetch_wasm_toolchain.rb --chrome-headless-shell" }
         list_of_entries.each do |archive|
           tree = File.join(@toolchain_dir, archive.fetch("install_as"))
-          fetch_hint = archive["name"] == "chrome_for_testing" ? "fetch_wasm_toolchain.rb --chrome" : "fetch_wasm_toolchain.rb"
+          fetch_hint = fetch_hint_by_name.fetch(archive["name"], "fetch_wasm_toolchain.rb")
           next problem("#{archive["name"]} is missing: #{tree} (run #{fetch_hint})") unless @machine.directory?(tree)
           if receipt
             fetched_sha = receipt.dig("sha256_by_name", archive["name"])

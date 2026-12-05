@@ -2,16 +2,16 @@ version: 2.0
 shards:
   amber:
     git: https://github.com/amberframework/amber.git
-    version: 2.0.0-beta.18+git.commit.151cd9b5d8290b1fdc68bdcfdf0936f85537cdcf
-    checksum: sha256-v2:ccdd43e1988543ed9af47719aca6c0fa491f8c5d5515f8f08240a335d74109f3
+    version: 2.0.0-beta.18+git.commit.55818547a5865fad8af4d847f222e1b07d5433e7
+    checksum: sha256-v2:a8480c88ccfb8f87cce55613fea28acccfb5fe3cd60901c5856f0b780ba16d70
 
   beryl:
     git: https://github.com/amberframework/beryl.git
-    version: 0.2.6
-    checksum: sha256-v2:9c303e4143ce7a76b01f1cc5261e3fc216c09ec9e4f0073699260fb185d4c588
+    version: 0.2.8
+    checksum: sha256-v2:3c518fee03c27d78587f454232a456de008f055443ca47c76c104094d8ff5a93
 
   mica:
     git: https://github.com/amberframework/mica.git
-    version: 0.5.0
-    checksum: sha256-v2:c822dc5e3ad1363ecdcaddbe0a33e43d980fc3a8c7788768f2821ed28eea7ac0
+    version: 0.6.0
+    checksum: sha256-v2:036f95fa28d644100b77096ba8beb1d2a8287c24a39e60b897d1c0b0c4e52ee2
 

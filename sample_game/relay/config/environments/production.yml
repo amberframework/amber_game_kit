@@ -6,6 +6,33 @@ server:
   # Set AMBER_SERVER_SECRET_KEY_BASE in the host's app.env; reopen and seat
   # tokens are signed with it.
   secret_key_base: ""
+  # HTTP/2 is off: both listeners speak HTTP/1.1 only (the TLS listener
+  # offers ALPN http/1.1 alone, and the plain listener takes no h2c), so
+  # every phone opens its WebSocket with an HTTP/1.1 Upgrade. Measured in
+  # AC11 droplet session ac11-202612050815 (results: AC11 final/RESULTS.md in
+  # the capacity program's reports; raw data in amber
+  # benchmarks/digitalocean/round28/AC11/ac11-202612050815; same binary,
+  # three $4 s-1vcpu-512mb-10gb droplets, WebSockets on TLS 1.3, rooms of 4):
+  # over HTTP/2 the relay held about 349 KiB per player above its resting
+  # memory against 131 KiB over HTTP/1.1, every HTTP/2 ramp reached the
+  # droplet's 512 MiB near 800 players (one ended in the kernel's out of
+  # memory killer), and the median players held fell from 900 to 0. Turn it
+  # on with AMBER_SERVER_HTTP2_ENABLED=true (no rebuild) once Amber's HTTP/2
+  # memory fix is measured on a droplet at least matching HTTP/1.1.
+  #
+  # With it on, the TLS listener offers ALPN h2 and http/1.1, and Chrome opens
+  # a WebSocket over HTTP/2 (RFC 8441 extended CONNECT) only on an HTTP/2
+  # connection it already holds to the socket's origin. Measured with
+  # tooling/web_socket_transport_check.rb (chrome-headless-shell 158, two
+  # phones playing, m4-mini-02, 2026-12-05): a page served by the TLS
+  # listener opens its socket over h2; with `extended_connect: false` (or
+  # AMBER_SERVER_HTTP2_EXTENDED_CONNECT=false) over HTTP/1.1; a page from
+  # another origin (Caddy on 443) taking the TLS route opens it over h2 only
+  # after relay_link.js's warm-up fetch of the kit's warm_up route on the TLS
+  # origin.
+  http2:
+    enabled: false
+    extended_connect: true
   # A ceiling on the garbage collector's heap, so a relay that ever ran away
   # stops and is restarted by its supervisor instead of the kernel's out of
   # memory killer picking a process on the droplet. Measured in AC11 session

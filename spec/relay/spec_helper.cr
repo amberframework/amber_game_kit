@@ -71,3 +71,12 @@ def close_code_sent(io : IO::Memory) : Int32?
     return nil
   end
 end
+
+# Specs that serve real sockets install their registry (GameSocket reads the
+# installed one); this puts the module back as a fresh boot finds it, so
+# boot_spec's "raises until a registry is installed" holds in any file order.
+module AmberGameKit::Relay
+  def self.forget_installed_registry_for_spec : Nil
+    @@registry = nil
+  end
+end

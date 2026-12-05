@@ -25,6 +25,16 @@ OptionParser.parse do |parser|
     abort "--tcp-nodelay takes on or off" unless %w[on off].includes?(value)
     settings.tcp_nodelay = value == "on"
   end
+  parser.on("--transport TRANSPORT", "h1 (the default: an HTTP/1.1 Upgrade per phone) or h2 (an extended CONNECT stream of an HTTP/2 connection per phone, over TLS 1.3 with ALPN h2; falls back to h1 as a browser does)") do |value|
+    transport = RelayLoad::Transport.from_label?(value)
+    abort "--transport takes h1 or h2" unless transport
+    settings.transport = transport
+  end
+  parser.on("--phones-per-connection N", "with --transport h2, phones whose streams share one HTTP/2 connection (default 1, as browser tabs)") do |value|
+    count = value.to_i?
+    abort "--phones-per-connection takes a whole number of at least 1" unless count && count >= 1
+    settings.phones_per_connection = count
+  end
   parser.on("--place NAME", "the place name simulated phones walk in (default start)") { |value| settings.place_name = value }
   parser.on("--form FORM", "keyed (a JSON object, the default) or compact (a JSON array) position bodies") do |value|
     abort "--form takes #{RelayLoad::LIST_OF_POSITION_FORMS.join(" or ")}" unless RelayLoad::LIST_OF_POSITION_FORMS.includes?(value)
@@ -72,6 +82,9 @@ OptionParser.parse do |parser|
   parser.on("--relay-only-screen-share F", "share of p2p GUESTS whose link never opens (0 to 1)") { |value| settings.relay_only_screen_share = value.to_f }
   parser.on("--game-offset N", "added to every game number (one range per generator process)") { |value| settings.game_offset = value.to_i }
   parser.on("--generator-cpu-limit N", "stop when the generator uses this much CPU (percent of one core)") { |value| settings.generator_cpu_limit_percent = value.to_f }
+end
+if settings.transport.http2? && URI.parse(settings.relay_url).scheme != "wss"
+  abort "--transport h2 needs a wss:// --url (HTTP/2 is negotiated in TLS ALPN)"
 end
 settings.positions_per_second = 6.0 if settings.compact? && settings.positions_per_second == 12.5
 if settings.p2p_mode.turn?

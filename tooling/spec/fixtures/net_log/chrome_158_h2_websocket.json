@@ -1,0 +1,272 @@
+{
+  "constants": {
+    "clientInfo": {
+    },
+    "logEventTypes": {
+      "HTTP2_SESSION_RECV_HEADERS": 265,
+      "HTTP2_SESSION_SEND_HEADERS": 264,
+      "HTTP_TRANSACTION_HTTP2_SEND_REQUEST_HEADERS": 242,
+      "HTTP_TRANSACTION_READ_RESPONSE_HEADERS": 245
+    },
+    "logSourceType": {
+      "HTTP2_SESSION": 11,
+      "URL_REQUEST": 1
+    }
+  },
+  "events": [
+    {
+      "params": {
+        "headers": [
+          ":method: GET",
+          ":authority: 127.0.0.1:54357",
+          ":scheme: https",
+          ":path: /sample_game/",
+          "sec-ch-ua: \"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+          "sec-ch-ua-mobile: ?0",
+          "sec-ch-ua-platform: \"macOS\"",
+          "upgrade-insecure-requests: 1",
+          "user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.36 Safari/537.36",
+          "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+          "sec-fetch-site: none",
+          "sec-fetch-mode: navigate",
+          "sec-fetch-user: ?1",
+          "sec-fetch-dest: document",
+          "accept-encoding: gzip, deflate, br, zstd",
+          "priority: u=0, i"
+        ]
+      },
+      "phase": 0,
+      "source": {
+        "id": 11,
+        "start_time": "892009554",
+        "type": 1
+      },
+      "time": "892009560",
+      "type": 242
+    },
+    {
+      "params": {
+        "exclusive": true,
+        "fin": true,
+        "has_priority": true,
+        "headers": [
+          ":method: GET",
+          ":authority: 127.0.0.1:54357",
+          ":scheme: https",
+          ":path: /sample_game/",
+          "sec-ch-ua: \"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+          "sec-ch-ua-mobile: ?0",
+          "sec-ch-ua-platform: \"macOS\"",
+          "upgrade-insecure-requests: 1",
+          "user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.36 Safari/537.36",
+          "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+          "sec-fetch-site: none",
+          "sec-fetch-mode: navigate",
+          "sec-fetch-user: ?1",
+          "sec-fetch-dest: document",
+          "accept-encoding: gzip, deflate, br, zstd",
+          "priority: u=0, i"
+        ],
+        "parent_stream_id": 0,
+        "source_dependency": {
+          "id": 15,
+          "type": 17
+        },
+        "stream_id": 1,
+        "weight": 256
+      },
+      "phase": 0,
+      "source": {
+        "id": 22,
+        "start_time": "892009560",
+        "type": 11
+      },
+      "time": "892009560",
+      "type": 264
+    },
+    {
+      "params": {
+        "fin": false,
+        "headers": [
+          ":status: 200",
+          "cache-control: no-cache",
+          "content-type: text/html; charset=utf-8",
+          "content-length: 2649"
+        ],
+        "stream_id": 1
+      },
+      "phase": 0,
+      "source": {
+        "id": 22,
+        "start_time": "892009560",
+        "type": 11
+      },
+      "time": "892009560",
+      "type": 265
+    },
+    {
+      "params": {
+        "headers": [
+          "HTTP/1.1 200",
+          "cache-control: no-cache",
+          "content-type: text/html; charset=utf-8",
+          "content-length: 2649"
+        ]
+      },
+      "phase": 0,
+      "source": {
+        "id": 11,
+        "start_time": "892009554",
+        "type": 1
+      },
+      "time": "892009560",
+      "type": 245
+    },
+    {
+      "params": {
+        "headers": [
+          ":method: GET",
+          ":authority: 127.0.0.1:54357",
+          ":scheme: https",
+          ":path: /sample_game/css/sample_game.css",
+          "sec-ch-ua-platform: \"macOS\"",
+          "user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.36 Safari/537.36",
+          "sec-ch-ua: \"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+          "sec-ch-ua-mobile: ?0",
+          "accept: text/css,*/*;q=0.1",
+          "sec-fetch-site: same-origin",
+          "sec-fetch-mode: no-cors",
+          "sec-fetch-dest: style",
+          "referer: https://127.0.0.1:54357/sample_game/",
+          "accept-encoding: gzip, deflate, br, zstd",
+          "priority: u=0"
+        ]
+      },
+      "phase": 0,
+      "source": {
+        "id": 23,
+        "start_time": "892009564",
+        "type": 1
+      },
+      "time": "892009566",
+      "type": 242
+    },
+    {
+      "params": {
+        "headers": [
+          "HTTP/1.1 200",
+          "cache-control: no-cache",
+          "x-content-type-options: nosniff",
+          "vary: Accept-Encoding",
+          "etag: W/\"1796458152\"",
+          "last-modified: Sat, 05 Dec 2026 08:09:12 GMT",
+          "content-type: text/css; charset=utf-8",
+          "accept-ranges: bytes",
+          "content-length: 3275"
+        ]
+      },
+      "phase": 0,
+      "source": {
+        "id": 23,
+        "start_time": "892009564",
+        "type": 1
+      },
+      "time": "892009566",
+      "type": 245
+    },
+    {
+      "params": {
+        "headers": [
+          ":method: CONNECT",
+          ":authority: 127.0.0.1:54357",
+          ":scheme: https",
+          ":path: /sample_game/ws",
+          ":protocol: websocket",
+          "pragma: no-cache",
+          "cache-control: no-cache",
+          "user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.36 Safari/537.36",
+          "origin: https://127.0.0.1:54357",
+          "sec-websocket-version: 13",
+          "accept-encoding: gzip, deflate, br, zstd",
+          "sec-websocket-extensions: permessage-deflate; client_max_window_bits"
+        ]
+      },
+      "phase": 0,
+      "source": {
+        "id": 144,
+        "start_time": "892009644",
+        "type": 1
+      },
+      "time": "892009644",
+      "type": 242
+    },
+    {
+      "params": {
+        "exclusive": true,
+        "fin": false,
+        "has_priority": true,
+        "headers": [
+          ":method: CONNECT",
+          ":authority: 127.0.0.1:54357",
+          ":scheme: https",
+          ":path: /sample_game/ws",
+          ":protocol: websocket",
+          "pragma: no-cache",
+          "cache-control: no-cache",
+          "user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.36 Safari/537.36",
+          "origin: https://127.0.0.1:54357",
+          "sec-websocket-version: 13",
+          "accept-encoding: gzip, deflate, br, zstd",
+          "sec-websocket-extensions: permessage-deflate; client_max_window_bits"
+        ],
+        "parent_stream_id": 0,
+        "source_dependency": {
+          "id": 144,
+          "type": 1
+        },
+        "stream_id": 43,
+        "weight": 147
+      },
+      "phase": 0,
+      "source": {
+        "id": 22,
+        "start_time": "892009560",
+        "type": 11
+      },
+      "time": "892009644",
+      "type": 264
+    },
+    {
+      "params": {
+        "fin": false,
+        "headers": [
+          ":status: 200"
+        ],
+        "stream_id": 43
+      },
+      "phase": 0,
+      "source": {
+        "id": 22,
+        "start_time": "892009560",
+        "type": 11
+      },
+      "time": "892009645",
+      "type": 265
+    },
+    {
+      "params": {
+        "headers": [
+          "HTTP/1.1 200"
+        ]
+      },
+      "phase": 0,
+      "source": {
+        "id": 144,
+        "start_time": "892009644",
+        "type": 1
+      },
+      "time": "892009645",
+      "type": 245
+    }
+  ]
+}
