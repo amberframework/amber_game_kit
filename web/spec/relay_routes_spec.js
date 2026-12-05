@@ -1,5 +1,5 @@
 import { describe, it, expect, wait } from "./support/runner.js";
-import { RelayLink, relayRoutes, TLS_ROUTE_CONNECT_TIMEOUT_MS } from "../kit/relay_link.js";
+import { RelayLink, relayRoutes, TLS_ROUTE_CONNECT_TIMEOUT_MS, WARM_UP_TIMEOUT_MS } from "../kit/relay_link.js";
 
 // Ports Woodshop tooling/link_fallback_check.mjs (36 checks) onto the kit's
 // RelayLink: the TLS route is tried first, a timeout or a failure falls back
@@ -7,13 +7,16 @@ import { RelayLink, relayRoutes, TLS_ROUTE_CONNECT_TIMEOUT_MS } from "../kit/rel
 // ?relay= and the port meta narrow the list. A recording WebSocket stands in
 // for the browser's; each scenario runs once, in order, and its examples read
 // what it saw. The kit names the storage keys and the port meta after the
-// game ("route_spec" here) where Woodshop hard-coded "woodshop".
+// game ("route_spec" here) where Woodshop hard-coded "woodshop". Every link
+// gets a warm-up fetch that has already succeeded, so no spec touches the
+// network; the TLS route's first socket opens once that warm-up settles.
 
 const GAME = "route_spec";
 const ROUTE_KEY = `${GAME}.relayRoute`;
 const ROUTE_AT_KEY = `${GAME}.relayRouteAt`;
 const TLS_URL = "wss://agentc.consulting:8443/woodshop/ws";
 const PAGE_URL = "wss://agentc.consulting/woodshop/ws";
+const WARM_UP_URL = "https://agentc.consulting:8443/woodshop/health";
 
 class RecordingSocket {
   static listOfSockets = [];
@@ -66,12 +69,19 @@ function forgetRememberedRoute() {
 function freshLink(options = {}) {
   RecordingSocket.listOfSockets = [];
   forgetRememberedRoute();
-  const link = new RelayLink(GAME, productionRoutes(), { connectTimeoutMs: 40, webSocketClass: RecordingSocket, ...options });
+  const link = new RelayLink(GAME, productionRoutes(), { connectTimeoutMs: 40, webSocketClass: RecordingSocket,
+    warmUpFetch: () => Promise.resolve(), ...options });
   const listOfStatuses = [];
   link.onStatus = (status) => listOfStatuses.push(status);
   link.onOpenCount = 0;
   link.onOpen = () => { link.onOpenCount += 1; };
   return { link, listOfStatuses };
+}
+
+// Connects and lets the link's warm-up settle, so its first socket exists.
+async function connectPastWarmUp(link) {
+  link.connect();
+  await wait(0);
 }
 
 // Runs `walk` once (the first example to ask) and hands every example its record.
@@ -82,7 +92,7 @@ function scenario(walk) {
 
 const tlsOpens = scenario(async () => {
   const { link, listOfStatuses } = freshLink();
-  link.connect();
+  await connectPastWarmUp(link);
   const seen = { firstUrl: lastSocket().url };
   lastSocket().accept();
   seen.isUsed = link.isOpen() && link.route === "tls" && listOfStatuses.at(-1) === "online" && link.onOpenCount === 1;
@@ -95,7 +105,7 @@ const tlsOpens = scenario(async () => {
 
 const tlsHangs = scenario(async () => {
   const { link } = freshLink();
-  link.connect();
+  await connectPastWarmUp(link);
   const tlsSocket = lastSocket();
   await wait(70);
   const seen = { urls: socketUrls(), tlsState: tlsSocket.readyState };
@@ -110,7 +120,7 @@ const tlsHangs = scenario(async () => {
 
 const tlsRefused = scenario(async () => {
   const { link, listOfStatuses } = freshLink();
-  link.connect();
+  await connectPastWarmUp(link);
   lastSocket().refuse();
   const seen = { urls: socketUrls(), statuses: listOfStatuses.slice() };
   lastSocket().accept();
@@ -128,7 +138,7 @@ const tlsRefused = scenario(async () => {
 
 const rememberedTlsStops = scenario(async () => {
   const { link } = freshLink({ connectTimeoutMs: 2000 });
-  link.connect();
+  await connectPastWarmUp(link);
   lastSocket().accept();
   lastSocket().close();
   await wait(600);
@@ -157,7 +167,7 @@ const lastRouteRetries = scenario(async () => {
 
 const shortLivedOpens = scenario(async () => {
   const { link } = freshLink({ connectTimeoutMs: 2000, shortLivedOpenMs: 10000 });
-  link.connect();
+  await connectPastWarmUp(link);
   lastSocket().accept();
   lastSocket().close();
   const seen = { retryMs: link.retryMs, remembered: sessionStorage.getItem(ROUTE_KEY) };
@@ -173,6 +183,79 @@ const shortLivedOpens = scenario(async () => {
   link.wantOpen = false;
   lastSocket().refuse();
   return seen;
+});
+
+// A warm-up the spec settles by hand: every call, and how many sockets
+// existed when it came.
+function handWarmUp() {
+  const record = { listOfCalls: [], settle: null, fail: null };
+  record.warmUpFetch = (url) => {
+    record.listOfCalls.push({ url, socketCountBefore: RecordingSocket.listOfSockets.length });
+    return new Promise((resolve, reject) => { record.settle = resolve; record.fail = reject; });
+  };
+  return record;
+}
+
+const warmUpComesFirst = scenario(async () => {
+  const warmUp = handWarmUp();
+  const { link, listOfStatuses } = freshLink({ connectTimeoutMs: 2000, warmUpFetch: warmUp.warmUpFetch, warmUpTimeoutMs: 2000 });
+  link.connect();
+  await wait(20);
+  const seen = { whileWarming: { socketCount: RecordingSocket.listOfSockets.length, statuses: listOfStatuses.slice() } };
+  link.connect();
+  await wait(0);
+  seen.afterSecondConnect = { socketCount: RecordingSocket.listOfSockets.length, fetchCount: warmUp.listOfCalls.length };
+  warmUp.settle({ type: "opaque" });
+  await wait(0);
+  seen.afterWarmUp = { urls: socketUrls(), calls: warmUp.listOfCalls.slice() };
+  lastSocket().accept();
+  lastSocket().close();
+  await wait(600);
+  seen.reconnect = { urls: socketUrls(), fetchCount: warmUp.listOfCalls.length };
+  link.stop();
+  return seen;
+});
+
+const warmUpFails = scenario(async () => {
+  const warmUp = handWarmUp();
+  const { link } = freshLink({ warmUpFetch: warmUp.warmUpFetch, warmUpTimeoutMs: 2000 });
+  link.connect();
+  await wait(0);
+  warmUp.fail(new TypeError("Failed to fetch"));
+  await wait(0);
+  const seen = { urls: socketUrls() };
+  lastSocket().accept();
+  seen.isOpen = link.isOpen() && link.route === "tls";
+  link.stop();
+  return seen;
+});
+
+const warmUpHangs = scenario(async () => {
+  const warmUp = handWarmUp();
+  const { link } = freshLink({ warmUpFetch: warmUp.warmUpFetch, warmUpTimeoutMs: 30 });
+  link.connect();
+  await wait(10);
+  const seen = { socketCountAt10Ms: RecordingSocket.listOfSockets.length };
+  await wait(40);
+  seen.urlsAfterCap = socketUrls();
+  lastSocket().accept();
+  seen.isOpen = link.isOpen() && link.route === "tls";
+  warmUp.settle({ type: "opaque" });
+  await wait(0);
+  seen.socketCountAfterLateWarmUp = RecordingSocket.listOfSockets.length;
+  link.stop();
+  return seen;
+});
+
+const warmUpStopped = scenario(async () => {
+  const warmUp = handWarmUp();
+  const { link } = freshLink({ warmUpFetch: warmUp.warmUpFetch, warmUpTimeoutMs: 2000 });
+  link.connect();
+  await wait(0);
+  link.stop();
+  warmUp.settle({ type: "opaque" });
+  await wait(0);
+  return { socketCount: RecordingSocket.listOfSockets.length };
 });
 
 describe("relay_link routes (Woodshop link_fallback_check)", () => {
@@ -198,6 +281,9 @@ describe("relay_link routes (Woodshop link_fallback_check)", () => {
     it("has a plain local page try wss on the same host name, then its own ws route", () => {
       const routes = relayRoutes(GAME, pageDocument("8443", "http://127.0.0.1:3917/woodshop/"), pageAt("http://127.0.0.1:3917/woodshop/"));
       expect(routes.map((route) => route.url)).toEqual(["wss://127.0.0.1:8443/woodshop/ws", "ws://127.0.0.1:3917/woodshop/ws"]);
+    });
+    it("gives the TLS route a warm-up on the game's health path at the TLS origin, and the page's route none", () => {
+      expect(productionRoutes().map((route) => route.warmUpUrl || null)).toEqual([WARM_UP_URL, null]);
     });
     it("leaves only the page's route for an empty port meta", () => {
       const routes = relayRoutes(GAME, pageDocument(""), pageAt("https://agentc.consulting/woodshop/"));
@@ -307,7 +393,7 @@ describe("relay_link routes (Woodshop link_fallback_check)", () => {
     it("resets the backoff once it outlives the short-lived window", async () => {
       const { link } = freshLink({ connectTimeoutMs: 2000, shortLivedOpenMs: 30 });
       link.retryMs = 4000;
-      link.connect();
+      await connectPastWarmUp(link);
       lastSocket().accept();
       await wait(60);
       link.wantOpen = false;
@@ -332,6 +418,33 @@ describe("relay_link routes (Woodshop link_fallback_check)", () => {
       const link = new RelayLink(GAME, productionRoutes(), { connectTimeoutMs: 2000, webSocketClass: RecordingSocket });
       expect(link.firstRouteIndex()).toBe(1);
       forgetRememberedRoute();
+    });
+  });
+
+  describe("the warm-up before the TLS route (Chrome opens a WebSocket over HTTP/2 only on a connection it holds)", () => {
+    it("caps the warm-up at 1500 ms", () => {
+      expect(WARM_UP_TIMEOUT_MS).toBe(1500);
+    });
+    it("opens no socket while the warm-up runs, and reports connecting", async () => {
+      expect((await warmUpComesFirst()).whileWarming).toEqual({ socketCount: 0, statuses: ["connecting"] });
+    });
+    it("treats a connect during the warm-up as connecting: no second fetch, no socket", async () => {
+      expect((await warmUpComesFirst()).afterSecondConnect).toEqual({ socketCount: 0, fetchCount: 1 });
+    });
+    it("fetches the TLS origin's health path before the first socket, then opens the TLS route", async () => {
+      expect((await warmUpComesFirst()).afterWarmUp).toEqual({ urls: TLS_URL, calls: [{ url: WARM_UP_URL, socketCountBefore: 0 }] });
+    });
+    it("warms up once per link: a reconnect opens the TLS route at once", async () => {
+      expect((await warmUpComesFirst()).reconnect).toEqual({ urls: `${TLS_URL} ${TLS_URL}`, fetchCount: 1 });
+    });
+    it("still opens the TLS route when the warm-up fails", async () => {
+      expect(await warmUpFails()).toEqual({ urls: TLS_URL, isOpen: true });
+    });
+    it("opens the TLS route once a slow warm-up runs out of time", async () => {
+      expect(await warmUpHangs()).toEqual({ socketCountAt10Ms: 0, urlsAfterCap: TLS_URL, isOpen: true, socketCountAfterLateWarmUp: 1 });
+    });
+    it("opens nothing when the link stopped during the warm-up", async () => {
+      expect(await warmUpStopped()).toEqual({ socketCount: 0 });
     });
   });
 });

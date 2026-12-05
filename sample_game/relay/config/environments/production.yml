@@ -7,10 +7,16 @@ server:
   # tokens are signed with it.
   secret_key_base: ""
   # HTTP/2 beside HTTP/1.1 on both listeners: the TLS listener offers ALPN h2
-  # and http/1.1, and browsers open each WebSocket as a stream of the page's
-  # HTTP/2 connection (RFC 8441 extended CONNECT). `extended_connect: false`
-  # (or AMBER_SERVER_HTTP2_EXTENDED_CONNECT=false) sends WebSockets back to
-  # HTTP/1.1; `enabled: false` turns HTTP/2 off.
+  # and http/1.1. Chrome opens a WebSocket over HTTP/2 (RFC 8441 extended
+  # CONNECT) only on an HTTP/2 connection it already holds to the socket's
+  # origin. Measured with tooling/web_socket_transport_check.rb
+  # (chrome-headless-shell 158, two phones playing, m4-mini-02, 2026-12-05):
+  # a page served by the TLS listener opens its socket over h2; with
+  # `extended_connect: false` (or AMBER_SERVER_HTTP2_EXTENDED_CONNECT=false)
+  # over HTTP/1.1; a page from another origin (Caddy on 443) taking the TLS
+  # route opened it over HTTP/1.1 until relay_link.js began fetching the
+  # game's health path on the TLS origin first, and over h2 with that warm-up.
+  # `enabled: false` turns HTTP/2 off.
   http2:
     enabled: true
     extended_connect: true
