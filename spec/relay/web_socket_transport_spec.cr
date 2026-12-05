@@ -58,6 +58,20 @@ module WebSocketTransportSpec
       Amber::HTTP2::Client.new("localhost", tls_port, context)
     end
 
+    # The protocol the TLS listener picks for a client that offers h2 first,
+    # as every browser does.
+    def negotiated_alpn_protocol : String?
+      context = ::Beryl::TLS::Context::Client.new
+      context.ca_certificates = ca_file
+      context.alpn_protocols = ["h2", "http/1.1"]
+      socket = ::Beryl::TLS::Socket::Client.new(TCPSocket.new("127.0.0.1", tls_port), context, sync_close: true, hostname: "localhost")
+      begin
+        socket.alpn_protocol
+      ensure
+        socket.close
+      end
+    end
+
     def close : Nil
       @serve.http_server.close
       FileUtils.rm_rf(@directory)
@@ -226,6 +240,41 @@ describe AmberGameKit::Relay::ServeOnPlainAndTlsListeners do
     ensure
       client.close
       relay.close
+    end
+  end
+
+  describe "#list_of_tls_alpn_protocols" do
+    it "negotiates h2 with a client that offers h2 first while HTTP/2 and extended CONNECT are on" do
+      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
+      begin
+        relay.negotiated_alpn_protocol.should eq("h2")
+      ensure
+        relay.close
+      end
+    end
+
+    it "negotiates http/1.1 with a client that offers h2 first when server.http2.enabled is false" do
+      http2_settings = Amber.settings.server.http2
+      http2_settings.enabled = false
+      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
+      begin
+        relay.negotiated_alpn_protocol.should eq("http/1.1")
+      ensure
+        http2_settings.enabled = true
+        relay.close
+      end
+    end
+
+    it "negotiates http/1.1 with a client that offers h2 first when server.http2.extended_connect is false" do
+      http2_settings = Amber.settings.server.http2
+      http2_settings.allows_extended_connect = false
+      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
+      begin
+        relay.negotiated_alpn_protocol.should eq("http/1.1")
+      ensure
+        http2_settings.allows_extended_connect = true
+        relay.close
+      end
     end
   end
 
