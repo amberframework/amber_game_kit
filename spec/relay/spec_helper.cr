@@ -11,10 +11,10 @@ AmberGameKit::Relay.register_settings
 SPEC_SECRET_KEY_BASE = "agentc-placeholder:spec-secret-key-base"
 
 # A WebSocket whose outgoing frames land in memory, so specs can read what the
-# relay sent to a phone.
+# relay sent to a phone; one of Amber's connections, as the relay's sockets are.
 def memory_socket : {HTTP::WebSocket, IO::Memory}
   io = IO::Memory.new
-  {HTTP::WebSocket.new(io), io}
+  {Amber::WebSockets::Connection.new(io).as(HTTP::WebSocket), io}
 end
 
 def sent_envelopes(io : IO::Memory) : Array(AmberGameKit::Relay::Envelope)

@@ -13,13 +13,41 @@ module AmberGameKit::Relay
     property host_player_id : String = ""
     # Counts host terms; each new host gets a higher number.
     property host_tenure : Int64 = 0
-    property latest_world : String = ""
+    # The latest world the host sent, as the inside of its JSON string
+    # (still escaped), in one buffer the room reuses for every world.
+    @latest_world_json = IO::Memory.new
     # The host's `world_order` for `latest_world`.
     property latest_world_order : Int64 = 0
     # When the last phone left; nil while anyone is seated.
     property emptied_at : Time::Instant? = nil
     # When the current host was last handed a reopen token.
     property reopen_token_issued_at : Time::Instant
+
+    # The latest world the host sent ("" before the first). Each call builds
+    # a new String from the kept JSON, so it belongs on the welcome, hand-off
+    # and resync paths, never on a per-message one.
+    def latest_world : String
+      return "" if @latest_world_json.size.zero?
+      quoted = String.build(@latest_world_json.size + 2) do |text|
+        text << '"'
+        text.write(@latest_world_json.to_slice)
+        text << '"'
+      end
+      String.from_json(quoted)
+    end
+
+    def latest_world=(world : String) : String
+      json = world.to_json
+      keep_latest_world_json(json.to_slice[1, json.bytesize - 2])
+      world
+    end
+
+    # Keeps *escaped_world*, the inside of a JSON string, as the latest world.
+    def keep_latest_world_json(escaped_world : Bytes) : Nil
+      @latest_world_json.clear
+      @latest_world_json.write(escaped_world)
+    end
+
     getter list_of_seats = [] of Seat
     # Screens watching without a seat (TVs). They never count as players: not
     # in `empty?`, `list_of_player_ids` or the player cap, and never promoted.
