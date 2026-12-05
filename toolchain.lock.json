@@ -172,6 +172,7 @@
     "ci_version_prefix": "ruby 2.6.10p210"
   },
   "list_of_supported_amber_commits": [
-    "718e62606b307b7dbe7cdbef8279c499bbe481a3"
+    "718e62606b307b7dbe7cdbef8279c499bbe481a3",
+    "52cd265c9b15cfbe2510d78efa78f715bc4aef53"
   ]
 }
