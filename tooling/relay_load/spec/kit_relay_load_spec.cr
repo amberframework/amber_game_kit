@@ -306,6 +306,45 @@ describe "RelayLoad --transport h2 lost phones" do
   end
 end
 
+# Phones that share one HTTP/2 connection (`--phones-per-connection`): ending
+# one phone ends its stream only, never the connection under the others.
+describe "RelayLoad --phones-per-connection sibling phones" do
+  it "keeps the other phones on a shared HTTP/2 connection sending and receiving when one phone stops" do
+    relay = KitRelayForSpec.new(serves_tls: true)
+    settings = relay.run_settings([1], "")
+    settings.transport = RelayLoad::Transport::Http2
+    settings.phones_per_connection = 4
+    pool = RelayLoad::Http2ConnectionPool.new(settings)
+    begin
+      game = RelayLoad::SimulateOneGame.new(settings, RelayLoad::TrafficLog.new, 0, pool)
+      game.perform
+      game.is_running?.should be_true
+      stopped_guest = game.list_of_phones[3]
+      list_of_siblings = game.list_of_phones[0, 3]
+      stopped_guest.stop
+      # Past REJOIN_DELAY: a sibling whose stream ended with the stopped
+      # phone's would have rejoined by now.
+      sleep 1.5.seconds
+      list_of_positions_sent_before = list_of_siblings.map(&.positions_sent)
+      list_of_heard_before = list_of_siblings.map do |phone|
+        list_of_siblings.reject(phone).map { |other| phone.last_heard(RelayLoad::POSITION_STREAM_KIND, other.player_id) || 0_i64 }
+      end
+      sleep 1.second
+      list_of_siblings.each_with_index do |phone, index|
+        phone.stopped?.should be_false
+        phone.rejoin_count.should eq(0)
+        phone.positions_sent.should be > list_of_positions_sent_before[index]
+        list_of_heard_now = list_of_siblings.reject(phone).map { |other| phone.last_heard(RelayLoad::POSITION_STREAM_KIND, other.player_id) || 0_i64 }
+        list_of_heard_now.zip(list_of_heard_before[index]).each { |(heard_now, heard_before)| heard_now.should be > heard_before }
+      end
+      stopped_guest.rejoin_count.should eq(0)
+      game.list_of_phones.each(&.stop)
+    ensure
+      relay.close
+    end
+  end
+end
+
 # An exception from the generator's own code in a phone's read loop is a bug
 # in this tool, not a relay drop: the phone stops, the step counts it, and
 # no rejoin is blamed on the relay.
