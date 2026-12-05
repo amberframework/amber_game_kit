@@ -40,6 +40,7 @@ describe RelayLoad::RampGamesUntilTheRelayStrains do
         line.games_with_lost_messages.should eq(0)
         line.messages_undelivered.should eq(0)
         line.phones_gone.should eq(0)
+        line.generator_errors.should eq(0)
         line.delivery_samples.should be > 0
         line.delivery_p99_ms.should be >= 0.0
         (line.measured_to_unix_s - line.measured_from_unix_s).should be_close(2.0, 0.5)
@@ -300,6 +301,48 @@ describe "RelayLoad --transport h2 lost phones" do
       second_game.is_running?.should be_true
       second_game.list_of_phones.each(&.stop)
     ensure
+      relay.close
+    end
+  end
+end
+
+# An exception from the generator's own code in a phone's read loop is a bug
+# in this tool, not a relay drop: the phone stops, the step counts it, and
+# no rejoin is blamed on the relay.
+describe "RelayLoad generator errors" do
+  it "stops the phone and counts a generator error, with no rejoin, when the phone's own message handling raises" do
+    relay = KitRelayForSpec.new
+    settings = relay.run_settings([1], "")
+    traffic_log = RelayLoad::TrafficLog.new
+    pool = RelayLoad::Http2ConnectionPool.new(settings)
+    world_identifier = RelayLoad::RunSettings.world_identifier_for(0)
+    opening_world_body = -> { %({"t":0,"n":0}) }
+    host = RelayLoad::SimulatedScreen.new(settings, traffic_log, RelayLoad::RunSettings.player_id_for(0, 0), world_identifier,
+      RelayLoad::GameShape::Off, true, opening_world_body, 0, pool, 0)
+    host.on_relay_event { |envelope, _received_at| raise KeyError.new("no seat for #{envelope.kind}") }
+    host.listen
+    guest = nil
+    begin
+      host.say_hello
+      code = host.wait_for_welcome
+      code.should_not be_empty
+      # The host hears peer_joined, and its handler raises.
+      joining_guest = RelayLoad::SimulatedScreen.new(settings, traffic_log, RelayLoad::RunSettings.player_id_for(0, 1),
+        world_identifier, RelayLoad::GameShape::Off, false, opening_world_body, 0, pool, 1)
+      guest = joining_guest
+      joining_guest.listen
+      joining_guest.join(code)
+      KitRelayForSpec.wait_until { host.stopped? }
+      # Past REJOIN_DELAY, so a rejoin would have shown.
+      sleep 1.5.seconds
+      host.stopped?.should be_true
+      host.rejoin_count.should eq(0)
+      counts = traffic_log.take_counts
+      counts.generator_error_count.should eq(1)
+      counts.rejoins_welcomed.should eq(0)
+    ensure
+      host.stop
+      guest.try(&.stop)
       relay.close
     end
   end

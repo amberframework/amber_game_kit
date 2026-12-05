@@ -6,7 +6,7 @@ require "json"
 SUMMED_KEYS = %w[games games_running games_refused relay_out_messages_per_s relay_out_kib_per_s relay_in_messages_per_s
                  relay_in_kib_per_s world_samples position_samples signal_samples handshake_samples screens screens_on_channel
                  generator_cpu_percent games_performed_distinct game_performs rejoins_welcomed rejoins_seat_proven
-                 rejoins_turned_away].freeze
+                 rejoins_turned_away generator_errors].freeze
 FIRST_PROCESS_KEYS = %w[relay_cpu_percent relay_rss_mib caddy_cpu_percent caddy_rss_mib combined_cpu_percent].freeze
 
 # One step line from the processes' lines for the same step.
@@ -14,7 +14,8 @@ def merge_step(list_of_lines)
   merged = list_of_lines.first.dup
   SUMMED_KEYS.each { |key| merged[key] = list_of_lines.sum { |line| line[key].to_f }.round(1) if merged.key?(key) }
   %w[games games_running games_refused world_samples position_samples signal_samples handshake_samples screens
-     screens_on_channel games_performed_distinct game_performs rejoins_welcomed rejoins_seat_proven rejoins_turned_away].each do |key|
+     screens_on_channel games_performed_distinct game_performs rejoins_welcomed rejoins_seat_proven rejoins_turned_away
+     generator_errors].each do |key|
     merged[key] = merged[key].to_i if merged.key?(key)
   end
   list_of_lines.flat_map(&:keys).uniq.each do |key|

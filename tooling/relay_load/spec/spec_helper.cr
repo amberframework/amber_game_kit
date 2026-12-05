@@ -179,6 +179,7 @@ class KitRelayForSpec
     getter messages_lost : Int32 = -1
     getter messages_undelivered : Int32 = -1
     getter phones_gone : Int32 = -1
+    getter generator_errors : Int32 = -1
     getter games_with_lost_messages : Int32 = -1
     getter delivery_p99_ms : Float64 = -1.0
     getter delivery_samples : Int32 = -1

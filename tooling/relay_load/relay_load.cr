@@ -67,6 +67,7 @@
 # CRYSTAL_PATH.
 require "http/web_socket"
 require "json"
+require "log"
 require "amber/http2/client"
 # The client speaks TLS only once Amber::TLS::Backend exists (amber/tls);
 # amber/http2/client/tls alone compiles but raises TLSNotCompiledIn at the
@@ -74,6 +75,7 @@ require "amber/http2/client"
 require "amber/tls"
 
 module RelayLoad
+  Log   = ::Log.for(self)
   START = Time.instant
 
   # Toolchains from 1.22.3-incremental-4 on speak TLS through Beryl in the
@@ -539,6 +541,10 @@ module RelayLoad
     @rejoins_welcomed = 0
     @rejoins_seat_proven = 0
     @rejoins_turned_away = 0
+    # Exceptions from the generator's own code in a phone's read loop (a bug
+    # here, not the relay), and the classes already logged.
+    @generator_error_count = 0
+    @list_of_logged_error_classes = Set(String).new
     @list_of_signal_latencies = [] of Float64
     @list_of_handshake_latencies = [] of Float64
     # Relay messages (both ways) by the shape of the game they belong to.
@@ -599,6 +605,17 @@ module RelayLoad
       @lock.synchronize { @socket_count_by_transport[transport] += 1 }
     end
 
+    # *error* came from the generator's own code, not the relay's socket: it
+    # counts in the step's `generator_errors`, and the first of each class is
+    # logged with its message.
+    def record_generator_error(error : Exception) : Nil
+      is_first_of_its_class = @lock.synchronize do
+        @generator_error_count += 1
+        @list_of_logged_error_classes.add?(error.class.name)
+      end
+      Log.error(exception: error) { "generator error #{error.class.name}: #{error.message}" } if is_first_of_its_class
+    end
+
     def record_refused_game : Nil
       @lock.synchronize { @refused_games += 1 }
     end
@@ -617,15 +634,15 @@ module RelayLoad
     end
 
     # Hands back everything counted since the last call and starts again,
-    # except the refused games and the rejoins, which count from the start of
-    # the run: games are refused while they open, before a step's
+    # except the refused games, the rejoins and the generator errors, which
+    # count from the start of the run: games are refused while they open, before a step's
     # measurement begins.
     def take_counts : TrafficCounts
       @lock.synchronize do
         counts = TrafficCounts.new(@list_of_position_latencies, @list_of_world_latencies, @list_of_signal_latencies,
           @list_of_handshake_latencies, @messages_received, @bytes_received, @messages_sent, @bytes_sent,
           @refused_games, @messages_by_shape, @rejoins_welcomed, @rejoins_seat_proven, @rejoins_turned_away,
-          @lost_messages_by_game, @out_of_order_message_count, @socket_count_by_transport.dup)
+          @lost_messages_by_game, @out_of_order_message_count, @socket_count_by_transport.dup, @generator_error_count)
         @list_of_position_latencies = [] of Float64
         @list_of_world_latencies = [] of Float64
         @list_of_signal_latencies = [] of Float64
@@ -656,7 +673,8 @@ module RelayLoad
     rejoins_turned_away : Int32,
     lost_messages_by_game : Hash(Int32, Int64),
     out_of_order_message_count : Int64,
-    socket_count_by_transport : Hash(Transport, Int32) do
+    socket_count_by_transport : Hash(Transport, Int32),
+    generator_error_count : Int32 do
     # "h2" when every socket opened so far ran over HTTP/2, otherwise "h1"
     # (an asked-for h2 that fell back to HTTP/1.1 reports "h1").
     def negotiated_transport : Transport
@@ -1009,8 +1027,14 @@ module RelayLoad
         is_phone_lost = false
         begin
           socket.run
-        rescue error
+        rescue error : IO::Error | RelayLoad::TLSFailure
           is_phone_lost = RelayLoad.loses_the_phone?(error)
+        rescue error
+          # The generator's own code failed (a message handler, say): a
+          # rejoin would blame the relay, so the phone stops and the step
+          # counts the error.
+          @traffic_log.record_generator_error(error)
+          return stop
         end
         # The relay closed the socket before seating the phone (its network
         # holds its share of connections, say): the game is turned away now,
@@ -1682,6 +1706,9 @@ module RelayLoad
         "messages_undelivered" => messages_undelivered.to_i32,
         # Phones of running games that stopped for good since the run began.
         "phones_gone" => @list_of_games.select(&.is_running?).sum(&.count_phones_gone),
+        # Exceptions from the generator's own code since the run began (a
+        # bug in this tool, logged once per class); any one ends the ramp.
+        "generator_errors" => counts.generator_error_count,
         # The measured stretch on the wall clock, so a sampler on the relay's
         # machine can be read over the same seconds.
         "measured_from_unix_s" => measured_from.to_unix_ms / 1000.0,
@@ -1734,7 +1761,8 @@ module RelayLoad
       list_of_marked.sum(0_i64) { |(game, list_of_marks)| game.count_undelivered(list_of_marks) }
     end
 
-    # Why the ramp stops here, or nil to go on: the CPU target, the
+    # Why the ramp stops here, or nil to go on: an error in the generator's
+    # own code (the step does not measure the relay), the CPU target, the
     # generator itself near the threads it may use, a latency past its
     # limit, or (with `strains_on_message_loss`) a message lost or undelivered,
     # a phone gone, or no deliveries at all.
@@ -1743,6 +1771,8 @@ module RelayLoad
       world_p95 = line["world_p95_ms"].as?(Float64) || 0.0
       cpu = line["combined_cpu_percent"].as?(Float64) || 0.0
       generator_cpu = line["generator_cpu_percent"].as?(Float64) || 0.0
+      generator_errors = line["generator_errors"].as?(Int32) || 0
+      return "generator_error" if generator_errors > 0
       return "cpu_target" if cpu >= @settings.cpu_limit_percent
       return "generator_cpu" if generator_cpu >= @settings.generator_cpu_limit_percent
       return "position_latency" if position_p95 > @settings.latency_limit_ms + @settings.position_allowance_ms
