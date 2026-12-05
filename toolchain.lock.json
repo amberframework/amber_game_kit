@@ -151,6 +151,17 @@
     "install_as": "chrome",
     "executable": "chrome/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
   },
+  "chrome_headless_shell": {
+    "about": "Chrome for Testing's headless-only build, for tooling/web_socket_transport_check.rb (which transport each page WebSocket uses). md5_base64 is the hash Google publishes for the object; sha256 is ours, from the download whose md5 matched.",
+    "version": "158.0.8127.36",
+    "platform": "mac-arm64",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+    "md5_base64": "2DIogA0Ml0ZJYGyvmRyJbw==",
+    "sha256": "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897",
+    "top_folder": "chrome-headless-shell-mac-arm64",
+    "install_as": "chrome-headless-shell",
+    "executable": "chrome-headless-shell/chrome-headless-shell"
+  },
   "ruby": {
     "local_path": "/usr/bin/ruby",
     "local_install_prefix": "/System/Library/Frameworks/Ruby.framework/",

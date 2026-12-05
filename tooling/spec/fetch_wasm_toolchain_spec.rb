@@ -69,6 +69,31 @@ describe "fetch_wasm_toolchain" do
     assert_nil receipt["sha256_by_name"]["wasm32_libraries"]
   end
 
+  it "fetches the pinned chrome-headless-shell only when asked, and stops on a sha256 mismatch" do
+    shell_sources = File.join(@dir, "shell")
+    write_file(File.join(shell_sources, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"), "shell")
+    shell_tarball = File.join(@dir, "shell.tar.gz")
+    system("tar", "-czf", shell_tarball, "-C", shell_sources, "chrome-headless-shell-mac-arm64") or raise "tar failed"
+    @lock["chrome_headless_shell"] = { "version" => "158.0.8127.36", "url" => "https://example.test/shell.tar.gz",
+                                       "sha256" => Digest::SHA256.file(shell_tarball).hexdigest,
+                                       "top_folder" => "chrome-headless-shell-mac-arm64", "install_as" => "chrome-headless-shell" }
+    @downloader = LocalFileDownloader.new("https://example.test/wasi-sdk.tar.gz" => @sdk_tarball, "https://example.test/libs.tar.gz" => @libs_tarball,
+                                          "https://example.test/shell.tar.gz" => shell_tarball)
+    fetch
+    refute_includes @downloader.list_of_urls, "https://example.test/shell.tar.gz"
+    with_shell = lambda do
+      AmberGameKit::Tooling::FetchPinnedToolchain.new(lock: @lock, toolchain_dir: @toolchain, downloader: @downloader,
+                                                      is_with_chrome_headless_shell: true, output: StringIO.new).perform
+    end
+    with_shell.call
+    assert_equal "shell", File.read(File.join(@toolchain, "chrome-headless-shell", "chrome-headless-shell"))
+    FileUtils.rm_rf(File.join(@toolchain, "chrome-headless-shell"))
+    @lock["chrome_headless_shell"]["sha256"] = "b" * 64
+    error = assert_raises(AmberGameKit::Tooling::Refusal) { with_shell.call }
+    assert_match(/chrome_headless_shell sha256 "[0-9a-f]{64}" does not match the lock's b{64}; the download was deleted/, error.message)
+    refute File.exist?(File.join(@toolchain, "chrome-headless-shell"))
+  end
+
   it "refuses an entry whose url or sha256 the lock has not filled in" do
     @lock["list_of_archives"][0]["sha256"] = "FILL_IN"
     assert_match(/wasi_sdk has no sha256 yet/, assert_raises(AmberGameKit::Tooling::Refusal) { fetch }.message)
@@ -94,7 +119,7 @@ describe "fetch_wasm_toolchain" do
 
   it "pins every real lock entry with an https URL and a sha256" do
     lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
-    (lock["list_of_archives"] + [lock["chrome_for_testing"]]).each do |entry|
+    (lock["list_of_archives"] + [lock["chrome_for_testing"], lock["chrome_headless_shell"]]).each do |entry|
       assert entry["url"].start_with?("https://"), entry["url"]
       assert_match(/\A[0-9a-f]{64}\z/, entry["sha256"])
     end

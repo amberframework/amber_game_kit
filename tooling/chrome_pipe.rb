@@ -121,6 +121,17 @@ class ChromePipe
     raise AmberGameKit::Tooling::Refusal, "the pinned #{expected} is not at #{pinned}; run /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome"
   end
 
+  # The pinned chrome-headless-shell (Chrome for Testing's headless-only
+  # build) that fetch_wasm_toolchain.rb --chrome-headless-shell unpacked and
+  # sha256-checked. web_socket_transport_check.rb launches it; anything
+  # missing raises AmberGameKit::Tooling::Refusal.
+  def self.chrome_headless_shell_binary(lock: AmberGameKit::Tooling.toolchain_lock)
+    pin = lock.fetch("chrome_headless_shell")
+    pinned = File.join(AmberGameKit::Tooling.default_toolchain_dir(lock), pin.fetch("executable"))
+    return pinned if File.file?(pinned)
+    raise AmberGameKit::Tooling::Refusal, "the pinned chrome-headless-shell #{pin.fetch("version")} is not at #{pinned}; run /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome-headless-shell"
+  end
+
   # The switches every harness Chrome starts with, after the binary.
   # --use-mock-keychain --password-store=basic keep Chrome off the macOS login
   # keychain: a runner user with no login session otherwise leaves headless
@@ -167,8 +178,11 @@ class ChromePipe
   # profile: :reference_phone applies the reference phone (size, touch, 4x CPU
   # throttle, Fast 4G), records the network log and tracks the page's sockets.
   # record_network: true keeps list_of_finished_loads for any screen.
+  # binary: the Chrome to launch (default ChromePipe.chrome_binary, the pinned
+  # Chrome for Testing); list_of_extra_launch_flags: switches after the kit's
+  # own, for this one Chrome (a net log path, say).
   def initialize(width: 390, height: 844, scale: 3, mobile: true, label: "phone", init_scripts: [], older_scripts: nil,
-                 profile: nil, record_network: false)
+                 profile: nil, record_network: false, binary: nil, list_of_extra_launch_flags: [])
     if profile == :reference_phone
       width, height, scale, mobile = REFERENCE_PHONE.values_at(:width, :height, :scale, :mobile)
       record_network = true
@@ -184,7 +198,8 @@ class ChromePipe
     to_chrome_read, @to_chrome = IO.pipe
     @from_chrome, from_chrome_write = IO.pipe
     @pid = Process.spawn(
-      ChromePipe.chrome_binary, *ChromePipe.list_of_launch_arguments(profile_dir: @profile_dir, width: width, height: height),
+      binary || ChromePipe.chrome_binary, *ChromePipe.list_of_launch_arguments(profile_dir: @profile_dir, width: width, height: height),
+      *list_of_extra_launch_flags,
       3 => to_chrome_read, 4 => from_chrome_write, :err => File::NULL, :out => File::NULL
     )
     to_chrome_read.close

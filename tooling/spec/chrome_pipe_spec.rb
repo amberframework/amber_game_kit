@@ -105,6 +105,14 @@ class ChromePipeBinarySpec < Minitest::Test
     assert_match(/prints "Google Chrome 158\.0\.8127\.90"; toolchain.lock.json pins "Google Chrome for Testing 158\.0\.8127\.88"/, message)
   end
 
+  def test_runs_the_pinned_chrome_headless_shell_and_refuses_when_it_is_missing
+    message = assert_raises(AmberGameKit::Tooling::Refusal) { ChromePipe.chrome_headless_shell_binary(lock: @lock) }.message
+    assert_match(/the pinned chrome-headless-shell 158\.0\.8127\.36 is not at .*fetch_wasm_toolchain.rb --chrome-headless-shell/, message)
+    shell = File.join(AmberGameKit::Tooling.default_toolchain_dir(@lock), @lock["chrome_headless_shell"]["executable"])
+    write_file(shell, "shell")
+    assert_equal shell, ChromePipe.chrome_headless_shell_binary(lock: @lock)
+  end
+
   def test_runs_an_override_that_prints_the_locked_version
     _out, error = capture_io { assert_equal "/opt/cft/chrome", binary({ "AMBER_GAME_KIT_CHROME" => "/opt/cft/chrome" }, @locked_line) }
     assert_match(/using AMBER_GAME_KIT_CHROME/, error)
