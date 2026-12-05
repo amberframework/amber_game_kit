@@ -255,24 +255,26 @@ describe AmberGameKit::Relay::ServeOnPlainAndTlsListeners do
 
     it "negotiates http/1.1 with a client that offers h2 first when server.http2.enabled is false" do
       http2_settings = Amber.settings.server.http2
+      was_http2_enabled = http2_settings.enabled?
       http2_settings.enabled = false
       relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
       begin
         relay.negotiated_alpn_protocol.should eq("http/1.1")
       ensure
-        http2_settings.enabled = true
+        http2_settings.enabled = was_http2_enabled
         relay.close
       end
     end
 
     it "negotiates http/1.1 with a client that offers h2 first when server.http2.extended_connect is false" do
       http2_settings = Amber.settings.server.http2
+      was_extended_connect_allowed = http2_settings.allows_extended_connect?
       http2_settings.allows_extended_connect = false
       relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
       begin
         relay.negotiated_alpn_protocol.should eq("http/1.1")
       ensure
-        http2_settings.allows_extended_connect = true
+        http2_settings.allows_extended_connect = was_extended_connect_allowed
         relay.close
       end
     end
@@ -280,6 +282,7 @@ describe AmberGameKit::Relay::ServeOnPlainAndTlsListeners do
 
   it "falls back to HTTP/1.1 WebSockets when server.http2.extended_connect is false" do
     http2_settings = Amber.settings.server.http2
+    was_extended_connect_allowed = http2_settings.allows_extended_connect?
     http2_settings.allows_extended_connect = false
     relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
     client = relay.http2_client
@@ -289,7 +292,7 @@ describe AmberGameKit::Relay::ServeOnPlainAndTlsListeners do
       phone.say_envelope(AmberGameKit::Relay::Envelope.new("open", player_id: "host", world_identifier: "world-1", body: "{}"))
       phone.hear_kind("welcome").should_not be_nil
     ensure
-      http2_settings.allows_extended_connect = true
+      http2_settings.allows_extended_connect = was_extended_connect_allowed
       client.close
       relay.close
     end
