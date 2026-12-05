@@ -205,11 +205,11 @@ module WebSocketTransportSpec
     def read_kind(kind : String) : AmberGameKit::Relay::Envelope?
       message = IO::Memory.new
       loop do
-        info = protocol.receive(@buffer)
-        return nil if info.opcode.close?
-        message.write(@buffer[0, info.size])
-        next unless info.final
-        if info.opcode.text?
+        frame_info = protocol.receive(@buffer)
+        return nil if frame_info.opcode.close?
+        message.write(@buffer[0, frame_info.size])
+        next unless frame_info.final
+        if frame_info.opcode.text?
           envelope = AmberGameKit::Relay::Envelope.from_json(message.to_s)
           return envelope if envelope.kind == kind
         end
