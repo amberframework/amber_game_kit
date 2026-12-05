@@ -162,6 +162,7 @@
   },
   "list_of_supported_amber_commits": [
     "c49aa6549c95b77b591a9f373312ddafd1daf961",
-    "8dd220205b37607d23849a093391f642973da488"
+    "8dd220205b37607d23849a093391f642973da488",
+    "151cd9b5d8290b1fdc68bdcfdf0936f85537cdcf"
   ]
 }

@@ -19,6 +19,6 @@ targets:
 dependencies:
   amber:
     github: amberframework/amber
-    commit: 8dd220205b37607d23849a093391f642973da488 # amber#1521 (AC11) branch head, not yet on v2-dev; re-pin to the v2-dev merge commit once amber#1521 merges, before this kit change merges
+    commit: 151cd9b5d8290b1fdc68bdcfdf0936f85537cdcf # v2-dev, after amber#1520, #1521 and #1528 (AC11)
   amber_game_kit:
     path: ../..
