@@ -26,7 +26,12 @@ describe AmberGameKit::Relay::ServeOnPlainAndTlsListeners do
       end
     end
 
-    it "offers only http/1.1 in ALPN on the TLS listener, so a client that offers h2 first still speaks HTTP/1.1" do
+    # With HTTP/2 on, the listener offers h2 too (web_socket_transport_spec's
+    # `#list_of_tls_alpn_protocols` specs cover both cases end to end).
+    it "offers only http/1.1 in ALPN on the TLS listener when server.http2.enabled is false, so a client that offers h2 first still speaks HTTP/1.1" do
+      http2_settings = Amber.settings.server.http2
+      was_http2_enabled = http2_settings.enabled?
+      http2_settings.enabled = false
       tls_listener = AmberGameKit::Relay::TlsListenerSettings.new(host: "127.0.0.1", port: 0,
         key_file: File.join(SPEC_TLS_DIRECTORY, "key.pem"), cert_file: File.join(SPEC_TLS_DIRECTORY, "cert.pem"))
       serve = AmberGameKit::Relay::ServeOnPlainAndTlsListeners.new(Amber::Server.instance, tls_listener, spec_registry,
@@ -46,6 +51,7 @@ describe AmberGameKit::Relay::ServeOnPlainAndTlsListeners do
         end
       ensure
         serve.http_server.close
+        http2_settings.enabled = was_http2_enabled
       end
     end
   end

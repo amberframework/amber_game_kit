@@ -9,6 +9,23 @@ module AmberGameKit::Relay
   # process (checks the settings, applies the `server.gc_*` collector
   # settings, prepares the pipelines, traps Ctrl-C) and binds both through
   # Amber's own listener helpers.
+  #
+  # Both listeners run Amber's `DualProtocolServer` (`server.http2`). The TLS
+  # listener offers ALPN `h2` and `http/1.1` only when it serves WebSockets
+  # over HTTP/2 (`server.http2.enabled` and `server.http2.extended_connect`
+  # both on), and then a phone's WebSocket runs as one stream of its HTTP/2
+  # connection (RFC 8441); with either off it offers `http/1.1` alone, so
+  # every client speaks HTTP/1.1 and opens WebSockets with an Upgrade. Each WebSocket reaches the
+  # same route, `GameSocket` and registry over either protocol, and every
+  # cap counts it once: the guard's per-visitor and listener limits and
+  # `game_limits` count WebSockets (and requests in flight), so several
+  # WebSocket streams on one HTTP/2 connection count one each, as the same
+  # sockets over HTTP/1.1 would.
+  #
+  # Both listeners answer `<game base>warm_up` with 204 before Amber's
+  # pipelines (`AnswerWarmUpRequest`), for exactly the base of each game
+  # socket route drawn when it is built; relay_link.js fetches it on the TLS
+  # origin before a link's first socket there.
   class ServeOnPlainAndTlsListeners
     Log = ::Log.for(self)
 
@@ -17,7 +34,7 @@ module AmberGameKit::Relay
 
     getter amber_server : Amber::Server
     getter tls_listener : TlsListenerSettings
-    getter http_server : HTTP::Server
+    getter http_server : Amber::HTTP2::DualProtocolServer
     # The plain listener; `server.host` and `server.port` unless given.
     getter plain_host : String
     getter plain_port : Int32
@@ -27,11 +44,15 @@ module AmberGameKit::Relay
     getter registry : Registry
     # Bans, per-visitor limits and the access log for the TLS listener.
     getter guard : GuardTlsListener
+    # Answers each served game's `<game base>warm_up`.
+    getter answer_warm_up_request : AnswerWarmUpRequest
 
     def initialize(@amber_server : Amber::Server, @tls_listener : TlsListenerSettings, @registry : Registry = AmberGameKit::Relay.registry,
                    @plain_host : String = Amber.settings.host, @plain_port : Int32 = Amber.settings.port)
-      @guard = GuardTlsListener.from_settings(@tls_listener, @registry)
-      @http_server = HTTP::Server.new([@guard, @amber_server.handler] of HTTP::Handler)
+      @answer_warm_up_request = AnswerWarmUpRequest.for_game_socket_routes(@amber_server.router)
+      @guard = GuardTlsListener.from_settings(@tls_listener, @registry, @answer_warm_up_request)
+      handler = HTTP::Server.build_middleware([@guard, @answer_warm_up_request, @amber_server.handler] of HTTP::Handler)
+      @http_server = Amber::HTTP2::DualProtocolServer.new(handler, Amber.settings.server.http2)
     end
 
     def perform : Nil
@@ -54,14 +75,19 @@ module AmberGameKit::Relay
       amber_server.handler.prepare_pipelines
       plain_address = Amber::Server.bind_tcp_listener(http_server, plain_host, plain_port,
         settings.port_reuse, settings.server.tcp_nodelay?)
-      # The listener is a plain HTTP::Server, which speaks HTTP/1.1 only, so
-      # ALPN offers http/1.1 alone; Amber's default list offers h2 first, and
-      # a client that took it (every browser, curl) would get HTTP/1.1 bytes.
       tls_address = Amber::TLS::Backend.bind_listener(http_server, tls_listener.host, tls_listener.port,
         tls_listener.key_file, tls_listener.cert_file, settings.port_reuse, settings.server.tcp_nodelay?,
-        list_of_alpn_protocols: Amber::TLS::LIST_OF_HTTP1_ALPN_PROTOCOLS)
+        list_of_alpn_protocols: list_of_tls_alpn_protocols)
       registry.tls_listener_port = tls_address.port
       {plain_address, tls_address}
+    end
+
+    # The ALPN protocols the TLS listener offers: `h2` first only while it
+    # serves WebSockets over HTTP/2, else `http/1.1` alone.
+    def list_of_tls_alpn_protocols : Array(String)
+      http2 = Amber.settings.server.http2
+      serves_websockets_over_http2 = http2.enabled? && http2.allows_extended_connect?
+      serves_websockets_over_http2 ? Amber::TLS::LIST_OF_ALPN_PROTOCOLS : Amber::TLS::LIST_OF_HTTP1_ALPN_PROTOCOLS
     end
 
     # Raises `SettingsUnsupported` for settings this layout cannot serve: a

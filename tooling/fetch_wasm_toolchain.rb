@@ -5,9 +5,11 @@
 # nothing is unpacked). build_wasm.rb reads WASI_SDK_PATH and
 # CRYSTAL_LIBRARY_PATH only from that directory.
 #
-#   /usr/bin/ruby lib/amber_game_kit/tooling/fetch_wasm_toolchain.rb [--chrome] [--toolchain-dir DIR] [--github-env FILE]
+#   /usr/bin/ruby lib/amber_game_kit/tooling/fetch_wasm_toolchain.rb [--chrome] [--chrome-headless-shell] [--toolchain-dir DIR] [--github-env FILE]
 #
 # --chrome also fetches the pinned Chrome for Testing (the harness and CI).
+# --chrome-headless-shell also fetches the pinned chrome-headless-shell
+# (web_socket_transport_check.rb).
 # --github-env FILE appends AMBER_GAME_KIT_TOOLCHAIN_DIR for GitHub Actions
 # ($GITHUB_ENV). It never exports WASI_SDK_PATH or CRYSTAL_LIBRARY_PATH for the
 # whole job: crystal-alpha adds CRYSTAL_LIBRARY_PATH to every link, so a native
@@ -51,10 +53,12 @@ module AmberGameKit
     class FetchPinnedToolchain
       attr_reader :list_of_fetched_names
 
-      def initialize(lock:, toolchain_dir:, is_with_chrome: false, downloader: HttpsDownloader.new, unpacker: ArchiveUnpacker.new, output: $stdout)
+      def initialize(lock:, toolchain_dir:, is_with_chrome: false, is_with_chrome_headless_shell: false, downloader: HttpsDownloader.new,
+                     unpacker: ArchiveUnpacker.new, output: $stdout)
         @lock = lock
         @toolchain_dir = toolchain_dir
         @is_with_chrome = is_with_chrome
+        @is_with_chrome_headless_shell = is_with_chrome_headless_shell
         @downloader = downloader
         @unpacker = unpacker
         @output = output
@@ -88,6 +92,7 @@ module AmberGameKit
       def list_of_entries
         list = @lock.fetch("list_of_archives").map { |entry| entry }
         list << @lock.fetch("chrome_for_testing").merge("name" => "chrome_for_testing") if @is_with_chrome
+        list << @lock.fetch("chrome_headless_shell").merge("name" => "chrome_headless_shell") if @is_with_chrome_headless_shell
         list
       end
 
@@ -152,7 +157,8 @@ if $PROGRAM_NAME == __FILE__
     github_env = AmberGameKit::Tooling.take_option(arguments, "--github-env")
     toolchain_dir = override ? File.expand_path(override) : AmberGameKit::Tooling.default_toolchain_dir(lock)
     AmberGameKit::Tooling::FetchPinnedToolchain.new(lock: lock, toolchain_dir: toolchain_dir,
-                                                    is_with_chrome: AmberGameKit::Tooling.take_flag?(arguments, "--chrome")).perform
+                                                    is_with_chrome: AmberGameKit::Tooling.take_flag?(arguments, "--chrome"),
+                                                    is_with_chrome_headless_shell: AmberGameKit::Tooling.take_flag?(arguments, "--chrome-headless-shell")).perform
     if github_env
       File.open(github_env, "a") { |file| file.puts(*AmberGameKit::Tooling.github_env_lines(toolchain_dir)) }
     end
