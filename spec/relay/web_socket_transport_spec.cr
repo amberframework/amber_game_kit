@@ -162,11 +162,19 @@ module WebSocketTransportSpec
     end
 
     # TLS with no ALPN offer, then the RFC 6455 Upgrade; returns the TLS
-    # socket the WebSocket frames run on.
-    def self.open_upgraded_io(port : Int32, ca_file : String) : IO
+    # socket the WebSocket frames run on. *receive_buffer_bytes* shrinks the
+    # client's kernel receive buffer, so a client that stops reading pushes
+    # back on the relay sooner; such a client is read by the spec itself, so
+    # a read that waits `WAIT_SECONDS` fails instead of hanging the run.
+    def self.open_upgraded_io(port : Int32, ca_file : String, receive_buffer_bytes : Int32? = nil) : IO
       context = HTTP::Client::TLSClientContext.new
       context.ca_certificates = ca_file
-      io = HTTP::Client.open_tls_socket(TCPSocket.new("127.0.0.1", port), context, "localhost")
+      tcp_socket = TCPSocket.new("127.0.0.1", port)
+      if receive_buffer_bytes
+        tcp_socket.recv_buffer_size = receive_buffer_bytes
+        tcp_socket.read_timeout = WAIT_SECONDS
+      end
+      io = HTTP::Client.open_tls_socket(tcp_socket, context, "localhost")
       key = Base64.strict_encode(Random::Secure.random_bytes(16))
       headers = HTTP::Headers{"Host" => "localhost:#{port}", "Connection" => "Upgrade", "Upgrade" => "websocket",
                               "Sec-WebSocket-Version" => HTTP::WebSocket::Protocol::VERSION, "Sec-WebSocket-Key" => key}
@@ -175,6 +183,40 @@ module WebSocketTransportSpec
       response = HTTP::Client::Response.from_io(io, ignore_body: true)
       raise "HTTP/1.1 upgrade answered #{response.status_code}" unless response.status.switching_protocols?
       io
+    end
+  end
+
+  # A guest on its own HTTP/1.1 WebSocket that reads only when the spec
+  # reads, so the spec can stop reading while the relay keeps sending.
+  class Http1PhoneThatReadsOnRequest
+    getter protocol : HTTP::WebSocket::Protocol
+    @buffer = Bytes.new(65_536)
+
+    def initialize(port : Int32, ca_file : String, receive_buffer_bytes : Int32)
+      @protocol = HTTP::WebSocket::Protocol.new(Http1Phone.open_upgraded_io(port, ca_file, receive_buffer_bytes), masked: true)
+    end
+
+    def say_envelope(envelope : AmberGameKit::Relay::Envelope) : Nil
+      protocol.send(envelope.to_json)
+    end
+
+    # The next envelope of *kind*, skipping others; nil once the socket closed,
+    # failed or stayed silent for `WAIT_SECONDS`.
+    def read_kind(kind : String) : AmberGameKit::Relay::Envelope?
+      message = IO::Memory.new
+      loop do
+        info = protocol.receive(@buffer)
+        return nil if info.opcode.close?
+        message.write(@buffer[0, info.size])
+        next unless info.final
+        if info.opcode.text?
+          envelope = AmberGameKit::Relay::Envelope.from_json(message.to_s)
+          return envelope if envelope.kind == kind
+        end
+        message.clear
+      end
+    rescue IO::Error
+      nil
     end
   end
 
@@ -407,7 +449,8 @@ describe "the relay's listeners under Amber's server: limits" do
     end
   end
 
-  it "keeps an open HTTP/1.1 WebSocket relaying past the keep-alive, head, body and write deadlines that close an idle connection" do
+  # Its writes finish at once; the slow-reader spec below covers the write deadline.
+  it "keeps an open HTTP/1.1 WebSocket relaying past the keep-alive, head and body deadlines that close an idle connection" do
     WebSocketTransportSpec.with_server_limits(keep_alive_seconds: 1, request_head_seconds: 1, request_body_seconds: 1, write_seconds: 1) do
       relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
       begin
@@ -424,6 +467,57 @@ describe "the relay's listeners under Amber's server: limits" do
         host.hear_kind("peer_joined").should_not be_nil
         host.say_envelope(AmberGameKit::Relay::Envelope.new("position", body: %([1,2,3])))
         guest.hear_kind("position").should_not(be_nil).player_id.should eq("host")
+      ensure
+        relay.close
+      end
+    end
+  end
+
+  # A write deadline only matters to a write that blocks: here the guest
+  # stops reading while the host sends more than the sockets buffer, so the
+  # relay's writes to the guest wait on it for longer than write_timeout.
+  # Were a write deadline to reach an upgraded socket, the relay would cut
+  # the guest and it would miss snapshots.
+  it "lets a relay write to an HTTP/1.1 WebSocket wait past server.write_timeout_seconds while its client stops reading, then delivers every frame" do
+    snapshot_allowance = AmberGameKit::Relay::MessageKindOverride.new(messages_per_second: 10_000.0, burst: 10_000)
+    game_limits = AmberGameKit::Relay::GameLimits.new(messages_per_second: 10_000, message_burst: 10_000,
+      message_kind_overrides: {"snapshot" => snapshot_allowance})
+    snapshot_count = 300
+    # About 6 MB in all, past any loopback socket buffer on macOS or Linux.
+    snapshot_body = %({"pad":"#{"w" * 20_000}"})
+    WebSocketTransportSpec.with_server_limits(write_seconds: 1) do
+      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry(game_limits))
+      begin
+        host = WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
+        host.say_envelope(AmberGameKit::Relay::Envelope.new("open", player_id: "host", world_identifier: "world-1", body: "{}"))
+        code = host.hear_kind("welcome").should_not(be_nil).code
+        guest = WebSocketTransportSpec::Http1PhoneThatReadsOnRequest.new(relay.tls_port, relay.ca_file, receive_buffer_bytes: 8_192)
+        guest.say_envelope(AmberGameKit::Relay::Envelope.new("join", code, "guest"))
+        guest.read_kind("welcome").should_not be_nil
+        host.hear_kind("peer_joined").should_not be_nil
+
+        # The guest reads nothing from here until the pause ends.
+        host_finished_sending = Channel(Nil).new(1)
+        spawn do
+          (1..snapshot_count).each do |world_order|
+            host.say_envelope(AmberGameKit::Relay::Envelope.new("snapshot", body: snapshot_body, world_order: world_order.to_i64))
+          end
+          host_finished_sending.send(nil)
+        end
+        sleep 3.seconds
+
+        list_of_world_orders_received = [] of Int64
+        while list_of_world_orders_received.size < snapshot_count
+          snapshot = guest.read_kind("snapshot")
+          break unless snapshot
+          list_of_world_orders_received << snapshot.world_order
+        end
+        list_of_world_orders_received.should eq((1_i64..snapshot_count.to_i64).to_a)
+        select
+        when host_finished_sending.receive
+        when timeout(WebSocketTransportSpec::WAIT_SECONDS)
+          fail "the host was still sending after the guest had read every snapshot"
+        end
       ensure
         relay.close
       end
