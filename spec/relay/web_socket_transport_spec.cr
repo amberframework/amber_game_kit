@@ -464,21 +464,21 @@ describe "the relay's listeners under Amber's server: limits" do
       begin
         first = WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
         WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
-        list_of_waiting_phones = Channel(WebSocketTransportSpec::Http1Phone | Exception).new(1)
+        third_phone_or_its_error = Channel(WebSocketTransportSpec::Http1Phone | Exception).new(1)
         spawn do
-          list_of_waiting_phones.send(WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file))
+          third_phone_or_its_error.send(WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file))
         rescue error
-          list_of_waiting_phones.send(error)
+          third_phone_or_its_error.send(error)
         end
         select
-        when early = list_of_waiting_phones.receive
+        when early = third_phone_or_its_error.receive
           fail "the third connection was served while two held every free slot (#{early.class})"
         when timeout(1.second)
         end
 
         first.close
         select
-        when third = list_of_waiting_phones.receive
+        when third = third_phone_or_its_error.receive
           third.should be_a(WebSocketTransportSpec::Http1Phone)
         when timeout(WebSocketTransportSpec::WAIT_SECONDS)
           fail "the third connection was still waiting after an open one closed"
