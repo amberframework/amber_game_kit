@@ -39,11 +39,12 @@ server:
   # a phone's game socket stays open for as long as the game runs.
   #
   # Open connections over both listeners together: every phone holds one
-  # WebSocket, so this is ~1,500 players (the most a droplet test seats on
-  # one box) plus 500 for page loads, warm-ups and reconnects. Past it new
-  # connections wait in the listen backlog until one closes. On a $4 droplet
-  # (512 MiB) 2,000 phones at about 131 KiB each over HTTP/1.1 (AC11
-  # ac11-202612050815) is about 256 MiB, under the memory the droplet has.
+  # WebSocket, so this is sized for a 1,500-player target plus 500 for page
+  # loads, warm-ups and reconnects. Past it new connections wait in the
+  # listen backlog until one closes. It counts connections; it is not a
+  # memory guard. On a small droplet memory is bounded by gc_max_heap_mib
+  # (192, below) and the droplet itself, which bind well before 2,000: AC11
+  # measured about 900 HTTP/1.1 players at most on a $4 (512 MiB) box.
   # Each listener parks one slot while it waits to accept, so the busier
   # listener serves at most 1,999.
   max_connections: 2000
