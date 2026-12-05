@@ -268,3 +268,38 @@ describe "RelayLoad --transport" do
     end
   end
 end
+
+# A phone whose HTTP/2 WebSocket fails in a way Amber's client reports as its
+# own error is lost (counted in `phones_gone`), never rejoined, and its
+# generator keeps running.
+describe "RelayLoad --transport h2 lost phones" do
+  it "loses the phone on a WebSocketProtocolError or a StreamClosedError, and on no other IO::Error" do
+    RelayLoad.loses_the_phone?(Amber::HTTP2::Client::WebSocketProtocolError.new("1009")).should be_true
+    RelayLoad.loses_the_phone?(Amber::HTTP2::Client::StreamClosedError.new("released")).should be_true
+    RelayLoad.loses_the_phone?(Amber::HTTP2::Client::ConnectionLostError.new("gone")).should be_false
+    RelayLoad.loses_the_phone?(IO::Error.new("closed")).should be_false
+  end
+
+  it "counts every phone gone, with no rejoin, when the relay sends each one a message over its limit" do
+    relay = KitRelayForSpec.new(serves_tls: true, answers_a_position_with_bytes: 16_384)
+    settings = relay.run_settings([1], "")
+    settings.transport = RelayLoad::Transport::Http2
+    settings.max_relay_message_bytesize = 8_192_i64
+    pool = RelayLoad::Http2ConnectionPool.new(settings)
+    begin
+      game = RelayLoad::SimulateOneGame.new(settings, RelayLoad::TrafficLog.new, 0, pool)
+      game.perform
+      game.is_running?.should be_true
+      KitRelayForSpec.wait_until { game.count_phones_gone == RelayLoad::GUEST_COUNT + 1 }
+      game.count_phones_gone.should eq(RelayLoad::GUEST_COUNT + 1)
+      game.list_of_phones.sum(&.rejoin_count).should eq(0)
+      # The generator still serves new phones after losing these.
+      second_game = RelayLoad::SimulateOneGame.new(settings, RelayLoad::TrafficLog.new, 1, pool)
+      second_game.perform
+      second_game.is_running?.should be_true
+      second_game.list_of_phones.each(&.stop)
+    ensure
+      relay.close
+    end
+  end
+end

@@ -194,6 +194,15 @@ module RelayLoad
     end
   end
 
+  # Whether *error* ends a phone for good rather than sending it to rejoin:
+  # the relay broke the WebSocket protocol on its HTTP/2 stream
+  # (`WebSocketProtocolError`), or Amber's client released the stream under
+  # a read or a send (`StreamClosedError`). A rejoin would hide the fault
+  # from the step, so the phone counts in `phones_gone` instead.
+  def self.loses_the_phone?(error : Exception) : Bool
+    error.is_a?(Amber::HTTP2::Client::WebSocketProtocolError) || error.is_a?(Amber::HTTP2::Client::StreamClosedError)
+  end
+
   def self.milliseconds_since_start : Float64
     (Time.instant - START).total_milliseconds
   end
@@ -222,6 +231,10 @@ module RelayLoad
     # `--phones-per-connection`: phones whose HTTP/2 streams share one
     # connection (1, the default, is one connection a phone, as browsers).
     property phones_per_connection : Int32 = 1
+    # With `--transport h2`, the largest message a phone takes from the relay
+    # (Amber's client default unless set). A larger one is a WebSocket
+    # protocol error, and that phone is lost.
+    property max_relay_message_bytesize : Int64 = Amber::HTTP2::Client::DEFAULT_MAX_RESPONSE_BODY_BYTESIZE
     # keyed: a JSON object `position` body at 12.5 a second.
     # compact: a JSON array `position` body at 6 a second.
     property position_form : String = "keyed"
@@ -473,7 +486,8 @@ module RelayLoad
     private def new_client : Amber::HTTP2::Client
       uri = URI.parse(@settings.relay_url)
       host = uri.host.presence || "127.0.0.1"
-      Amber::HTTP2::Client.new(host, uri.port || 443, RelayLoad.http2_tls_context(@settings.ca_file))
+      Amber::HTTP2::Client.new(host, uri.port || 443, RelayLoad.http2_tls_context(@settings.ca_file),
+        max_response_body_bytesize: @settings.max_relay_message_bytesize)
     end
   end
 
@@ -990,7 +1004,12 @@ module RelayLoad
     private def run_until_stopped : Nil
       loop do
         socket = @send_lock.synchronize { @socket }
-        socket.run rescue nil
+        is_phone_lost = false
+        begin
+          socket.run
+        rescue error
+          is_phone_lost = RelayLoad.loses_the_phone?(error)
+        end
         # The relay closed the socket before seating the phone (its network
         # holds its share of connections, say): the game is turned away now,
         # not when the welcome wait runs out.
@@ -998,6 +1017,7 @@ module RelayLoad
           hand_welcome_on("")
           return
         end
+        return stop if is_phone_lost
         return if stopped? || @rejoin_count.get >= MAX_REJOINS
         sleep REJOIN_DELAY
         return if stopped?
@@ -1022,14 +1042,17 @@ module RelayLoad
       is_sent
     end
 
-    # Runs the block under the send lock while the socket is open; true when it ran without an IO error.
+    # Runs the block under the send lock while the socket is open; true when
+    # it ran without an IO error. An error that loses the phone
+    # (`RelayLoad.loses_the_phone?`) stops it.
     private def send_safely(&) : Bool
       @send_lock.synchronize do
         return false if @socket.closed?
         yield
         true
       end
-    rescue IO::Error
+    rescue error : IO::Error
+      stop if RelayLoad.loses_the_phone?(error)
       false
     end
 

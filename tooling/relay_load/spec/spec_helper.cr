@@ -73,16 +73,26 @@ class KitRelayForSpec
   # *drops_every_nth_position*: a relay that passes positions on but drops
   # every Nth one it receives (0 drops none), so the next position shows a gap
   # whatever rate the machine running the spec manages.
+  # *answers_a_position_with_bytes*: a relay that answers each socket's first
+  # `position` with one text message of that many bytes (0 sends none), so a
+  # phone whose message limit is smaller gets a WebSocket protocol error.
   def initialize(game_limits : AmberGameKit::Relay::GameLimits = AmberGameKit::Relay::GameLimits.new,
                  swallows_positions : Bool = false, drops_every_nth_position : Int32 = 0,
-                 serves_tls : Bool = false, allows_extended_connect : Bool = true)
+                 serves_tls : Bool = false, allows_extended_connect : Bool = true,
+                 answers_a_position_with_bytes : Int32 = 0)
     message_kind_set = AmberGameKit::Relay::MessageKindSet.for_game(game_limits)
     @registry = AmberGameKit::Relay::Registry.new(message_kind_set, game_limits, secret_key_base: SECRET_KEY_BASE)
     registry = @registry
     position_count = Atomic(Int32).new(0)
+    answered_sockets = Set(HTTP::WebSocket).new
+    answered_sockets_lock = Mutex.new
     on_socket = ->(socket : HTTP::WebSocket) do
       socket.on_message do |message|
         is_a_position = message.includes?(%("kind":"position"))
+        if is_a_position && answers_a_position_with_bytes > 0
+          is_first_position = answered_sockets_lock.synchronize { answered_sockets.add?(socket) }
+          socket.send("x" * answers_a_position_with_bytes) if is_first_position
+        end
         next if swallows_positions && is_a_position
         if is_a_position && drops_every_nth_position > 0
           next if (position_count.add(1) + 1) % drops_every_nth_position == 0
