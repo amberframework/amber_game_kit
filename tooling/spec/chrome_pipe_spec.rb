@@ -105,12 +105,50 @@ class ChromePipeBinarySpec < Minitest::Test
     assert_match(/prints "Google Chrome 158\.0\.8127\.90"; toolchain.lock.json pins "Google Chrome for Testing 158\.0\.8127\.88"/, message)
   end
 
-  def test_runs_the_pinned_chrome_headless_shell_and_refuses_when_it_is_missing
-    message = assert_raises(AmberGameKit::Tooling::Refusal) { ChromePipe.chrome_headless_shell_binary(lock: @lock) }.message
-    assert_match(/the pinned chrome-headless-shell 158\.0\.8127\.36 is not at .*fetch_wasm_toolchain.rb --chrome-headless-shell/, message)
-    shell = File.join(AmberGameKit::Tooling.default_toolchain_dir(@lock), @lock["chrome_headless_shell"]["executable"])
+  # An unpacked chrome-headless-shell and the receipt fetch_wasm_toolchain.rb
+  # writes for it (the lock's download sha256, the tree's sha256 as it
+  # stands now); returns the executable's path.
+  def unpack_chrome_headless_shell
+    toolchain_dir = AmberGameKit::Tooling.default_toolchain_dir(@lock)
+    pin = @lock["chrome_headless_shell"]
+    shell = File.join(toolchain_dir, pin["executable"])
     write_file(shell, "shell")
+    write_file(File.join(toolchain_dir, pin["install_as"], "resources.pak"), "resources")
+    tree_sha = AmberGameKit::Tooling.tree_sha256(File.join(toolchain_dir, pin["install_as"]))
+    File.write(File.join(toolchain_dir, "toolchain_receipt.json"),
+               JSON.generate("sha256_by_name" => { "chrome_headless_shell" => pin["sha256"] },
+                             "tree_sha256_by_name" => { "chrome_headless_shell" => tree_sha }))
+    shell
+  end
+
+  def headless_shell_refusal
+    assert_raises(AmberGameKit::Tooling::Refusal) { ChromePipe.chrome_headless_shell_binary(lock: @lock) }.message
+  end
+
+  def test_runs_the_pinned_chrome_headless_shell_and_refuses_when_it_is_missing
+    assert_match(/the pinned chrome-headless-shell 158\.0\.8127\.36 is not at .*fetch_wasm_toolchain.rb --chrome-headless-shell/, headless_shell_refusal)
+    shell = unpack_chrome_headless_shell
     assert_equal shell, ChromePipe.chrome_headless_shell_binary(lock: @lock)
+  end
+
+  # kit#20 review 2 MINOR 2: the tree is hashed again before every launch.
+  def test_refuses_a_chrome_headless_shell_tree_changed_after_unpacking
+    shell = unpack_chrome_headless_shell
+    File.open(File.join(File.dirname(shell), "resources.pak"), "ab") { |file| file.write("x") }
+    assert_match(%r{chrome-headless-shell hashes to \h{64}, the receipt recorded \h{64} at unpacking; delete it and run .*--chrome-headless-shell}, headless_shell_refusal)
+  end
+
+  def test_refuses_a_chrome_headless_shell_whose_receipt_does_not_match_the_lock
+    unpack_chrome_headless_shell
+    receipt_path = File.join(AmberGameKit::Tooling.default_toolchain_dir(@lock), "toolchain_receipt.json")
+    receipt = JSON.parse(File.read(receipt_path))
+    receipt["sha256_by_name"]["chrome_headless_shell"] = "f" * 64
+    File.write(receipt_path, JSON.generate(receipt))
+    assert_match(/records chrome-headless-shell fetched with sha256 "f{64}", the lock pins \h{64}/, headless_shell_refusal)
+    receipt["sha256_by_name"]["chrome_headless_shell"] = @lock["chrome_headless_shell"]["sha256"]
+    receipt.delete("tree_sha256_by_name")
+    File.write(receipt_path, JSON.generate(receipt))
+    assert_match(/has no tree sha256 for chrome-headless-shell/, headless_shell_refusal)
   end
 
   def test_runs_an_override_that_prints_the_locked_version

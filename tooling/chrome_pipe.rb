@@ -123,13 +123,34 @@ class ChromePipe
 
   # The pinned chrome-headless-shell (Chrome for Testing's headless-only
   # build) that fetch_wasm_toolchain.rb --chrome-headless-shell unpacked and
-  # sha256-checked. web_socket_transport_check.rb launches it; anything
-  # missing raises AmberGameKit::Tooling::Refusal.
+  # sha256-checked. web_socket_transport_check.rb launches it. Before every
+  # launch its unpacked tree is hashed again and held to the tree sha256
+  # toolchain_receipt.json recorded at unpacking (and the receipt to the
+  # lock's download sha256), so a tree changed after its first fetch is not
+  # launched as the pinned build. A missing, unrecorded or changed tree
+  # raises AmberGameKit::Tooling::Refusal.
   def self.chrome_headless_shell_binary(lock: AmberGameKit::Tooling.toolchain_lock)
     pin = lock.fetch("chrome_headless_shell")
-    pinned = File.join(AmberGameKit::Tooling.default_toolchain_dir(lock), pin.fetch("executable"))
-    return pinned if File.file?(pinned)
-    raise AmberGameKit::Tooling::Refusal, "the pinned chrome-headless-shell #{pin.fetch("version")} is not at #{pinned}; run /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome-headless-shell"
+    toolchain_dir = AmberGameKit::Tooling.default_toolchain_dir(lock)
+    pinned = File.join(toolchain_dir, pin.fetch("executable"))
+    fetch_hint = "run /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome-headless-shell"
+    unless File.file?(pinned)
+      raise AmberGameKit::Tooling::Refusal, "the pinned chrome-headless-shell #{pin.fetch("version")} is not at #{pinned}; #{fetch_hint}"
+    end
+    receipt_path = File.join(toolchain_dir, "toolchain_receipt.json")
+    receipt = File.exist?(receipt_path) ? AmberGameKit::Tooling.read_json(receipt_path) : {}
+    fetched_sha = receipt.dig("sha256_by_name", "chrome_headless_shell")
+    unless fetched_sha == pin.fetch("sha256")
+      raise AmberGameKit::Tooling::Refusal, "#{receipt_path} records chrome-headless-shell fetched with sha256 #{fetched_sha.inspect}, the lock pins #{pin.fetch("sha256")}; #{fetch_hint}"
+    end
+    recorded_tree_sha = receipt.dig("tree_sha256_by_name", "chrome_headless_shell")
+    raise AmberGameKit::Tooling::Refusal, "#{receipt_path} has no tree sha256 for chrome-headless-shell; #{fetch_hint}" unless recorded_tree_sha
+    tree = File.join(toolchain_dir, pin.fetch("install_as"))
+    actual_tree_sha = AmberGameKit::Tooling.tree_sha256(tree)
+    unless actual_tree_sha == recorded_tree_sha
+      raise AmberGameKit::Tooling::Refusal, "#{tree} hashes to #{actual_tree_sha}, the receipt recorded #{recorded_tree_sha} at unpacking; delete it and #{fetch_hint}"
+    end
+    pinned
   end
 
   # The switches every harness Chrome starts with, after the binary.
