@@ -26,6 +26,19 @@ describe Mac::ReadRoomLaunchArguments do
     room_arguments.refused_relay_url.should eq "ws://plain/ws"
   end
 
+  it "hands over a relay trust anchor only in a playtest run" do
+    room_arguments = Mac::ReadRoomLaunchArguments.new(["--playtest", "--relay-trust-anchor", "/tmp/authority.crt"]).perform
+    room_arguments.relay_trust_anchor_path.should eq Path.new("/tmp/authority.crt")
+    room_arguments.refused_relay_trust_anchor.should be_nil
+  end
+
+  it "keeps the system trust when a trust anchor comes without --playtest" do
+    room_arguments = Mac::ReadRoomLaunchArguments.new(["--relay-trust-anchor", "/tmp/authority.crt", "--host-room"]).perform
+    room_arguments.relay_trust_anchor_path.should be_nil
+    room_arguments.refused_relay_trust_anchor.should eq "/tmp/authority.crt"
+    Mac::ReadRoomLaunchArguments.new(["--playtest"]).perform.relay_trust_anchor_path.should be_nil
+  end
+
   it "reads nothing from no room arguments" do
     room_arguments = Mac::ReadRoomLaunchArguments.new(["--coop-playtest", "host", "--join"]).perform
     room_arguments.wants_to_host_room?.should be_false

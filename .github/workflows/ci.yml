@@ -88,8 +88,10 @@ jobs:
       - name: Mac shell specs
         run: crystal-alpha spec spec/mac
       # Crystal links only reachable code, so the sample app alone does not prove
-      # the relay and QR paths stay system-only: link the relay smoke, which
-      # reaches them through ShellRelaySocket, and check its libraries offline.
+      # the relay and QR paths stay system-only. The smoke's --offline run drives
+      # RelayLink, RoomLink (with its party copy pacer), the QR encoder and packer,
+      # join-code reading, token reading and writing and the route builder over
+      # fake sockets, so whatever they link shows in its otool -L below.
       - name: Relay smoke links system-only (offline run)
         run: |
           mkdir -p build
@@ -98,7 +100,7 @@ jobs:
             clang "$language" -O2 -Wall -Wextra -Werror -Wno-unused-parameter -arch arm64 -mmacosx-version-min=26.0 \
               -c "mac/native/$source" -o "build/${source%.*}.o"
           done
-          MACOSX_DEPLOYMENT_TARGET=26.0 crystal-alpha build spec/mac/live/relay_socket_smoke.cr -o build/relay_socket_smoke_cr \
+          MACOSX_DEPLOYMENT_TARGET=26.0 crystal-alpha build spec/mac/live/relay_socket_smoke.cr -Dwithout_mt -o build/relay_socket_smoke_cr \
             --link-flags "$PWD/build/game_shell.o $PWD/build/game_shell_relay.o $PWD/build/game_shell_relay_table.o"
           build/relay_socket_smoke_cr --offline
           otool -L build/relay_socket_smoke_cr

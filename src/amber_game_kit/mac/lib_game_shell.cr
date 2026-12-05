@@ -115,10 +115,12 @@ lib LibGameShell
     queued_message_count : Int32
     last_pong_age_ms : Int32
     pongs_received : Int32
+    has_opened : Int32
   end
 
   struct RelayCounters
     tls_minimum_version : Int32
+    is_trusting_anchor : Int32
     opens_started : Int64
     opens_succeeded : Int64
     opens_failed : Int64
@@ -132,6 +134,7 @@ lib LibGameShell
     late_callbacks_ignored : Int64
     wakes : Int64
     abandoned_tasks_cancelled : Int64
+    server_trust_refusals : Int64
   end
 
   # World units.
@@ -157,6 +160,8 @@ lib LibGameShell
   fun game_shell_relay_ping(socket : Int32) : Void
   fun game_shell_relay_close(socket : Int32, close_code : Int32) : Void
   fun game_shell_relay_counters(out : RelayCounters*) : Void
+  fun game_shell_relay_trust_anchor(certificate_path_utf8 : LibC::Char*) : Int32
+  fun game_shell_relay_wait_for_sends(timeout_ms : Int32) : Int32
   fun game_shell_set_invite(join_url_utf8 : LibC::Char*, code_utf8 : LibC::Char*, modules : UInt8*, module_count : Int32,
                             panel : Rect*, is_shown : Int32) : Void
   fun game_shell_take_room_command : Int32

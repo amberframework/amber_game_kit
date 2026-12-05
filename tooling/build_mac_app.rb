@@ -11,6 +11,12 @@
 #   notarize  notarize with config/mac_app.json notary_profile, staple, assess, write the zip
 #   all       the three in order (the default)
 #
+# The build refuses a crystal-alpha whose version line or Homebrew keg is not the
+# one toolchain.lock.json pins (pkg_version), and the receipt records compiler_keg:
+# the keg path, its version and the sha256 of the compiler binary. It refuses a game
+# whose lib/amber_game_kit is not this tool's own kit (CheckGameCompilesToolKit) and a
+# kit checkout with uncommitted changes; the receipt records kit_commit and kit_commit_pinned.
+#
 # Options:
 #   --unsigned        build only, and the receipt says the app is unsigned (CI, and games with no signing identity)
 #   --game-root DIR   the game's root (default: the working directory)
@@ -20,6 +26,9 @@
 #   --address-sanitizer
 #                     diagnostic: the shim and the link use AddressSanitizer; the runtime is copied into
 #                     the app; never signed or notarized
+#   --pool-diagnostics
+#                     diagnostic: the shim checks the frame tick's autorelease pool at every step and
+#                     aborts naming the step that broke it (GK8M2 pool crash); never signed or notarized
 #
 # Everything game-specific comes from the game's config/mac_app.json:
 #   bundle_identifier, display_name, executable_name, crystal_module, version, build_number,
@@ -267,6 +276,109 @@ module AmberGameKit
     end
 
     # The command: build, sign, notarize.
+    # The Homebrew keg the `crystal-alpha` on PATH comes from, checked
+    # against the lock's pkg_version: kegs of one Crystal release (such as
+    # 1.22.3-incremental-8 and -9) print the same version line, so only the
+    # keg tells them apart. perform answers the receipt's compiler_keg: the
+    # keg path, its version and the sha256 of the compiler binary it runs
+    # (libexec/<formula>-bin behind the wrapper, else the command itself).
+    class ResolveCompilerKeg
+      def initialize(pin:, path_env: ENV["PATH"].to_s)
+        @pin = pin
+        @path_env = path_env
+      end
+
+      def perform
+        command = list_of_path_folders.map { |folder| File.join(folder, "crystal-alpha") }.find { |path| File.file?(path) && File.executable?(path) }
+        raise Refusal, "no crystal-alpha on PATH" unless command
+        resolved = File.realpath(command)
+        formula_name = @pin.fetch("formula").split("/").last
+        keg_path = resolved[%r{\A(.*/Cellar/#{Regexp.escape(formula_name)}/[^/]+)/}, 1]
+        raise Refusal, "crystal-alpha at #{command} (#{resolved}) is not in a #{formula_name} Homebrew keg; the lock wants #{wanted_keg}" unless keg_path
+        version = File.basename(keg_path)
+        unless version == wanted_keg
+          raise Refusal, "crystal-alpha at #{command} comes from the #{formula_name} keg #{version}; toolchain.lock.json wants #{wanted_keg} " \
+                         "(put /opt/homebrew/Cellar/#{formula_name}/#{wanted_keg}/bin first on PATH)"
+        end
+        compiler_binary = File.join(keg_path, "libexec", "#{formula_name}-bin")
+        compiler_binary = resolved unless File.file?(compiler_binary)
+        { "path" => keg_path, "version" => version, "binary" => compiler_binary, "binary_sha256" => Digest::SHA256.file(compiler_binary).hexdigest }
+      end
+
+      private
+
+      def wanted_keg
+        @pin["pkg_version"] || @pin.fetch("version")
+      end
+
+      def list_of_path_folders
+        @path_env.split(File::PATH_SEPARATOR).reject(&:empty?)
+      end
+    end
+
+    # The shim this tool compiles comes from its own kit (kit_root); the game's
+    # Crystal, LibGameShell and the relay structs included, compiles from the
+    # kit in the game's lib/amber_game_kit. Two different kits link a shim
+    # against bindings of another layout and corrupt memory silently, so the
+    # build goes ahead only when they are one kit:
+    #   - the same folder (the documented path, lib/amber_game_kit/tooling/,
+    #     and the kit's own sample game, whose lib/ links back to the kit); or
+    #   - the same commit (kit_root's git HEAD and the game's shard.lock pin)
+    #     with every mac/native source and lib_game_shell.cr hashing the same.
+    # A kit checkout with uncommitted changes is refused like a dirty game tree.
+    # perform answers what the receipt records: kit_commit, the commit of the kit
+    # actually built (its git HEAD, or the game's pin when the tool runs from the
+    # game's lib/), and kit_commit_pinned, the game's shard.lock pin (nil for a path pin).
+    class CheckGameCompilesToolKit
+      BINDINGS_SOURCE = File.join("src", "amber_game_kit", "mac", "lib_game_shell.cr")
+
+      def initialize(game_root:, kit_root:)
+        @game_root = File.expand_path(game_root)
+        @kit_root = File.expand_path(kit_root)
+      end
+
+      def perform
+        game_kit = File.join(@game_root, "lib", "amber_game_kit")
+        raise Refusal, "#{game_kit} is missing; install the game's shards first (shards-alpha install --frozen)" unless File.directory?(game_kit)
+        refuse_dirty_kit_checkout
+        pinned = Tooling.locked_kit_commit(File.join(@game_root, "shard.lock"))
+        built = kit_checkout? ? Tooling.git_head(@kit_root) : Tooling.locked_kit_commit(File.join(File.dirname(File.dirname(@kit_root)), "shard.lock"))
+        refuse_other_kit(game_kit, pinned, built) unless File.realpath(game_kit) == File.realpath(@kit_root)
+        { "kit_commit" => built || "unknown", "kit_commit_pinned" => pinned }
+      end
+
+      # sha256 of every file the shim and its Crystal bindings are made from, by path inside the kit.
+      def self.sha256_by_shim_file(kit_root)
+        list_of_paths = Dir.glob(File.join(kit_root, "mac", "native", "*")).select { |path| File.file?(path) }.sort
+        list_of_paths << File.join(kit_root, BINDINGS_SOURCE) if File.file?(File.join(kit_root, BINDINGS_SOURCE))
+        list_of_paths.map { |path| [path.sub("#{kit_root}/", ""), Digest::SHA256.file(path).hexdigest] }.to_h
+      end
+
+      private
+
+      def kit_checkout?
+        File.exist?(File.join(@kit_root, ".git"))
+      end
+
+      def refuse_dirty_kit_checkout
+        return unless kit_checkout?
+        changes = BuildMacApp.uncommitted_changes(@kit_root)
+        raise Refusal, "the kit checkout #{@kit_root} has uncommitted changes; the receipt must name the kit that was built:\n#{changes}" unless changes.empty?
+      end
+
+      def refuse_other_kit(game_kit, pinned, built)
+        unless pinned && built && pinned == built
+          raise Refusal, "the game compiles the kit in #{game_kit} (pinned #{pinned || "by path"}), but this tool's shim comes from " \
+                         "#{@kit_root} (#{built || "no commit"}); run lib/amber_game_kit/tooling/build_mac_app.rb, or pin the game to #{built || "this kit"}"
+        end
+        tool_files = CheckGameCompilesToolKit.sha256_by_shim_file(@kit_root)
+        game_files = CheckGameCompilesToolKit.sha256_by_shim_file(game_kit)
+        differing = (tool_files.keys | game_files.keys).reject { |path| tool_files[path] == game_files[path] }.sort
+        return if differing.empty?
+        raise Refusal, "the game's #{game_kit} and this tool's kit #{@kit_root} share commit #{built}, but these differ: #{differing.join(", ")}"
+      end
+    end
+
     class BuildMacApp
       BUILD_FOLDER = File.join("build", "mac")
       SHIM_RELAY_SOURCES = %w[game_shell_relay.m game_shell_relay_table.c].freeze
@@ -274,6 +386,10 @@ module AmberGameKit
       ASAN_LIBRARY = "@rpath/libclang_rt.asan_osx_dynamic.dylib".freeze
       SIGN_PROBE_SECONDS = 20
       LIST_OF_STEPS = %w[build sign notarize all].freeze
+      # The single-thread scheduler: under execution contexts the monitor thread can move the main
+      # fiber, AppKit's frames and all, to a pool thread during a Fiber.syscall (GK8M2 pool crash).
+      # src/amber_game_kit/mac/run_game_shell.cr refuses to compile without it.
+      MAC_RUNTIME_FLAGS = %w[-Dwithout_mt].freeze
 
       def initialize(list_of_arguments, kit_root: KIT_ROOT)
         arguments = list_of_arguments.dup
@@ -282,6 +398,7 @@ module AmberGameKit
         @list_of_diagnostics = []
         @list_of_diagnostics << "release_unplugged_controllers_at_once" if Tooling.take_flag?(arguments, "--release-unplugged-controllers-at-once")
         @list_of_diagnostics << "address_sanitizer" if Tooling.take_flag?(arguments, "--address-sanitizer")
+        @list_of_diagnostics << "pool_diagnostics" if Tooling.take_flag?(arguments, "--pool-diagnostics")
         @step = arguments.shift || (@is_unsigned || !@list_of_diagnostics.empty? ? "build" : "all")
         raise Refusal, "unknown step or option #{@step}: #{LIST_OF_STEPS.join(", ")}, --unsigned, --game-root DIR" unless LIST_OF_STEPS.include?(@step)
         raise Refusal, "unexpected #{arguments.join(" ")}" unless arguments.empty?
@@ -367,7 +484,9 @@ module AmberGameKit
       def build
         changes = BuildMacApp.uncommitted_changes(@game_root)
         raise Refusal, "commit or set aside these changes first; the receipt must name the code that was built:\n#{changes}" unless changes.empty?
+        kit_commits = CheckGameCompilesToolKit.new(game_root: @game_root, kit_root: @kit_root).perform
         compiler = check_compiler
+        compiler_keg = ResolveCompilerKeg.new(pin: Tooling.toolchain_lock(@kit_root).fetch("crystal_alpha")).perform
         bindings = SharedBindings.from_game(@game_root)
         list_of_shim_objects = list_of_shim_sources.map do |source|
           object = File.join(BUILD_FOLDER, "#{File.basename(source, ".*")}.o")
@@ -379,22 +498,22 @@ module AmberGameKit
         relay_settings = MacRelaySettings.from_game(@game_root, @config)
         File.write(File.join(BUILD_FOLDER, "mac_app_settings.cr"), MacAppSettingsSource.new(@config, bindings, relay_settings).perform)
         link_flags = (list_of_shim_objects + (@list_of_diagnostics.include?("address_sanitizer") ? ["-fsanitize=address"] : [])).join(" ")
-        link_output = run("crystal-alpha", "build", @config.entry_point, "--release", "-Dmacos", "-o", binary_path,
+        link_output = run("crystal-alpha", "build", @config.entry_point, "--release", "-Dmacos", *MAC_RUNTIME_FLAGS, "-o", binary_path,
                           "--link-flags", link_flags, env: { "MACOSX_DEPLOYMENT_TARGET" => @config.minimum_macos })
         raise Refusal, "the build printed warnings:\n#{link_output}" unless link_output.strip.empty?
         check_minimum_macos(binary_path)
         list_of_libraries = check_linked_libraries(binary_path)
         assemble_bundle
         @receipt.merge!(
-          "built_at" => Time.now.utc.iso8601, "compiler" => compiler, "game_root" => @game_root,
+          "built_at" => Time.now.utc.iso8601, "compiler" => compiler, "compiler_keg" => compiler_keg, "game_root" => @game_root,
           "game_commit" => Tooling.git_head(@game_root), "tree_clean" => true,
-          "kit_commit" => Tooling.kit_commit_for(@game_root, @kit_root) || "unknown",
+          "kit_commit" => kit_commits.fetch("kit_commit"), "kit_commit_pinned" => kit_commits.fetch("kit_commit_pinned"),
           "shim_sha256" => Digest::SHA256.file(shim_source).hexdigest,
           "shim_sha256_by_file" => list_of_shim_sources.map { |source| [File.basename(source), Digest::SHA256.file(source).hexdigest] }.to_h,
           "relay_routes" => relay_settings ? relay_settings.list_of_routes : [], "minos" => @config.minimum_macos,
           "linked_libraries" => list_of_libraries, "binary_sha256" => Digest::SHA256.file(binary_path).hexdigest,
           "keyboard_bindings" => bindings.empty? ? "page layer defaults" : "config/bindings.json",
-          "signed" => false, "diagnostic_options" => @list_of_diagnostics)
+          "signed" => false, "diagnostic_options" => @list_of_diagnostics, "runtime_flags" => MAC_RUNTIME_FLAGS)
         @receipt["unsigned_by_request"] = true if @is_unsigned
         puts "Built #{File.join(@game_root, app_path)}#{diagnostic? ? " (diagnostic: #{@list_of_diagnostics.join(", ")})" : ""}"
       end
@@ -407,6 +526,7 @@ module AmberGameKit
         flags = []
         flags << "-DGAME_SHELL_RELEASE_UNPLUGGED_CONTROLLERS_AT_ONCE" if @list_of_diagnostics.include?("release_unplugged_controllers_at_once")
         flags << "-fsanitize=address" if @list_of_diagnostics.include?("address_sanitizer")
+        flags << "-DGAME_SHELL_POOL_DIAGNOSTICS" if @list_of_diagnostics.include?("pool_diagnostics")
         flags
       end
 

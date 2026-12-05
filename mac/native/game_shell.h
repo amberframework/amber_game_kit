@@ -140,15 +140,18 @@ typedef struct {
   int32_t queued_message_count;
   int32_t last_pong_age_ms;       // -1 before the first pong
   int32_t pongs_received;         // pongs answered on this socket; a ping is answered when this rises
+  int32_t has_opened;             // 1 once the socket opened, even when it closed again before the game looked
 } GameShellRelayStatus;
 typedef struct {
   int32_t tls_minimum_version;    // the session configuration's floor: 0x0304
+  int32_t is_trusting_anchor;     // 1 after game_shell_relay_trust_anchor loaded a playtest authority
   int64_t opens_started, opens_succeeded, opens_failed;
   int64_t messages_sent, messages_received, bytes_sent, bytes_received;
   int64_t sends_refused;
   int64_t binary_frames_dropped; // binary frames, and text frames that could not be read as UTF-8
   int64_t overflow_closes, late_callbacks_ignored, wakes;
   int64_t abandoned_tasks_cancelled;
+  int64_t server_trust_refusals; // servers the playtest authority did not vouch for
 } GameShellRelayCounters;
 
 // Opens a wss:// URL: the socket id; 0 for a refused URL or no free slot.
@@ -166,6 +169,16 @@ void game_shell_relay_ping(int32_t socket);
 // Abandons the socket now (queue emptied, never read again); the slot frees on task completion.
 void game_shell_relay_close(int32_t socket, int32_t close_code);
 void game_shell_relay_counters(GameShellRelayCounters *out);
+// Playtest only (the game honors --relay-trust-anchor only with --playtest):
+// every later TLS handshake trusts this one authority (a DER or PEM
+// certificate) and nothing else; a server it does not vouch for is refused
+// and counted in server_trust_refusals. Without it the system trust decides,
+// as always. 1 when the certificate was read; 0 (nothing changes) otherwise.
+int32_t game_shell_relay_trust_anchor(const char *certificate_path_utf8);
+// Waits up to timeout_ms on the calling thread for every text handed to a
+// task to be written or to fail: 1 when none is left in flight, 0 at the
+// deadline. A game calls it from will_quit after its final party copy.
+int32_t game_shell_relay_wait_for_sends(int32_t timeout_ms);
 
 // --- Rooms: the invite overlay, the Room menu and the join sheet
 // (reports/week-relay-2026-11-28/GK8M2/mac-relay-design.md section 4) ---

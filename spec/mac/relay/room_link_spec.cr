@@ -195,6 +195,58 @@ describe Mac::RoomLink do
     end
   end
 
+  describe "party copies" do
+    it "holds a second join's copy inside the room's allowance and sends it once the allowance refills" do
+      game = FakeRoomGame.new
+      opener = Mac::FakeRelaySocketOpener.new
+      room_link = seated_host(game, opener)
+      socket = opener.latest_socket
+      socket.receive(relay_text("peer_joined", player_id: "phone-1"))
+      room_link.advance(100.0)
+      socket.receive(relay_text("peer_joined", player_id: "phone-2"))
+      room_link.advance(300.0)
+      party_copy_count = -> { socket.list_of_sent_envelopes.count(&.kind.==("party_copy")) }
+      party_copy_count.call.should eq 1
+      room_link.party_copy_pacer.copy_waiting?.should be_true
+      room_link.advance(100.0 + 29_000.0)
+      party_copy_count.call.should eq 1
+      room_link.advance(100.0 + 30_000.0 + 502.0)
+      party_copy_count.call.should eq 2
+      room_link.party_copy_pacer.copy_waiting?.should be_false
+    end
+
+    it "counts the room's allowance as spent after a promotion, so its first copies wait for the refill" do
+      game = FakeRoomGame.new
+      opener = Mac::FakeRelaySocketOpener.new
+      room_link = seated_guest(game, opener)
+      socket = opener.latest_socket
+      socket.receive(relay_text("role", code: "BCDF", role: "host", world_identifier: "w-phone",
+        body: world_body("phone-1", MAC_ID), reopen_token: "1999999999.new", list_of_player_ids: [] of String)) # secret-scan-gate:allow (spec stand-in token)
+      room_link.advance(1_000.0)
+      socket.receive(relay_text("peer_joined", player_id: "phone-2"))
+      room_link.advance(1_100.0)
+      socket.list_of_sent_envelopes.map(&.kind).should_not contain "party_copy"
+      room_link.party_copy_pacer.copy_waiting?.should be_true
+      room_link.send_final_party_copy(1_200.0).should be_false
+      room_link.advance(1_000.0 + 2 * 30_000.0 + 2.0)
+      socket.list_of_sent_envelopes.count(&.kind.==("party_copy")).should eq 1
+    end
+
+    it "sends a final copy on quit from the reserve while others are seated" do
+      game = FakeRoomGame.new
+      opener = Mac::FakeRelaySocketOpener.new
+      room_link = seated_host(game, opener)
+      room_link.send_final_party_copy(50.0).should be_false
+      socket = opener.latest_socket
+      socket.receive(relay_text("peer_joined", player_id: "phone-1"))
+      room_link.advance(100.0)
+      room_link.party_copy_pacer.copy_due?(200.0).should be_false
+      room_link.send_final_party_copy(200.0).should be_true
+      socket.list_of_sent_envelopes.count(&.kind.==("party_copy")).should eq 2
+      room_link.send_final_party_copy(300.0).should be_false
+    end
+  end
+
   describe "#offer_guest_input" do
     it "sends at most every input_every_ms and again after input_keep_alive_ms" do
       game = FakeRoomGame.new

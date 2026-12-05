@@ -9,7 +9,13 @@ module AmberGameKit::Mac
     # `--relay-url wss://...`: the one route, for testing.
     forced_relay_url : String? = nil,
     refused_relay_url : String? = nil,
-    room_report_path : Path? = nil do
+    room_report_path : Path? = nil,
+    # `--relay-trust-anchor PATH` in a `--playtest` run: the one authority
+    # the relay sockets trust (`ShellRelaySocketOpener`).
+    relay_trust_anchor_path : Path? = nil,
+    # The `--relay-trust-anchor` text of a run without `--playtest`, which
+    # keeps the system trust; kept for the log.
+    refused_relay_trust_anchor : String? = nil do
     def wants_to_host_room? : Bool
       wants_to_host_room
     end

@@ -36,6 +36,18 @@ module AmberGameKit::Mac
     end
 
     def perform : Nil
+      # AppKit's loop runs on the main thread inside Crystal's main fiber, and
+      # the game's frame runs inside it. Under execution contexts (the default
+      # runtime) the monitor thread may detach the main thread's scheduler
+      # while the frame is in a `Fiber.syscall` (a file open in a save, for
+      # one); the main fiber, AppKit's frames on its stack, then resumes on a
+      # pool thread and the frame tick pops its autorelease pool there
+      # (GK8M2 pool crash: signal 11 at 0x10 in objc_autoreleasePoolPop).
+      # The single-thread scheduler never moves a fiber off its thread;
+      # tooling/build_mac_app.rb passes -Dwithout_mt.
+      {% unless flag?(:without_mt) %}
+        {% raise "AmberGameKit::Mac::RunGameShell needs -Dwithout_mt: AppKit's frames must stay on the main thread (tooling/build_mac_app.rb passes it)" %}
+      {% end %}
       @@running_game = @game
       title = @settings.title
       recording_path = @settings.recording_path || ""
