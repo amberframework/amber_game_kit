@@ -101,6 +101,11 @@ module AmberGameKit::Relay
     MAX_POSITION_BYTES     =    200
     MAX_COPY_REQUEST_BYTES =    256
     LIST_OF_KIT_KIND_NAMES = %w[snapshot action position invite party_copy direct_link_signal copy_report copy_request copy_offer]
+    # The kinds `Registry#handle` acts on itself before it looks a kind up
+    # in the set. No game kind may take one of these names, so a message of
+    # such a kind never reaches the fast path
+    # (`Registry#pass_on_game_message_frame`) and both paths route it alike.
+    LIST_OF_CONTROL_KIND_NAMES = %w[open join watch rtc_status rtc_open_time]
 
     class KindNameTaken < Error
     end
@@ -110,12 +115,15 @@ module AmberGameKit::Relay
 
     # The kit's kinds sized from *max_world_bytes*, then *list_of_game_kinds*,
     # then *overrides* (from `GameLimits#message_kind_overrides`). Raises
-    # `KindNameTaken` when a game kind reuses a kit kind's name or another
-    # game kind's name.
+    # `KindNameTaken` when a game kind reuses a control kind's name, a kit
+    # kind's name or another game kind's name.
     def initialize(@max_world_bytes : Int32, list_of_game_kinds : Array(MessageKind) = [] of MessageKind,
                    overrides : Hash(String, MessageKindOverride) = {} of String => MessageKindOverride)
       kind_by_name = MessageKindSet.list_of_kit_kinds(max_world_bytes).to_h { |kind| {kind.name, kind} }
       list_of_game_kinds.each do |kind|
+        if LIST_OF_CONTROL_KIND_NAMES.includes?(kind.name)
+          raise KindNameTaken.new("message kind #{kind.name.inspect} is a control kind the relay handles itself")
+        end
         raise KindNameTaken.new("message kind #{kind.name.inspect} is already registered") if kind_by_name.has_key?(kind.name)
         kind_by_name[kind.name] = kind
       end
@@ -152,6 +160,14 @@ module AmberGameKit::Relay
         MessageKind.new("copy_request", MAX_COPY_REQUEST_BYTES, SenderRole::Host, Delivery::ToAddressee, 1.0, 3),
         MessageKind.new("copy_offer", party_copy_bytes, SenderRole::Guest, Delivery::ToHost, 0.0, 1),
       ]
+    end
+
+    # The kind whose name is *name_bytes*, or nil; makes no String.
+    def kind_named?(name_bytes : Bytes) : MessageKind?
+      @kind_by_name.each_value do |kind|
+        return kind if kind.name.to_slice == name_bytes
+      end
+      nil
     end
 
     def []?(name : String) : MessageKind?
