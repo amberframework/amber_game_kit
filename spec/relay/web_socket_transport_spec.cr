@@ -243,6 +243,8 @@ module WebSocketTransportSpec
       io.read_byte
     rescue error
       return nil if error.is_a?(IO::TimeoutError)
+      # Any other error is the close: the reaper shuts the socket down
+      # without TLS close_notify, so a TLS read can fail rather than see EOF.
     end
     (Time.instant - started_at).total_seconds
   end
