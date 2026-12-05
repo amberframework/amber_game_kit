@@ -15,7 +15,8 @@ module AmberGameKit::Relay
   #
   # `ServeOnPlainAndTlsListeners` puts it after `GuardTlsListener` and before
   # the game's Amber handler, so every game served on both listeners has the
-  # route. On the TLS listener the guard still refuses a banned visitor.
+  # route. On the TLS listener the guard refuses a banned visitor and counts
+  # a warm-up against the visitor's new connections per minute.
   class AnswerWarmUpRequest
     include HTTP::Handler
 

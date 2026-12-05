@@ -65,7 +65,7 @@ module AnswerWarmUpRequestSpec
     getter serve : AmberGameKit::Relay::ServeOnPlainAndTlsListeners
     @directory : String
 
-    def initialize(banned_address : String? = nil)
+    def initialize(banned_address : String? = nil, new_connections_per_visitor_per_minute : Int32 = 90)
       @directory = File.tempname("kit-warm-up")
       chain = SpecCertificateChain.make(@directory)
       @ca_file = chain.ca_file
@@ -74,11 +74,9 @@ module AnswerWarmUpRequestSpec
       File.write(blocklist_file, banned_address ? "@agentc_banned client_ip #{banned_address}\n" : "")
       registry = spec_registry
       AmberGameKit::Relay.install(registry)
-      # One new connection per visitor per minute: a warm-up that counted
-      # would leave the next one a 429.
       tls_listener = AmberGameKit::Relay::TlsListenerSettings.new(host: "127.0.0.1", port: 0, key_file: chain.key_file,
         cert_file: chain.chain_file, access_log_file: @access_log_file, blocklist_file: blocklist_file,
-        new_connections_per_visitor_per_minute: 1)
+        new_connections_per_visitor_per_minute: new_connections_per_visitor_per_minute)
       @serve = AmberGameKit::Relay::ServeOnPlainAndTlsListeners.new(Amber::Server.instance, tls_listener, registry, "127.0.0.1", 0)
       plain_address, tls_address = @serve.bind_both_listeners
       @plain_port = plain_address.port
@@ -153,28 +151,47 @@ describe AmberGameKit::Relay::AnswerWarmUpRequest do
     end
   end
 
-  it "answers <base>warm_up with 204 and no body over HTTP/2 on the TLS listener, writing no access log line and counting against no visitor limit" do
-    http2_settings = Amber.settings.server.http2
-    was_http2_enabled = http2_settings.enabled?
-    was_extended_connect = http2_settings.allows_extended_connect?
-    http2_settings.enabled = true
-    http2_settings.allows_extended_connect = true
-    relay = AnswerWarmUpRequestSpec::RelayWithAccessLog.new
+  it "answers <base>warm_up with 204 and no body over HTTP/2 on the TLS listener, leaving nothing open in the visitor ledger and writing no success line" do
+    AnswerWarmUpRequestSpec.with_http2(true) do
+      relay = AnswerWarmUpRequestSpec::RelayWithAccessLog.new
+      client = relay.tls_client
+      begin
+        3.times do
+          response = client.get(AnswerWarmUpRequestSpec::WARM_UP_PATH)
+          response.status_code.should eq(204)
+          response.body.should be_empty
+          response.version.should eq("HTTP/2")
+        end
+        relay.serve.guard.ledger.open_count.should eq(0)
+        relay.list_of_access_log_lines.should be_empty
+      ensure
+        client.close
+        relay.close
+      end
+    end
+  end
+
+  # kit#20 review 3 MINOR 2: warm-ups were the one unmetered path on the TLS
+  # listener, and a flood of them left fail2ban nothing to read.
+  it "counts each warm-up against the visitor's new connections per minute, so a flood draws a logged 429" do
+    relay = AnswerWarmUpRequestSpec::RelayWithAccessLog.new(new_connections_per_visitor_per_minute: 1)
     client = relay.tls_client
     begin
-      3.times do
-        response = client.get(AnswerWarmUpRequestSpec::WARM_UP_PATH)
-        response.status_code.should eq(204)
-        response.body.should be_empty
-        response.version.should eq("HTTP/2")
-      end
-      relay.serve.guard.ledger.open_count.should eq(0)
+      client.get(AnswerWarmUpRequestSpec::WARM_UP_PATH).status_code.should eq(204)
       relay.list_of_access_log_lines.should be_empty
+      refused = client.get(AnswerWarmUpRequestSpec::WARM_UP_PATH)
+      refused.status_code.should eq(429)
+      refused.headers["Retry-After"]?.should eq("10")
+      list_of_lines = relay.list_of_access_log_lines
+      list_of_lines.size.should eq(1)
+      line = AmberGameKit::Relay::AccessLogLine.from_json(list_of_lines.first)
+      line.event.should eq("refused")
+      line.status.should eq(429)
+      line.reason.should eq("too_many_new")
+      relay.serve.guard.ledger.open_count.should eq(0)
     ensure
       client.close
       relay.close
-      http2_settings.enabled = was_http2_enabled
-      http2_settings.allows_extended_connect = was_extended_connect
     end
   end
 
