@@ -77,6 +77,33 @@ describe "Registry#pass_on_game_message_frame" do
     registry.pass_on_game_message_frame(%({"kind":"position","body":"[]"}).to_slice, tv[0]).should be_false
   end
 
+  it "passes on a spoofed player_id and a to_player_id as the same bytes the envelope path sends, to watchers too" do
+    registry = spec_registry
+    code, list_of_phones = open_room_with_guests(registry, 2)
+    host = list_of_phones[0][0]
+    tv, tv_io = memory_socket
+    registry.handle(Envelope.new("watch", code), tv)
+    text = %({"kind":"position","code":"ZZZZ","player_id":"spoof","to_player_id":"guest0","body":"[\\"a\\\\\\"\\n\\",1]"})
+    list_of_ios = list_of_phones[1..].map { |(_socket, io)| io } + [tv_io]
+    registry.pass_on_game_message_frame(text.to_slice, host).should be_true
+    list_of_from_frame = list_of_ios.map { |io| last_text(io) }
+    registry.handle(Envelope.from_json(text), host)
+    list_of_from_envelope = list_of_ios.map { |io| last_text(io) }
+    list_of_from_frame.should eq list_of_from_envelope
+    list_of_from_frame.compact.size.should eq 3
+    list_of_from_frame.each { |sent| Envelope.from_json(sent.to_s).player_id.should eq "host" }
+  end
+
+  it "leaves every control kind name to the envelope path" do
+    registry = spec_registry
+    _code, list_of_phones = open_room_with_guests(registry, 1)
+    host = list_of_phones[0][0]
+    %w[open join watch rtc_status rtc_open_time].each do |control_kind_name|
+      registry.message_kind_set[control_kind_name]?.should be_nil
+      registry.pass_on_game_message_frame(%({"kind":"#{control_kind_name}","body":"{}"}).to_slice, host).should be_false
+    end
+  end
+
   it "allocates nothing per relayed message once warm" do
     registry = spec_registry
     _code, list_of_phones = open_room_with_guests(registry, 3)
