@@ -47,7 +47,7 @@ describe "the sample game's relay" do
 
   # The kit's specs prove an upgraded WebSocket has no deadline from these
   # settings; this pins the production values the relay ships with.
-  it "ships HTTP/1.1 limits in its production config sized for 1,500 players on two listeners behind Cloudflare" do
+  it "ships HTTP/1.1 limits in its production config sized for 1,500 players on both listeners, the TLS listener's own cap included" do
     production = YAML.parse(File.read(File.expand_path("../config/environments/production.yml", __DIR__)))
     server_settings = Amber::Configuration::ServerConfig.from_yaml(production["server"].to_yaml)
     server_settings.check_connection_settings!
@@ -59,6 +59,9 @@ describe "the sample game's relay" do
     server_settings.request_head_timeout_seconds.should be > 0
     server_settings.request_body_timeout_seconds.should be > 0
     server_settings.write_timeout_seconds.should be > 0
+    # The TLS listener (Cloudflare's direct route) seats as many as both listeners together.
+    tls_listener_settings = AmberGameKit::Relay::TlsListenerSettings.from_yaml(production["tls_listener"].to_yaml)
+    tls_listener_settings.max_open_connections.should eq(server_settings.max_connections)
   end
 
   it "serves the game's page from public/sample_game" do

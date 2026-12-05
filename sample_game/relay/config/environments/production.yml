@@ -80,6 +80,11 @@ server:
   # is about four times that peak and leaves the droplet room for the kernel.
   gc_max_heap_mib: 192
 
+# The TLS listener (Cloudflare's direct route) seats as many connections as
+# server.max_connections, so neither route caps players below the other.
+tls_listener:
+  max_open_connections: 2000
+
 # The largest frame a phone may send: the smallest that carries a party_copy
 # (MessageKindSet#smallest_websocket_message_bytes: twice the party_copy limit
 # plus the envelope allowance at the default max_world_bytes), so no socket can make the relay
