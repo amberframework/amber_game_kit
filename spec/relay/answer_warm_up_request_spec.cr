@@ -6,8 +6,44 @@ require "../support/spec_certificate_chain"
 
 # kit#20 review 2 MINOR 1: relay_link.js warms the TLS origin up with
 # `GET <game base>warm_up`, which the kit answers itself with 204 and no work.
+
+Amber::Server.configure do
+  pipeline :answer_warm_up_request_spec do
+  end
+
+  routes :answer_warm_up_request_spec do
+    websocket "/sample_game/ws", AmberGameKit::Relay::GameSocket
+  end
+end
+
 module AnswerWarmUpRequestSpec
   WARM_UP_PATH = "/sample_game/warm_up"
+  SOCKET_PATH  = "/sample_game/ws"
+
+  # Runs the block with `server.http2` set as given, then restores it.
+  def self.with_http2(is_enabled : Bool, allows_extended_connect : Bool = true, &) : Nil
+    http2_settings = Amber.settings.server.http2
+    was_enabled = http2_settings.enabled?
+    was_extended_connect = http2_settings.allows_extended_connect?
+    http2_settings.enabled = is_enabled
+    http2_settings.allows_extended_connect = allows_extended_connect
+    begin
+      yield
+    ensure
+      http2_settings.enabled = was_enabled
+      http2_settings.allows_extended_connect = was_extended_connect
+    end
+  end
+
+  # A TLS socket to the listener with no ALPN offer, so it speaks HTTP/1.1,
+  # whose reads give up after five seconds.
+  def self.open_http1_tls_socket(port : Int32, ca_file : String) : IO
+    context = HTTP::Client::TLSClientContext.new
+    context.ca_certificates = ca_file
+    tcp_socket = TCPSocket.new("127.0.0.1", port)
+    tcp_socket.read_timeout = 5.seconds
+    HTTP::Client.open_tls_socket(tcp_socket, context, "localhost")
+  end
 
   # A relay's two listeners on free loopback ports, the TLS listener writing
   # its access log to a file and banning what *banned_address* names.
@@ -125,6 +161,50 @@ describe AmberGameKit::Relay::AnswerWarmUpRequest do
     ensure
       client.close
       relay.close
+    end
+  end
+end
+
+# kit#20 review 3 MAJOR 1: an idle HTTP/1.1 connection left by a warm-up cost
+# the relay about 57 KiB and carried no WebSocket.
+describe "AmberGameKit::Relay::AnswerWarmUpRequest's connection" do
+  it "is closed by the server after the 204 over HTTP/1.1 on the TLS listener" do
+    AnswerWarmUpRequestSpec.with_http2(false) do
+      relay = AnswerWarmUpRequestSpec::RelayWithAccessLog.new
+      io = AnswerWarmUpRequestSpec.open_http1_tls_socket(relay.tls_port, relay.ca_file)
+      begin
+        HTTP::Request.new("GET", AnswerWarmUpRequestSpec::WARM_UP_PATH, HTTP::Headers{"Host" => "localhost:#{relay.tls_port}"}).to_io(io)
+        io.flush
+        response = HTTP::Client::Response.from_io(io, ignore_body: true)
+        response.status_code.should eq(204)
+        response.headers["Connection"]?.should eq("close")
+        io.read(Bytes.new(1)).should eq(0)
+      ensure
+        io.close
+        relay.close
+      end
+    end
+  end
+
+  it "stays open over HTTP/2, so the WebSocket's extended CONNECT that follows runs on it" do
+    AnswerWarmUpRequestSpec.with_http2(true) do
+      relay = AnswerWarmUpRequestSpec::RelayWithAccessLog.new
+      client = relay.tls_client
+      begin
+        response = client.get(AnswerWarmUpRequestSpec::WARM_UP_PATH)
+        response.status_code.should eq(204)
+        response.version.should eq("HTTP/2")
+        response.headers["Connection"]?.should be_nil
+        sleep 200.milliseconds
+        relay.serve.http_server.http2_connection_count.should eq(1)
+        session = client.open_websocket(AnswerWarmUpRequestSpec::SOCKET_PATH)
+        session.closed?.should be_false
+        relay.serve.http_server.http2_connection_count.should eq(1)
+        session.close
+      ensure
+        client.close
+        relay.close
+      end
     end
   end
 end
