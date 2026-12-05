@@ -54,6 +54,14 @@ describe MessageKindSet do
     end
   end
 
+  it "refuses a game kind named for a control kind the relay handles itself" do
+    %w[open join watch rtc_status rtc_open_time].each do |control_kind_name|
+      expect_raises(MessageKindSet::KindNameTaken, /control kind/) do
+        MessageKindSet.new(1000, [MessageKind.new(control_kind_name, 64, SenderRole::Any, Delivery::ToEveryoneElse, 2.0, 4)])
+      end
+    end
+  end
+
   it "takes the numbers game_limits overrides" do
     overrides = {"position" => MessageKindOverride.new(max_bytes: 300, burst: 5)}
     position = MessageKindSet.new(1000, overrides: overrides)["position"]

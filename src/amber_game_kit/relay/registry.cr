@@ -156,6 +156,8 @@ module AmberGameKit::Relay
 
     def handle(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant = Time.instant, now_utc : Time = Time.utc) : Nil
       @lock.synchronize do
+        # These names are `MessageKindSet::LIST_OF_CONTROL_KIND_NAMES`; keep
+        # the two in step.
         case envelope.kind
         when "open"          then open_room(envelope, socket, now, now_utc)
         when "join"          then join_room(envelope, socket, now, now_utc)
