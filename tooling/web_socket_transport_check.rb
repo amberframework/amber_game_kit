@@ -9,20 +9,24 @@
 #
 #   /usr/bin/ruby tooling/web_socket_transport_check.rb --game-root sample_game --out DIR [--run NAME]...
 #
-# Runs (all three unless --run names some):
+# Runs (all four unless --run names some):
 #   production            page and socket on the TLS listener, production
-#                         YAML: h2 expected
-#   extended_connect_off  the same with AMBER_SERVER_HTTP2_EXTENDED_CONNECT=false:
+#                         YAML as shipped (server.http2.enabled false):
+#                         http/1.1 expected
+#   http2_on              the same with AMBER_SERVER_HTTP2_ENABLED=true, the
+#                         operator's switch: h2 expected
+#   extended_connect_off  HTTP/2 on and AMBER_SERVER_HTTP2_EXTENDED_CONNECT=false:
 #                         http/1.1 expected
 #   tls_route_from_plain_page
-#                         page on the plain listener (as from Caddy, another
-#                         origin), its <game>-tls-relay-port meta naming the
-#                         TLS listener, so the socket takes the TLS route
-#                         (relay_link.js relayRoutes) after relay_link.js's
-#                         warm-up fetch of the TLS origin's health path: h2
-#                         expected (without the warm-up Chrome held no HTTP/2
-#                         connection to that origin and opened the socket over
-#                         http/1.1, measured on m4-mini-02 on 2026-12-05)
+#                         HTTP/2 on, page on the plain listener (as from
+#                         Caddy, another origin), its <game>-tls-relay-port
+#                         meta naming the TLS listener, so the socket takes
+#                         the TLS route (relay_link.js relayRoutes) after
+#                         relay_link.js's warm-up fetch of the TLS origin's
+#                         warm_up route: h2 expected (without the warm-up
+#                         Chrome held no HTTP/2 connection to that origin and
+#                         opened the socket over http/1.1, measured on
+#                         m4-mini-02 on 2026-12-05)
 #
 # The relay is config/tooling.json serve_command, built beforehand
 # (crystal-alpha build src/relay.cr), and the page needs build_wasm.rb and
@@ -129,10 +133,13 @@ module AmberGameKit
       # What each run expects of every completed WebSocket, and its relay's
       # extra environment.
       RUN_BY_NAME = {
-        "production" => { "page_listener" => "tls", "expected_transport" => "h2", "relay_environment" => {} },
+        "production" => { "page_listener" => "tls", "expected_transport" => "http/1.1", "relay_environment" => {} },
+        "http2_on" => { "page_listener" => "tls", "expected_transport" => "h2",
+                        "relay_environment" => { "AMBER_SERVER_HTTP2_ENABLED" => "true" } },
         "extended_connect_off" => { "page_listener" => "tls", "expected_transport" => "http/1.1",
-                                    "relay_environment" => { "AMBER_SERVER_HTTP2_EXTENDED_CONNECT" => "false" } },
-        "tls_route_from_plain_page" => { "page_listener" => "plain", "expected_transport" => "h2", "relay_environment" => {} },
+                                    "relay_environment" => { "AMBER_SERVER_HTTP2_ENABLED" => "true", "AMBER_SERVER_HTTP2_EXTENDED_CONNECT" => "false" } },
+        "tls_route_from_plain_page" => { "page_listener" => "plain", "expected_transport" => "h2",
+                                         "relay_environment" => { "AMBER_SERVER_HTTP2_ENABLED" => "true" } },
       }.freeze
 
       # Every phone is 127.0.0.1, so the caps a public relay keeps per
