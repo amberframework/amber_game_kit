@@ -2,8 +2,8 @@ version: 2.0
 shards:
   amber:
     git: https://github.com/amberframework/amber.git
-    version: 2.0.0-beta.18+git.commit.cba54b08ccbc0421db6256eaef759244a8e423a0
-    checksum: sha256-v2:532ddf48c36b0a9d8b88de419c1d7209c226ad2f2f1361b39ceba0e9ddcace25
+    version: 2.0.0-beta.18+git.commit.e585b44b553aabb9f9e2ab073bb87ec9072c0ed1
+    checksum: sha256-v2:fa1a685453cdbbf16ebdd626fb358163fc841fbab0340228b9b3aaea5df1dba0
 
   amber_game_kit:
     path: ../..
@@ -16,6 +16,6 @@ shards:
 
   mica:
     git: https://github.com/amberframework/mica.git
-    version: 0.7.0
-    checksum: sha256-v2:c70826cc5d6f9d64ca0c2066d14b455290bb4ef2f4e8633527147b8eede168f4
+    version: 0.10.0
+    checksum: sha256-v2:b76337e2e0c9532f74c20b7f50fc32f0ccc0ab0877b9e86bc77f346b78efef08
 
