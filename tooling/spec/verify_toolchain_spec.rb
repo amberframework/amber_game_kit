@@ -295,6 +295,15 @@ describe "verify_toolchain" do
     assert_match(/pins Amber "261cf2d3/, refusal)
   end
 
+  it "tells the author of a game on an older Amber which commit to move to" do
+    # v2.0.0-beta.19, which kit commits before 0.1.3 supported.
+    write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.19+git.commit.c8c3b816c574ae718b7245c3c87d1e020b795daa\n")
+    sample_relay_commit = AmberGameKit::Tooling.locked_amber_commit(File.join(kit_root, "sample_game", "relay", "shard.lock"))
+    message = refusal
+    assert_includes message, %(pins Amber "c8c3b816c574ae718b7245c3c87d1e020b795daa", which this kit does not support)
+    assert_includes message, "In relay/shard.yml, set amber's commit to #{sample_relay_commit}, run `minecart install` in relay/"
+  end
+
   it "refuses an Amber commit from before Amber::Server::BuildHTTPServer, which the kit's relay builds its server with" do
     write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.18+git.commit.55818547a5865fad8af4d847f222e1b07d5433e7\n")
     assert_match(/pins Amber "55818547/, refusal)

@@ -9,6 +9,7 @@ We recommend that every game update.
 ### Changed
 
 - Updates Amber and Beryl. The README's "Pinned toolchain" table names the exact versions.
+- 0.1.3 supports Amber 2.0.0-beta.20 and later. On an older commit, `verify_toolchain.rb` names the one to move to.
 - The toolchain moves to crystal-alpha 1.22.3-incremental-10 and minecart 2025.11.25.10 revision 7 (#29).
 - A new game's relay sends Amber's security headers with its page, its files and its error pages (#25).
 - The relay ships HTTP/1.1 connection limits sized for 1,500 players (#23), and allocates nothing for each game message it passes on (#19).

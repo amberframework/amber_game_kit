@@ -410,7 +410,10 @@ module AmberGameKit
         return @list_of_notes << "no relay/shard.lock in #{@game_root}; Amber pin not checked" unless File.exist?(relay_lock)
         commit = Tooling.locked_amber_commit(relay_lock)
         list = @lock.fetch("list_of_supported_amber_commits")
-        list.include?(commit) ? pass("Amber #{commit}") : problem("relay/shard.lock pins Amber #{commit.inspect}, supported: #{list.join(", ")}")
+        return pass("Amber #{commit}") if list.include?(commit)
+        # The list runs from oldest to newest.
+        problem("relay/shard.lock pins Amber #{commit.inspect}, which this kit does not support. In relay/shard.yml, set amber's commit to " \
+                "#{list.last}, run `minecart install` in relay/, and commit both files")
       end
     end
 

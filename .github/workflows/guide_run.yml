@@ -1,0 +1,73 @@
+name: Guide run
+
+# Follows docs/guide.md from step 2 to step 8 on a clean hosted Mac, before a
+# release. Started by hand: from the Actions page once this file is on main,
+# or, for a release branch, by pushing its commit to a guide-run/ branch:
+#
+#   git push origin release-X.Y.Z:refs/heads/guide-run/X.Y.Z
+#
+# What it leaves out: step 1 (it needs the published tag; run it after the
+# release), signing and notarizing, a real phone, a deploy, and the Mac app's
+# speed on real hardware. ci.yml runs the 61-minute soak.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["guide-run/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  guide:
+    name: Guide steps 2 to 8
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      GUIDE_RUNNER: hosted
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      GIT_AUTHOR_NAME: guide run
+      GIT_AUTHOR_EMAIL: agent_c@agentc.consulting
+      GIT_COMMITTER_NAME: guide run
+      GIT_COMMITTER_EMAIL: agent_c@agentc.consulting
+    defaults:
+      run:
+        working-directory: my_game
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: amber_game_kit
+      - name: An empty game folder, and Homebrew's current formula data
+        working-directory: .
+        run: |
+          mkdir my_game
+          brew update --quiet
+      - name: 2. Install the pinned toolchain
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh install
+      - name: 3. Start from the sample game
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh start
+      - name: 4. Build
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh build
+      - name: 5. The relay serves the game
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh play
+      - name: 6. Playtest with a guest, and the budget
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh budget
+      - name: 8. Build the Mac app
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh mac_build
+      - name: 8. The page's origin may open the direct socket
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh page_origin
+      - name: 8. The Mac socket against a local TLS relay
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh coop_relay
+      - name: 8. Play the Mac app in its window
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh mac_playtest
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guide-run
+          path: |
+            my_game/build/playtest
+            my_game/build/serve.log
+            my_game/build/transport/**/*.json
+            my_game/build/mac/BUILD_RECEIPT.json
+            my_game/build/mac_playtest
+            my_game/build/mac_playtest.log

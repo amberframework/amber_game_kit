@@ -60,7 +60,14 @@ The sample game points at the kit by folder. Point both manifests at `kit_commit
 )
 ```
 
-Both `shard.lock` files now pin the same kit commit with its checksum. Commit them, and use `minecart install --frozen` from here on.
+Both `shard.lock` files now pin the same kit commit with its checksum. Commit the game without its installed and built files (the Mac build in step 8 needs a committed tree), and use `minecart install --frozen` from here on:
+
+```sh
+printf '%s\n' lib/ build/ web/wasm/ web/kit/ relay/bin/ .minecart/ .claude/ '*.dwarf' > .gitignore
+git init --quiet
+git add .
+git commit --quiet -m "Start from the Amber Game Kit's sample game"
+```
 
 ## 4. Build
 
