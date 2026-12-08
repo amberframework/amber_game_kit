@@ -35,6 +35,8 @@ Then build and play the sample game for 3 minutes and check the budget, as in th
 
 A release is a signed tag `vX.Y.Z` and a GitHub release whose notes carry a line `Commit: <the tag's full 40-character commit>`, plus the sha256 of each attached tarball. The guide checks a reader's `git rev-parse HEAD` against that line, so a moved tag is caught.
 
+The release pull request sets `version:` in `shard.yml` and runs `ruby scripts/version_references.rb write`, which updates the guide, `AmberGameKit::VERSION` and the sample game's lockfiles. Tag its merge commit, so `shard.yml` at the tag names the tag's version. CI runs `ruby scripts/version_references.rb check`.
+
 ## Pull requests
 
 Describe what a player or a game author will notice, link the issue, and paste the spec and budget output. Keep one change per pull request.
