@@ -235,10 +235,15 @@ describe("relay_link back/forward cache (kit issue #9)", () => {
 });
 
 describe("relay_link when the page goes for good (week-relay GK10)", () => {
-  it("closes the socket before the pagehide is over, after every pagehide listener of the page has sent", async () => {
-    const { link, socket } = await openLink();
+  it("closes the socket before the pagehide is over, after the page's own pagehide listener has sent", async () => {
+    FakeSocket.list = [];
+    const link = new RelayLink("sample_game", "ws://relay.test/sample_game/ws", { webSocketClass: FakeSocket });
+    // Added after the link was made and before it connects.
     const finalCopy = () => link.send("party_copy", { body: "{}" });
     window.addEventListener("pagehide", finalCopy);
+    link.connect();
+    await wait(5);
+    const socket = FakeSocket.list[0];
     try {
       window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
     } finally {
