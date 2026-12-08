@@ -51,6 +51,7 @@ require "ipaddr"
 require "net/http"
 require "openssl"
 require "shellwords"
+require "tmpdir"
 require "uri"
 
 module AmberGameKit
@@ -518,6 +519,13 @@ module AmberGameKit
                                  page_url: config.fetch("public_url")).perform
     end
 
+    # Runs stage_relay_config on a throwaway copy, so --preflight refuses the
+    # public_url or production.yml a deploy would refuse.
+    def self.check_page_origin_for_relay(game_root, config)
+      return unless config["tls_port"]
+      Dir.mktmpdir { |stage| stage_relay_config(game_root, stage, config) }
+    end
+
     # The script the host runs: unpack, rollback target, firewall, switch,
     # health with automatic rollback, Caddy route, release pruning.
     def self.remote_deploy_script(config, release, tar_sha, list_of_ranges)
@@ -652,6 +660,7 @@ if $PROGRAM_NAME == __FILE__
     config = AmberGameKit::Tooling.read_json(File.join(game_root, "config", "deploy.json"))
     ssh = ["ssh", "-i", File.expand_path(config.fetch("ssh_key")), "-o", "BatchMode=yes", config.fetch("host")]
     if arguments.include?("--preflight")
+      AmberGameKit::Tooling.check_page_origin_for_relay(game_root, config)
       is_route_ready = true
       if config["caddy_block"]
         begin

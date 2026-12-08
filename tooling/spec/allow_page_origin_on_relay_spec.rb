@@ -61,8 +61,27 @@ describe AmberGameKit::Tooling::AllowPageOriginOnRelay do
   it "writes an origin as a browser sends it, and refuses an address that has none" do
     assert_equal "https://games.example.com", allow("https://Games.Example.com:443/sample_game/").page_origin
     assert_equal "http://127.0.0.1:4232", allow("http://127.0.0.1:4232/sample_game/").page_origin
-    [nil, "", "games.example.com/sample_game/", "ftp://games.example.com/"].each do |url|
+    [nil, "", "games.example.com/sample_game/", "ftp://games.example.com/", "https:///sample_game/", "https://bad host/", " https://games.example.com/",
+     "https://gämes.example.com/", "https://games.example.com:port/", "https://games.example.com./"].each do |url|
       assert_raises(AmberGameKit::Tooling::Refusal) { allow(url).page_origin }
     end
+  end
+
+  it "refuses a file the section cannot be added to as text, and leaves it as it was" do
+    ["name: sample\n...\n", "{ name: sample }\n", "  name: sample\n  server:\n    port: 4232\n"].each do |text|
+      File.write(@source_file, text)
+      refusal = assert_raises(AmberGameKit::Tooling::Refusal) { allow("https://games.example.com/sample_game/").perform }
+      assert_includes refusal.message, 'allowed_origins with "https://games.example.com"'
+      assert_equal text, File.read(@source_file)
+    end
+  end
+
+  it "refuses a bad public_url at preflight, before the host is asked anything" do
+    write_file(File.join(@game, "config", "deploy.json"),
+               JSON.generate("ssh_key" => "/dev/null", "host" => "nobody@host.invalid", "tls_port" => 8443, "public_url" => "https://games.example.com./"))
+    output, status = Open3.capture2e("/usr/bin/ruby", File.join(kit_root, "tooling", "deploy.rb"), "--game-root", @game, "--preflight")
+    refute status.success?
+    assert_includes output, "ends in a dot"
+    refute_includes output, "host.invalid"
   end
 end

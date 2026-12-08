@@ -212,11 +212,8 @@ describe("relay_link back/forward cache (kit issue #9)", () => {
     link.stop();
   });
 
-  it("leaves a link alone on an ordinary pagehide, and a stopped link stays stopped on a persisted pageshow", async () => {
+  it("a stopped link stays stopped on a persisted pageshow", async () => {
     const { link, socket } = await openLink();
-    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
-    await wait(5);
-    expect(link.isOpen()).toBeTruthy();
     link.stop();
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
@@ -234,5 +231,31 @@ describe("relay_link back/forward cache (kit issue #9)", () => {
     expect(socket.readyState).toBe(3);
     expect(link.isOpen()).toBeFalsy();
     link.stop();
+  });
+});
+
+describe("relay_link when the page goes for good (week-relay GK10)", () => {
+  it("closes the socket before the pagehide is over, after every pagehide listener of the page has sent", async () => {
+    const { link, socket } = await openLink();
+    const finalCopy = () => link.send("party_copy", { body: "{}" });
+    window.addEventListener("pagehide", finalCopy);
+    try {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+    } finally {
+      window.removeEventListener("pagehide", finalCopy);
+    }
+    // No task has run since the event: a closed tab's page gets none.
+    expect(socket.listOfSent.map((message) => message.kind)).toEqual(["party_copy"]);
+    expect(socket.readyState).toBe(3);
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+    await wait(700);
+    expect(FakeSocket.list.length).toBe(1);
+  });
+
+  it("counts no short-lived open against the route, however soon the page goes", async () => {
+    const { link } = await openLink();
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+    expect(link.routeLog.map((entry) => entry.outcome)).toEqual(["open"]);
   });
 });

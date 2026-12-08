@@ -155,8 +155,12 @@ jobs:
             played=$?
             /usr/bin/ruby ../tooling/hosted_runner_calibration.rb report "build/playtest/hosted-3m-$attempt.json" --label "attempt $attempt" || true
             if [ "$played" -eq 0 ] && /usr/bin/ruby ../tooling/budget_check.rb "build/playtest/hosted-3m-$attempt.json" --runner hosted; then
+              if [ "$attempt" -gt 1 ]; then
+                echo "::warning title=Playtest passed only on its retry::The first 3-minute playtest missed a check or the budget. Its FAIL lines are in this step's log."
+              fi
               exit 0
             fi
+            grep -E "relay.registry|WARN|ERROR" build/serve.log | tail -n 200
             echo "attempt $attempt missed; the design allows one automatic rerun"
           done
           exit 1

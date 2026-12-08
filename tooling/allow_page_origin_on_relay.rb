@@ -16,7 +16,8 @@ module AmberGameKit
   module Tooling
     # Adds a `websockets:` section naming page_url's origin to an environment
     # file that has none. A file with its own section stays as written, and is
-    # refused when that section leaves the page's origin out.
+    # refused when that section leaves the page's origin out. A file the
+    # section cannot be added to as text is refused too, before it is written.
     class AllowPageOriginOnRelay
       ANY_ORIGIN = "*".freeze
 
@@ -28,9 +29,9 @@ module AmberGameKit
       def perform
         raise Refusal, "#{@environment_file} is missing; the relay reads its settings there" unless File.file?(@environment_file)
         text = File.read(@environment_file)
-        settings = YAML.safe_load(text, permitted_classes: [Date, Time, Symbol], aliases: true) || {}
+        settings = parse_settings(text)
         unless settings.key?("websockets")
-          File.write(@environment_file, "#{text.chomp}\n\n#{websockets_section}")
+          File.write(@environment_file, add_websockets_section(text, settings))
           return
         end
         list_of_allowed_origins = Array((settings["websockets"] || {})["allowed_origins"])
@@ -42,13 +43,41 @@ module AmberGameKit
       # The page's origin as a browser sends it: lowercase, a port only when
       # it is not the scheme's default, no path.
       def page_origin
-        uri = URI.parse(@page_url.to_s)
-        raise Refusal, "#{@page_url.inspect} is not a page address such as https://games.example.com/my_game/" unless uri.is_a?(URI::HTTP) && uri.host
+        uri = parse_page_url
+        raise Refusal, "#{@page_url.inspect} is not a page address such as https://games.example.com/my_game/" unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        raise Refusal, "#{@page_url.inspect} has a host that ends in a dot, which Amber refuses as an origin; drop the dot" if uri.host.end_with?(".")
         port = uri.port == uri.default_port ? "" : ":#{uri.port}"
         "#{uri.scheme}://#{uri.host.downcase}#{port}"
       end
 
       private
+
+      # Nil for an address Ruby cannot read (a space, a non-ASCII host, a bad port).
+      def parse_page_url
+        URI.parse(@page_url.to_s)
+      rescue URI::InvalidURIError
+        nil
+      end
+
+      def parse_settings(text)
+        YAML.safe_load(text, permitted_classes: [Date, Time, Symbol], aliases: true) || {}
+      end
+
+      # The section goes in as text, which keeps the author's comments. A file
+      # that ends in `...`, is one `{ }` mapping or indents its top-level keys
+      # no longer reads as the same settings plus the section.
+      def add_websockets_section(text, settings)
+        with_section = "#{text.chomp}\n\n#{websockets_section}"
+        expected = settings.merge("websockets" => { "allowed_origins" => [page_origin] })
+        is_readable = begin
+          parse_settings(with_section) == expected
+        rescue Psych::Exception
+          false
+        end
+        return with_section if is_readable
+        raise Refusal, "#{File.basename(@environment_file)} is written in a form the websockets section cannot be added to; " \
+                       "add websockets.allowed_origins with #{page_origin.inspect} to it yourself"
+      end
 
       def websockets_section
         <<~YAML
