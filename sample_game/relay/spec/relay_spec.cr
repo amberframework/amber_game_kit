@@ -1,5 +1,15 @@
 require "./spec_helper"
 
+# Runs one request through the relay's own pipelines and answers the parsed response.
+private def response_to(method : String, path : String) : HTTP::Client::Response
+  response_io = IO::Memory.new
+  response = HTTP::Server::Response.new(response_io)
+  Amber::Server.handler.prepare_pipelines
+  Amber::Server.handler.call(HTTP::Server::Context.new(HTTP::Request.new(method, path), response))
+  response.close
+  HTTP::Client::Response.from_io(response_io.rewind)
+end
+
 describe "the sample game's relay" do
   it "builds the kit's registry from the sections its initializer registered" do
     registry = AmberGameKit::Relay::Registry.from_amber_settings(SampleGameRelay::LIST_OF_GAME_KINDS)
@@ -62,6 +72,24 @@ describe "the sample game's relay" do
     # The TLS listener (Cloudflare's direct route) seats as many as both listeners together.
     tls_listener_settings = AmberGameKit::Relay::TlsListenerSettings.from_yaml(production["tls_listener"].to_yaml)
     tls_listener_settings.max_open_connections.should eq(server_settings.max_connections)
+  end
+
+  {
+    "the game's page"         => {"GET", "/sample_game/", 200},
+    "the health check"        => {"GET", "/sample_game/health", 200},
+    "a file of the game"      => {"GET", "/sample_game/js/sample_game.js", 200},
+    "a file that is missing"  => {"GET", "/sample_game/js/missing.js", 404},
+    "a request with no route" => {"POST", "/sample_game/missing", 404},
+  }.each do |description, (method, path, status_code)|
+    it "sends Amber's security headers with #{description}" do
+      AmberGameKit::Relay.install(AmberGameKit::Relay::Registry.from_amber_settings(SampleGameRelay::LIST_OF_GAME_KINDS))
+      response = response_to(method, path)
+      response.status_code.should eq(status_code)
+      Amber.settings.security_headers.list_of_headers.should_not be_empty
+      Amber.settings.security_headers.list_of_headers.each do |header_name, value|
+        response.headers[header_name]?.should eq(value)
+      end
+    end
   end
 
   it "serves the game's page from public/sample_game" do
