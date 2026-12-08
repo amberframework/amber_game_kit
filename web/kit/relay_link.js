@@ -51,10 +51,10 @@
 // onOpen sends the page's hello as on any reconnect.
 //
 // A page that goes for good (its tab closed, a reload, a link away) closes its
-// socket itself in its `pagehide`. Left to the browser, the
-// socket of a closed tab can stay open long after: Chrome 158 kept one 23 s
-// on a busy Mac (week-relay GK10), and the next player waited that much
-// longer to take over the room. No later task runs in such a page, so the
+// socket itself in its `pagehide`. Left to the browser, the socket of a
+// closed tab can stay open long after: on GitHub's hosted Macs, Chrome 158
+// often kept one for 23 s (week-relay GK10), and the next player waited that
+// much longer to take over the room. No later task runs in such a page, so the
 // close cannot wait for one as it does above. Instead the link's listener
 // moves behind the page's own each time a socket opens: a `pagehide` listener
 // that sends (a final party copy) must be added before connect().

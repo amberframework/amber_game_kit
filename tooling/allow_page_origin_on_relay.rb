@@ -34,7 +34,9 @@ module AmberGameKit
           File.write(@environment_file, add_websockets_section(text, settings))
           return
         end
-        list_of_allowed_origins = Array((settings["websockets"] || {})["allowed_origins"])
+        section = settings["websockets"] || {}
+        raise Refusal, "#{File.basename(@environment_file)} has a websockets section that holds no settings by name" unless section.is_a?(Hash)
+        list_of_allowed_origins = Array(section["allowed_origins"])
         return if list_of_allowed_origins.include?(page_origin) || list_of_allowed_origins.include?(ANY_ORIGIN)
         raise Refusal, "#{File.basename(@environment_file)} has a websockets section whose allowed_origins leaves out the game's page, " \
                        "so browsers would get 403 on the TLS port; add #{page_origin.inspect} to it"
@@ -60,7 +62,11 @@ module AmberGameKit
       end
 
       def parse_settings(text)
-        YAML.safe_load(text, permitted_classes: [Date, Time, Symbol], aliases: true) || {}
+        settings = YAML.safe_load(text, permitted_classes: [Date, Time, Symbol], aliases: true) || {}
+        return settings if settings.is_a?(Hash)
+        raise Refusal, "#{File.basename(@environment_file)} holds no settings by name, so the relay cannot read it"
+      rescue Psych::Exception => error
+        raise Refusal, "#{File.basename(@environment_file)} is not valid YAML: #{error.message[0, 200]}"
       end
 
       # The section goes in as text, which keeps the author's comments. A file
@@ -71,7 +77,7 @@ module AmberGameKit
         expected = settings.merge("websockets" => { "allowed_origins" => [page_origin] })
         is_readable = begin
           parse_settings(with_section) == expected
-        rescue Psych::Exception
+        rescue Refusal
           false
         end
         return with_section if is_readable

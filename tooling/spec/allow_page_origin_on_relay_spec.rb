@@ -76,6 +76,21 @@ describe AmberGameKit::Tooling::AllowPageOriginOnRelay do
     end
   end
 
+  it "refuses a production.yml the relay could not read" do
+    ["name: [sample\n", "- name\n", "sample\n", "name: sample\nwebsockets: [\"https://games.example.com\"]\n"].each do |text|
+      File.write(@source_file, text)
+      refusal = assert_raises(AmberGameKit::Tooling::Refusal) { allow("https://games.example.com/sample_game/").perform }
+      assert_includes refusal.message, "production.yml"
+      assert_equal text, File.read(@source_file)
+    end
+  end
+
+  it "refuses an unreadable public_url in the Caddy route check, which a deploy runs first" do
+    assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling.public_path_mapped_onto_base_path("base_path" => "/sample_game/", "public_url" => "https://bad host/sample_game/")
+    end
+  end
+
   it "refuses a bad public_url at preflight, before the host is asked anything" do
     write_file(File.join(@game, "config", "deploy.json"),
                JSON.generate("ssh_key" => "/dev/null", "host" => "nobody@host.invalid", "tls_port" => 8443, "public_url" => "https://games.example.com./"))

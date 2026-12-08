@@ -181,11 +181,17 @@ module AmberGameKit
     def self.public_path_mapped_onto_base_path(config)
       public_url = config["public_url"].to_s
       return nil if public_url.empty?
-      path = URI.parse(public_url).path.to_s
+      path = parse_public_url(public_url).path.to_s
       path = "#{path}/" unless path.end_with?("/")
       return nil if path == "/" || path == config.fetch("base_path")
       raise Refusal, "public_url #{public_url} has a path #{path.inspect} the route check cannot carry; it must look like /my_game/" unless path =~ BASE_PATH_PATTERN
       path
+    end
+
+    def self.parse_public_url(public_url)
+      URI.parse(public_url)
+    rescue URI::InvalidURIError
+      raise Refusal, "#{public_url.inspect} is not a page address such as https://games.example.com/my_game/"
     end
 
     # A `handle_path <public>/* {` line, and the `rewrite * <base_path>{path}`
