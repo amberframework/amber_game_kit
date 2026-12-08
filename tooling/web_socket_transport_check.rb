@@ -9,11 +9,15 @@
 #
 #   /usr/bin/ruby tooling/web_socket_transport_check.rb --game-root sample_game --out DIR [--run NAME]...
 #
-# Runs (all four unless --run names some):
+# Runs (all five unless --run names some):
 #   production            page and socket on the TLS listener, production
 #                         YAML as shipped (server.http2.enabled false):
 #                         http/1.1 expected
-#   http2_on              the same with AMBER_SERVER_HTTP2_ENABLED=true, the
+#   production_tls_route  production YAML as shipped, page on the plain
+#                         listener (as from Caddy, another origin), its
+#                         <game>-tls-relay-port meta naming the TLS listener:
+#                         http/1.1 expected
+#   http2_on              the production run with AMBER_SERVER_HTTP2_ENABLED=true, the
 #                         operator's switch: h2 expected
 #   extended_connect_off  HTTP/2 on and AMBER_SERVER_HTTP2_EXTENDED_CONNECT=false:
 #                         http/1.1 expected
@@ -27,6 +31,11 @@
 #                         Chrome held no HTTP/2 connection to that origin and
 #                         opened the socket over http/1.1, measured on
 #                         m4-mini-02 on 2026-12-05)
+#
+# Every completed WebSocket must be on the TLS listener, so a page that fell
+# back to its own route fails the run. For a page on the plain listener, the
+# relay runs from a copy of its config that allows the page's origin, written
+# as deploy.rb writes it (allow_page_origin_on_relay.rb).
 #
 # The relay is config/tooling.json serve_command, built beforehand
 # (crystal-alpha build src/relay.cr), and the page needs build_wasm.rb and
@@ -42,6 +51,7 @@
 # every run, the net logs and the relay logs, and exits 1 when a run's
 # transports or play differ from what it expects.
 require_relative "kit_tooling"
+require_relative "allow_page_origin_on_relay"
 require_relative "chrome_pipe"
 require_relative "dev_server"
 require_relative "local_tls_relay"
@@ -134,6 +144,7 @@ module AmberGameKit
       # extra environment.
       RUN_BY_NAME = {
         "production" => { "page_listener" => "tls", "expected_transport" => "http/1.1", "relay_environment" => {} },
+        "production_tls_route" => { "page_listener" => "plain", "expected_transport" => "http/1.1", "relay_environment" => {} },
         "http2_on" => { "page_listener" => "tls", "expected_transport" => "h2",
                         "relay_environment" => { "AMBER_SERVER_HTTP2_ENABLED" => "true" } },
         "extended_connect_off" => { "page_listener" => "tls", "expected_transport" => "http/1.1",
@@ -242,7 +253,8 @@ module AmberGameKit
                      "http://#{PlanLocalTlsRelay::LOOPBACK}:#{plain_port}#{plan.base_path}"
                    end
         ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"] = plan.chrome_trusted_spki
-        relay_pid = start_relay(plan)
+        relay_game_root = @run["page_listener"] == "plain" ? stage_game_root_allowing(page_url) : @game_root
+        relay_pid = start_relay(plan, relay_game_root)
         begin
           wait_for_port(tls_port)
           wait_for_port(plain_port)
@@ -250,6 +262,7 @@ module AmberGameKit
         ensure
           @list_of_phones.each(&:close)
           stop_relay(relay_pid)
+          FileUtils.rm_rf(staged_game_root)
         end
         @result = judge(page_url, tls_port, play)
         File.write(File.join(@out_dir, "#{@run_name}.json"), JSON.pretty_generate(@result) + "\n")
@@ -265,7 +278,29 @@ module AmberGameKit
         list_of_ports
       end
 
-      def start_relay(plan)
+      def staged_game_root
+        File.join(@out_dir, "game_root-#{@run_name}")
+      end
+
+      # The game's root as links, with a real copy of relay/config, so the
+      # relay reads a production.yml that allows page_url's origin and the
+      # game's own file stays as committed.
+      def stage_game_root_allowing(page_url)
+        FileUtils.rm_rf(staged_game_root)
+        staged_relay = File.join(staged_game_root, "relay")
+        FileUtils.mkdir_p(staged_relay)
+        link_children(@game_root, staged_game_root, except: "relay")
+        link_children(File.join(@game_root, "relay"), staged_relay, except: "config")
+        FileUtils.cp_r(File.join(@game_root, "relay", "config"), staged_relay)
+        AllowPageOriginOnRelay.new(environment_file: File.join(staged_relay, "config", "environments", "production.yml"), page_url: page_url).perform
+        staged_game_root
+      end
+
+      def link_children(source, target, except:)
+        (Dir.children(source) - [except]).each { |name| File.symlink(File.join(source, name), File.join(target, name)) }
+      end
+
+      def start_relay(plan, relay_game_root)
         # Direct links off: two phones on one Mac would move their positions
         # to a data channel, and the check reads play off the relay socket.
         environment = plan.relay_environment.merge(LIFTED_CAP_ENVIRONMENT).merge(@run["relay_environment"]).merge(
@@ -274,7 +309,7 @@ module AmberGameKit
         )
         log_path = File.join(@out_dir, "relay-#{@run_name}.log")
         @output.puts("[#{@run_name}] relay on TLS #{plan.tls_port}, plain #{plan.plain_port}")
-        Process.spawn(environment, *@config.fetch("serve_command"), chdir: @game_root, pgroup: true,
+        Process.spawn(environment, *@config.fetch("serve_command"), chdir: relay_game_root, pgroup: true,
                                                                     out: [log_path, "w"], err: [:child, :out])
       end
 
@@ -365,14 +400,17 @@ module AmberGameKit
         expected = @run["expected_transport"]
         transport_by_phone = phones.map { |label, phone| [label, phone["list_of_websockets"].map { |websocket| websocket["transport"] }.uniq] }.to_h
         is_transport_as_expected = !list_of_opened.empty? && list_of_opened.all? { |websocket| websocket["transport"] == expected }
+        list_of_authorities = list_of_opened.map { |websocket| websocket["authority"] }.uniq
+        is_on_tls_listener = list_of_authorities == ["#{PlanLocalTlsRelay::LOOPBACK}:#{tls_port}"]
         is_play_ok = play["is_guest_joined"] && guest_spots_heard_by_host.size >= 2 && host_spots_heard_by_guest.size >= 2
         { "run" => @run_name, "page_url" => page_url, "tls_port" => tls_port, "expected_transport" => expected,
+          "is_on_tls_listener" => is_on_tls_listener,
           "transport_by_phone" => transport_by_phone, "room_code" => play["code"], "invite_link" => play["invite_link"],
           "is_guest_joined" => play["is_guest_joined"],
           "guest_positions_heard_by_host" => guest_spots_heard_by_host.size,
           "host_positions_heard_by_guest" => host_spots_heard_by_guest.size,
           "phones" => phones, "chrome" => File.basename(@chrome_binary),
-          "passed" => is_transport_as_expected && is_play_ok }
+          "passed" => is_transport_as_expected && is_on_tls_listener && is_play_ok }
       end
     end
   end
@@ -408,7 +446,7 @@ if $PROGRAM_NAME == __FILE__
     File.write(File.join(out_dir, "web_socket_transport_check.json"), JSON.pretty_generate(list_of_results) + "\n")
     list_of_results.each do |result|
       transports = result["transport_by_phone"].map { |label, list| "#{label}=#{list.join("+")}" }.join(" ")
-      puts "#{result["run"]}: #{transports} guest_joined=#{result["is_guest_joined"]} " \
+      puts "#{result["run"]}: #{transports} on_tls_listener=#{result["is_on_tls_listener"]} guest_joined=#{result["is_guest_joined"]} " \
            "guest_spots_heard_by_host=#{result["guest_positions_heard_by_host"]} host_spots_heard_by_guest=#{result["host_positions_heard_by_guest"]} " \
            "expected=#{result["expected_transport"]} #{result["passed"] ? "PASS" : "FAIL"}"
     end

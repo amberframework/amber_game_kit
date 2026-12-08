@@ -331,6 +331,22 @@ describe AmberGameKit::Relay::ServeOnPlainAndTlsListeners do
     end
   end
 
+  it "keeps no listener route for a connection refused past max_connections_per_network" do
+    registry = spec_registry(AmberGameKit::Relay::GameLimits.new(max_connections_per_network: 1))
+    relay = WebSocketTransportSpec::RelayOnBothListeners.new(registry)
+    begin
+      admitted = WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
+      admitted.say_envelope(AmberGameKit::Relay::Envelope.new("open", player_id: "host", world_identifier: "world-1", body: "{}"))
+      admitted.hear_kind("welcome").should_not be_nil
+      refused = WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
+      refused.hear.should be_nil
+      refused.socket.closed?.should be_true
+      registry.listener_route_count_for_spec.should eq(1)
+    ensure
+      relay.close
+    end
+  end
+
   it "counts each WebSocket stream of one HTTP/2 connection against game_limits' max_connections_per_network, as separate HTTP/1.1 sockets count" do
     registry = spec_registry(AmberGameKit::Relay::GameLimits.new(max_connections_per_network: 2))
     relay = WebSocketTransportSpec::RelayOnBothListeners.new(registry)

@@ -4,14 +4,17 @@ module AmberGameKit::Relay
   struct GameSocket < Amber::WebSockets::ClientSocket
     Log = ::Log.for(self)
 
-    # Notes which listener the connection came in on and the visitor's
-    # network; Amber closes the socket when the network holds its share.
+    # Notes the visitor's network, then which listener the connection came in
+    # on. Amber closes the socket when the network already holds its share,
+    # and a socket refused here gets no `on_disconnect`, so nothing may be
+    # recorded for it before it is admitted.
     def on_connect : Bool
       registry = AmberGameKit::Relay.registry
       request = context.request
-      registry.note_listener_route(socket, registry.listener_route_for(request.local_address))
       client_address = ResolveClientAddress.of_request(request, registry.client_address_rules, registry.list_of_cloudflare_address_ranges)
-      registry.admit_connection(socket, client_address)
+      return false unless registry.admit_connection(socket, client_address)
+      registry.note_listener_route(socket, registry.listener_route_for(request.local_address))
+      true
     end
 
     # Each text message, as a view of the connection's reused buffer. A game

@@ -139,6 +139,26 @@ Each action the file names gets exactly the keys listed; every other action keep
 - Mac: `build_mac_app.rb` writes the file into `build/mac/mac_app_settings.cr`; a key name `AmberGameKit::Mac::MacKeyCode` does not know stops the compile with the name in the message, and the app refuses an action the game does not declare or a direction its kind lacks.
 - Page: pass the same object to `defaultKeyboardBindings(manifest, bindings)` from `web/kit/input/keyboard.js` (for example by fetching `config/bindings.json` copied beside the page, or by putting the object in `web/game_config.js` as `keyboardBindings`); it throws on the same mistakes.
 
+### Which pages may open the game's socket
+
+Since v2.0.0-beta.19, Amber checks the `Origin` a browser sends with a WebSocket handshake. It answers 403 unless that origin is the address the socket was opened on, port included, or is listed in `websockets.allowed_origins`. A game with a `tls_port` has its page on 443 and its direct socket on the TLS port, so the page's origin has to be listed.
+
+- `deploy.rb` does it for you. When `config/deploy.json` has a `tls_port`, the release's `production.yml` lists the origin of `public_url` (`https://games.example.com/my_game/` becomes `https://games.example.com`). A game on its own domain sets `public_url` to that domain and needs nothing else.
+- Players use more than one address (say, with and without `www`): write the section in `relay/config/environments/production.yml` yourself, with every address. `deploy.rb` then leaves it as written, and refuses to deploy when `public_url`'s origin is missing from it.
+
+  ```yaml
+  websockets:
+    allowed_origins:
+      - "https://games.example.com"
+      - "https://www.games.example.com"
+  ```
+
+- You deploy without `deploy.rb`, or a local page on the plain listener opens its socket on the TLS port: write the same section in that environment's file. Amber has no environment variable for it.
+- Write each origin as a browser sends it: lowercase, a port only when it is not the default, no path. The relay refuses to boot on any other form.
+- Keep the list to your own pages. `"*"` lets every site's page open the socket with your players' cookies, so a game that adds cookie login must never use it.
+
+A page whose origin is missing still plays: `relay_link.js` falls back to the page's own route through Caddy. `tooling/web_socket_transport_check.rb --run production_tls_route` shows whether a browser gets the direct one.
+
 ### Relay co-op on the Mac
 
 - Players on one Mac: `AmberGameKit::Mac::SeatMacDevices.new(slots, keyboard_player)` seats the keyboard as `keyboard_player` (in a room, pass `RoomLink#player_identifier_in_room`; alone, the default `mac-keyboard`) and controller slot n as `<keyboard_player>.p<n + 1>` (`DeviceSeat::PAD_PLAYER_SEPARATOR`). A relay player identifier is 1 to 32 of `[a-z0-9-]`, so no phone can claim a pad's identifier; `DeviceSeat.played_on_this_mac?(id, keyboard_player)` tells a Mac's own players from phones. Saves and room worlds written before the `.p<n>` scheme name pads `mac-pad-N`; those players are neither local nor seated now, so their cars are parked on the next welcome.

@@ -127,7 +127,8 @@ module AmberGameKit::Relay
       ListenerRoute.for_local_address(local_address, tls_listener_port)
     end
 
-    # Records which listener *socket* came in on, before its first message.
+    # Records which listener an admitted *socket* came in on, before its first
+    # message; `#release` forgets it.
     def note_listener_route(socket : HTTP::WebSocket, route : ListenerRoute) : Nil
       @lock.synchronize { @listener_route_by_socket[socket.object_id] = route }
     end
