@@ -17,4 +17,4 @@ repository: https://github.com/amberframework/amber_game_kit
 development_dependencies:
   amber:
     github: amberframework/amber
-    commit: e585b44b553aabb9f9e2ab073bb87ec9072c0ed1 # v2-dev, after amber#1544 (upgraded WebSockets free their request-slot buffer) and the HTTP/2 speed work: amber#1547, #1548, #1550, #1575, #1576 on Mica 0.10.0 (H2F-5)
+    commit: c8c3b816c574ae718b7245c3c87d1e020b795daa # v2.0.0-beta.19, with the HTTP/2 speed work: amber#1547, #1548, #1550, #1575, #1576 (H2F-5) and #1577, #1578, #1579 on Mica 0.10.1 and Beryl 0.2.9 (H2F-6)
