@@ -103,7 +103,7 @@ The playtest drives every action kind on the reference phone profile, has a gues
 - TV screens: a page that sends `{"kind":"watch","code":"BCDF"}` watches the room as a TV. Its `welcome` has role `watcher`, a relay-made id starting `tv-`, the latest world and its `world_order`; the host hears `watcher_joined` and `watcher_left`. Set how many TVs one room takes with `game_limits.max_watchers_per_room` (4 by default).
 - Host sends over direct links: `web/kit/snapshot_pacer.js` (`SnapshotPacer` decides when the world goes to the relay and to each link, with an `isMilestone` hook for changes the relay copy must not miss; `WorldOrder` stamps worlds so a screen drops older ones) and `web/kit/position_hub.js` (`PositionHub` gives each link, and the relay, only the positions that changed). The sample game sends on a plain timer and does not use them yet.
 - Party copies: `web/kit/party_copy_pacer.js` (`PartyCopyPacer`) keeps the relay's per-room `party_copy` allowance (one per 30 s, burst 2) on the page, counting each copy as reaching the relay up to 500 ms late, so the relay never drops a copy it sends: ask `isCopyDue(now)` before an ordinary copy, call `copySent(now)` after it goes, send a held copy once `isCopyWaiting()` and `isCopyDue` agree, send a final copy on `pagehide` when `pagehideMaySpendReserve()` answers true, and call `tookOverRoom(now)` when the page is promoted to host of a room another host was playing in (the relay counts the allowance per room; a second call changes nothing). A host that reopens or rejoins its own room sends at once, and the relay may drop that first copy if the room's allowance was still spent. `DeviceSaves#putPartyCopy` keeps copies by descent (an older copy or a branch is stored beside the newer one), a joining phone reports the newest of its saves and its party copies, and a reported party copy the host declines becomes an other-branch save.
-- Leaving the page: `RelayLink` lets go of the room when the browser keeps the page in its back/forward cache, after the page's own `pagehide` listeners have run (so a final party copy still goes out), and connects again with the page's hello when the page is shown again.
+- Leaving the page: `RelayLink` lets go of the room when the browser keeps the page in its back/forward cache, after the page's own `pagehide` listeners have run (so a final party copy still goes out), and connects again with the page's hello when the page is shown again. A page that goes for good (a closed tab, a reload) closes its socket in its `pagehide`, so the relay hears it at once and the next player takes over after the handoff grace. Add a `pagehide` listener that sends (a final party copy) before `link.connect()`: the link closes after every listener added by the time its socket opened.
 - Health: a game's health controller answers `AmberGameKit::Relay::HealthSummary.of_request(registry, "my_game", request).text`, which ends with `, seen as ADDRESS`, so a check after a deploy proves the proxy passes the visitor's address.
 - Deploy: `tooling/deploy.rb --preflight`, `--dry-run` and the deploy itself read the live Caddy site file over ssh and refuse unless every route of the game's path sits inside exactly one `# BEGIN amber-game-kit <game>` / `# END amber-game-kit <game>` block (wrap an older hand-written route by hand once, with a backup); after the switch the live wasm is fetched over TLS 1.3 with Ruby's `Net::HTTP`, so the check works from a Mac.
 - Budget: lower any number in `config/performance_budget.json`.
@@ -138,6 +138,26 @@ Each action the file names gets exactly the keys listed; every other action keep
 
 - Mac: `build_mac_app.rb` writes the file into `build/mac/mac_app_settings.cr`; a key name `AmberGameKit::Mac::MacKeyCode` does not know stops the compile with the name in the message, and the app refuses an action the game does not declare or a direction its kind lacks.
 - Page: pass the same object to `defaultKeyboardBindings(manifest, bindings)` from `web/kit/input/keyboard.js` (for example by fetching `config/bindings.json` copied beside the page, or by putting the object in `web/game_config.js` as `keyboardBindings`); it throws on the same mistakes.
+
+### Which pages may open the game's socket
+
+Since v2.0.0-beta.19, Amber checks the `Origin` a browser sends with a WebSocket handshake. It answers 403 unless that origin is the address the socket was opened on, port included, or is listed in `websockets.allowed_origins`. A game with a `tls_port` has its page on 443 and its direct socket on the TLS port, so the page's origin has to be listed.
+
+- `deploy.rb` does it for you. When `config/deploy.json` has a `tls_port`, the release's `production.yml` lists the origin of `public_url` (`https://games.example.com/my_game/` becomes `https://games.example.com`). A game on its own domain sets `public_url` to that domain and needs nothing else.
+- Players use more than one address (say, with and without `www`): write the section in `relay/config/environments/production.yml` yourself, with every address. `deploy.rb` then leaves it as written, and refuses to deploy when `public_url`'s origin is missing from it.
+
+  ```yaml
+  websockets:
+    allowed_origins:
+      - "https://games.example.com"
+      - "https://www.games.example.com"
+  ```
+
+- You deploy without `deploy.rb`, or a local page on the plain listener opens its socket on the TLS port: write the same section in that environment's file. Amber has no environment variable for it.
+- Write each origin as a browser sends it: lowercase, a port only when it is not the default, no path. The relay refuses to boot on any other form.
+- Keep the list to your own pages. `"*"` lets every site's page open the socket with your players' cookies, so a game that adds cookie login must never use it.
+
+A page whose origin is missing still plays: `relay_link.js` falls back to the page's own route through Caddy. `tooling/web_socket_transport_check.rb --run production_tls_route` shows whether a browser gets the direct one.
 
 ### Relay co-op on the Mac
 

@@ -38,6 +38,10 @@ jobs:
       - name: 3-minute playtest
         working-directory: sample_game
         run: /usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner hosted --run calibration --serve
+      - name: Relay room log (when the playtest missed a check)
+        if: failure()
+        working-directory: sample_game
+        run: grep -E "relay.registry|WARN|ERROR" build/serve.log | tail -n 200
       - name: Report the frame-work numbers
         if: always()
         working-directory: sample_game

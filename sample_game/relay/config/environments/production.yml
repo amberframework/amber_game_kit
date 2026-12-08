@@ -80,6 +80,15 @@ server:
   # is about four times that peak and leaves the droplet room for the kernel.
   gc_max_heap_mib: 192
 
+# Which pages may open the game's socket (Amber's websockets.allowed_origins).
+# Amber answers 403 to a browser whose page is on another origin than the
+# socket, port included, and the direct route crosses ports: the page is on
+# 443, the socket on the TLS port. This file leaves the section out because
+# tooling/deploy.rb adds it to each release that has a tls_port, listing the
+# origin of config/deploy.json's public_url and nothing else. A game whose
+# players use more than one address writes the section here itself, with
+# every address (docs/guide.md, "Which pages may open the game's socket").
+
 # The TLS listener (Cloudflare's direct route) seats as many connections as
 # server.max_connections, so neither route caps players below the other.
 tls_listener:

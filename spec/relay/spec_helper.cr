@@ -72,6 +72,12 @@ def close_code_sent(io : IO::Memory) : Int32?
   end
 end
 
+class AmberGameKit::Relay::Registry
+  def listener_route_count_for_spec : Int32
+    @lock.synchronize { @listener_route_by_socket.size }
+  end
+end
+
 # Specs that serve real sockets install their registry (GameSocket reads the
 # installed one); this puts the module back as a fresh boot finds it, so
 # boot_spec's "raises until a registry is installed" holds in any file order.

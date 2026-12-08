@@ -49,6 +49,15 @@
 // listeners were added in. On a `pageshow` that brings the page back from
 // the cache, a link that was open when the page left connects again, and
 // onOpen sends the page's hello as on any reconnect.
+//
+// A page that goes for good (its tab closed, a reload, a link away) closes its
+// socket itself in its `pagehide`. Left to the browser, the socket of a
+// closed tab can stay open long after: on GitHub's hosted Macs, Chrome 158
+// often kept one for 23 s (week-relay GK10), and the next player waited that
+// much longer to take over the room. No later task runs in such a page, so the
+// close cannot wait for one as it does above. Instead the link's listener
+// moves behind the page's own each time a socket opens: a `pagehide` listener
+// that sends (a final party copy) must be added before connect().
 
 export const TLS_ROUTE_CONNECT_TIMEOUT_MS = 3000;
 export const WARM_UP_TIMEOUT_MS = 1500;
@@ -147,6 +156,8 @@ export class RelayLink {
     });
     window.addEventListener("online", () => { if (this.wantOpen && !this.isOpen()) this.connect(); });
     window.addEventListener("pagehide", (event) => { if (event.persisted) this.leaveForBackForwardCache(); });
+    this.onPageGone = (event) => { if (!event.persisted) this.leaveForGood(); };
+    this.listenLastForPageGone();
     window.addEventListener("pageshow", (event) => { if (event.persisted) this.returnFromBackForwardCache(); });
     document.addEventListener("freeze", () => this.closeAfterLeaving());
   }
@@ -161,6 +172,22 @@ export class RelayLink {
     if (this.hostWait) clearTimeout(this.hostWait.timer);
     clearTimeout(this.leavingTimer);
     this.leavingTimer = setTimeout(() => this.closeAfterLeaving(), 0);
+  }
+
+  // Listeners run in the order they were added, so adding this one again puts
+  // it behind every pagehide listener the page has by now.
+  listenLastForPageGone() {
+    window.removeEventListener("pagehide", this.onPageGone);
+    window.addEventListener("pagehide", this.onPageGone);
+  }
+
+  // The page is going away for good: closes the socket now, with no reconnect.
+  leaveForGood() {
+    const socket = this.socket;
+    // Cleared first, so this close is not judged as one of the route's.
+    this.socket = null;
+    this.stop();
+    if (socket) { try { socket.close(); } catch {} }
   }
 
   // Closes the socket of a link that left for the back/forward cache.
@@ -297,6 +324,7 @@ export class RelayLink {
       clearTimeout(timer);
       this.routeLog.push({ name: route.name, outcome: "open" });
       rememberRouteName(this.game, route.name);
+      this.listenLastForPageGone();
       this.onStatus("online");
       this.onOpen();
     });

@@ -1,0 +1,4 @@
+# The game's page, whose browsers open their socket on the TLS port.
+websockets:
+  allowed_origins:
+    - "https://games.example.com"

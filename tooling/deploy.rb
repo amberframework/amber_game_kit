@@ -29,6 +29,9 @@
 #   (a site file with no block and no route is a first deploy, and the block
 #   is added). The host script checks the same again
 #   before it switches <srv>/current.
+# When tls_port is set, the packed production.yml also lists public_url's
+# origin under websockets.allowed_origins (allow_page_origin_on_relay.rb), so
+# the page's browsers may open their socket on the TLS port.
 # On the host it writes the rollback target (<srv>/previous) before it
 # switches <srv>/current, and after the switch it fetches the live wasm from
 # the public URL over TLS 1.3 (Ruby's Net::HTTP, so it works from a Mac) and
@@ -42,11 +45,13 @@
 # access_log, logrotate, turn_dropin (true when deploy/<unit>.d/agentc-turn.conf ships).
 require_relative "kit_tooling"
 require_relative "build_web"
+require_relative "allow_page_origin_on_relay"
 require "fileutils"
 require "ipaddr"
 require "net/http"
 require "openssl"
 require "shellwords"
+require "tmpdir"
 require "uri"
 
 module AmberGameKit
@@ -176,11 +181,17 @@ module AmberGameKit
     def self.public_path_mapped_onto_base_path(config)
       public_url = config["public_url"].to_s
       return nil if public_url.empty?
-      path = URI.parse(public_url).path.to_s
+      path = parse_public_url(public_url).path.to_s
       path = "#{path}/" unless path.end_with?("/")
       return nil if path == "/" || path == config.fetch("base_path")
       raise Refusal, "public_url #{public_url} has a path #{path.inspect} the route check cannot carry; it must look like /my_game/" unless path =~ BASE_PATH_PATTERN
       path
+    end
+
+    def self.parse_public_url(public_url)
+      URI.parse(public_url)
+    rescue URI::InvalidURIError
+      raise Refusal, "#{public_url.inspect} is not a page address such as https://games.example.com/my_game/"
     end
 
     # A `handle_path <public>/* {` line, and the `rewrite * <base_path>{path}`
@@ -503,6 +514,24 @@ module AmberGameKit
       SH
     end
 
+    # Copies the relay's config into the release. With a TLS port, the page
+    # (public_url) and the direct socket have different origins, so the
+    # release's production.yml allows the page's.
+    def self.stage_relay_config(game_root, stage, config)
+      relay_config = File.join(game_root, "relay", "config")
+      FileUtils.cp_r(relay_config, stage) if File.directory?(relay_config)
+      return unless config["tls_port"]
+      AllowPageOriginOnRelay.new(environment_file: File.join(stage, "config", "environments", "production.yml"),
+                                 page_url: config.fetch("public_url")).perform
+    end
+
+    # Runs stage_relay_config on a throwaway copy, so --preflight refuses the
+    # public_url or production.yml a deploy would refuse.
+    def self.check_page_origin_for_relay(game_root, config)
+      return unless config["tls_port"]
+      Dir.mktmpdir { |stage| stage_relay_config(game_root, stage, config) }
+    end
+
     # The script the host runs: unpack, rollback target, firewall, switch,
     # health with automatic rollback, Caddy route, release pruning.
     def self.remote_deploy_script(config, release, tar_sha, list_of_ranges)
@@ -637,6 +666,7 @@ if $PROGRAM_NAME == __FILE__
     config = AmberGameKit::Tooling.read_json(File.join(game_root, "config", "deploy.json"))
     ssh = ["ssh", "-i", File.expand_path(config.fetch("ssh_key")), "-o", "BatchMode=yes", config.fetch("host")]
     if arguments.include?("--preflight")
+      AmberGameKit::Tooling.check_page_origin_for_relay(game_root, config)
       is_route_ready = true
       if config["caddy_block"]
         begin
@@ -679,7 +709,7 @@ if $PROGRAM_NAME == __FILE__
     FileUtils.mkdir_p([File.join(stage, "public"), File.join(stage, "deploy")])
     binary = File.join(game_root, config["binary"])
     FileUtils.cp(binary, File.join(stage, "relay")) if File.exist?(binary)
-    FileUtils.cp_r(File.join(game_root, "relay", "config"), stage) if File.directory?(File.join(game_root, "relay", "config"))
+    AmberGameKit::Tooling.stage_relay_config(game_root, stage, config)
     FileUtils.cp_r(File.join(game_root, "web") + "/.", File.join(stage, "public", config["base_path"].delete("/")))
     robots = File.join(game_root, "relay", "public", "robots.txt")
     FileUtils.cp(robots, File.join(stage, "public")) if File.exist?(robots)
