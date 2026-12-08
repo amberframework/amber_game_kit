@@ -55,6 +55,7 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
   # The handoff and the return each open their own room with two or three
   # more phones, so they run once the measured play and resumes are over.
   def after_measurement(phone)
+    check_security_headers(phone)
     check_host_handoff
     check_former_guest_returns_to_a_hostless_room
     check_second_window_of_the_hosts_browser(phone)
@@ -167,6 +168,23 @@ class SampleGamePlaytestSteps < AmberGameKit::Tooling::PlaytestSteps
     guest.tap_element("#use-button")
     playtest.eventually("the guest's Use reaches the host's world", timeout: 10) { phone.eval("sampleGame.useCount") == before + 1 }
     guest.close
+  end
+
+  # The page this run loaded, joined by its invite link and played came with
+  # Amber's security headers, and so do its files.
+  def check_security_headers(phone)
+    ["./", "js/sample_game.js"].each do |path|
+      headers = phone.eval(<<~JS)
+        fetch(new URL(#{path.to_json}, document.baseURI), { cache: "no-store" }).then((response) => ({
+          sniffing: response.headers.get("x-content-type-options"),
+          framing: response.headers.get("x-frame-options"),
+          policy: response.headers.get("content-security-policy"),
+        }))
+      JS
+      playtest.check("#{path} is served with Amber's security headers", headers.to_json) do
+        headers["sniffing"] == "nosniff" && !headers["framing"].to_s.empty? && headers["policy"].to_s.include?("frame-ancestors")
+      end
+    end
   end
 
   # Design 5.4 handoff, in a room of its own so the measured host plays on:
