@@ -3,7 +3,7 @@
 From an empty folder to a game you and a friend play in the same room, using the Amber Game Kit as it is today.
 
 > [!NOTE]
-> `amber new my_game --type game` will write all of this for you; it arrives with the generator (card GK6). Until then you start from the kit's sample game.
+> The short way is `amber new my_game --type game` ([Amber CLI guide](https://github.com/amberframework/amber_cli/blob/main/docs/guides/game.md)): it writes this game from the kit release your Amber CLI pins. The steps below do the same by hand, from this kit's release.
 
 ## 1. Get the kit at its release commit
 
@@ -84,7 +84,7 @@ cd ..
 Open <http://127.0.0.1:4232/sample_game/>. Your page opens a room and becomes its host. Press <kbd>Invite</kbd>: the panel shows the room code, the join link and its QR code. Open that link in a second browser window and you have a guest in the same room; press <kbd>Use</kbd> or <kbd>Space</kbd> on either one and both see the lamp change.
 
 > [!NOTE]
-> On one computer, two browser windows are the way to play together: each window of one browser is its own player. A friend's phone joins by scanning the QR code once the page and the relay are reachable from that phone over HTTPS, which today means a deployed game (`tooling/deploy.rb`). Joining from a phone on your own network during development arrives with the `amber new --type game` generator; `tooling/dev_server.rb --phones` loads the page on a phone, but the phone cannot open or join a room through it yet.
+> On one computer, two browser windows are the way to play together: each window of one browser is its own player. A friend's phone joins by scanning the QR code once the page and the relay are reachable from that phone over HTTPS, which today means a deployed game (`tooling/deploy.rb`). Joining from a phone on your own network during development is tracked in [#6](https://github.com/amberframework/amber_game_kit/issues/6): `tooling/dev_server.rb --phones` loads the page on a phone, but the phone cannot open or join a room through it yet.
 
 ## 6. Check it against the budget
 

@@ -59,9 +59,9 @@ describe "the README and the guide" do
     assert step_two.start_with?("(\n  [ -n \"$kit_commit\" ] || { echo \"STOP: step 1 did not confirm the v#{version} commit\"; exit 1; }\n"), step_two
   end
 
-  # Review 4 (R4-m2): phones join over the network with the generator, not dev_server.rb.
+  # Review 4 (R4-m2): a phone on the local network cannot join a room yet (#6).
   it "say plainly that dev_server.rb --phones does not let a phone join a room" do
-    assert_includes @guide, "Joining from a phone on your own network during development arrives with the `amber new --type game` generator"
+    assert_includes @guide, "Joining from a phone on your own network during development is tracked in [#6]"
     assert_includes @guide, "the phone cannot open or join a room through it yet"
     refute_match(/dev_server\.rb --phones` serves the page to phones/, @guide)
   end
