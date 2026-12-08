@@ -7,7 +7,7 @@ shards:
 
   amber_game_kit:
     path: ../..
-    version: 0.1.2
+    version: 0.1.3
 
   beryl:
     git: https://github.com/amberframework/beryl.git
