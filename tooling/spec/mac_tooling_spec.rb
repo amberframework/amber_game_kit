@@ -312,7 +312,7 @@ describe "build_mac_app compiler keg" do
   after { FileUtils.rm_rf(@dir) }
 
   def pin
-    { "formula" => "crimson-knight/agent-crystal/agent-crystal", "version" => "1.22.3-incremental-9", "pkg_version" => "1.22.3-incremental-9" }
+    { "formula" => "crimson-knight/agent-crystal/agent-crystal", "version" => "1.22.3-incremental-10", "pkg_version" => "1.22.3-incremental-10" }
   end
 
   # A keg like Homebrew's: bin/crystal-alpha (a wrapper) runs libexec/agent-crystal-bin.
@@ -334,21 +334,21 @@ describe "build_mac_app compiler keg" do
   end
 
   it "records the keg, its version and the compiler binary's sha256 when the keg is the locked pkg_version" do
-    keg_path = keg("1.22.3-incremental-9")
+    keg_path = keg("1.22.3-incremental-10")
     compiler_keg = AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{linked_bin(keg_path)}:/usr/bin").perform
     assert_equal File.realpath(keg_path), compiler_keg["path"]
-    assert_equal "1.22.3-incremental-9", compiler_keg["version"]
-    assert_equal Digest::SHA256.hexdigest("compiler 1.22.3-incremental-9\n"), compiler_keg["binary_sha256"]
+    assert_equal "1.22.3-incremental-10", compiler_keg["version"]
+    assert_equal Digest::SHA256.hexdigest("compiler 1.22.3-incremental-10\n"), compiler_keg["binary_sha256"]
     assert compiler_keg["binary"].end_with?("libexec/agent-crystal-bin")
   end
 
   it "refuses another keg of the same release, whose version line is the same" do
-    keg("1.22.3-incremental-9")
-    older = keg("1.22.3-incremental-8_2")
+    keg("1.22.3-incremental-10")
+    other_revision = keg("1.22.3-incremental-10_1")
     message = assert_raises(AmberGameKit::Tooling::Refusal) do
-      AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{File.join(older, "bin")}:/usr/bin").perform
+      AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{File.join(other_revision, "bin")}:/usr/bin").perform
     end.message
-    assert_match(/keg 1.22.3-incremental-8_2; toolchain.lock.json wants 1.22.3-incremental-9/, message)
+    assert_match(/keg 1.22.3-incremental-10_1; toolchain.lock.json wants 1.22.3-incremental-10/, message)
   end
 
   it "refuses a crystal-alpha outside a Homebrew keg, and none on PATH" do

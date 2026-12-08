@@ -19,6 +19,6 @@ targets:
 dependencies:
   amber:
     github: amberframework/amber
-    commit: c8c3b816c574ae718b7245c3c87d1e020b795daa # v2.0.0-beta.19, with the HTTP/2 speed work: amber#1547, #1548, #1550, #1575, #1576 (H2F-5) and #1577, #1578, #1579 on Mica 0.10.1 and Beryl 0.2.9 (H2F-6)
+    commit: 2ed335cb3b7eb8c482d367784f95821f6a1bb150 # v2.0.0-beta.20, on Beryl 0.2.10 and Mica 0.10.2
   amber_game_kit:
     path: ../..
