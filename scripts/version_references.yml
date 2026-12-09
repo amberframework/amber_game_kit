@@ -1,0 +1,41 @@
+# Where this repository shows its current version. Read by
+# scripts/version_references.rb; CONTRIBUTING.md has the release steps.
+# In every `text`, {version} stands for the version and the rest is literal.
+
+# The one place the version is typed. It holds the newest published release
+# until the next release pull request changes it.
+source: {path: shard.yml, text: "\nversion: {version}\n"}
+
+# Text that `write` updates. Each is in its file once, or `count:` times.
+references:
+  - {path: src/amber_game_kit.cr, text: 'VERSION = "{version}"'}
+  # The sample game takes the kit by folder, and minecart records its version.
+  - {path: sample_game/shard.lock, text: "  amber_game_kit:\n    path: ..\n    version: {version}\n"}
+  - {path: sample_game/relay/shard.lock, text: "  amber_game_kit:\n    path: ../..\n    version: {version}\n"}
+  - {path: docs/guide.md, text: "from the kit's `v{version}` release"}
+  - {path: docs/guide.md, text: "[v{version} release notes]"}
+  - {path: docs/guide.md, text: "releases/tag/v{version})"}
+  - {path: docs/guide.md, text: "checkout --quiet v{version}\n"}
+  - {path: docs/guide.md, text: "releases/tags/v{version} |"}
+  - {path: docs/guide.md, text: 'echo "v{version} is $kit_commit'}
+  - {path: docs/guide.md, text: "STOP: v{version} checked out"}
+  - {path: docs/guide.md, text: "did not confirm the v{version} commit", count: 2}
+
+# Files searched for the current version typed anywhere else.
+scan:
+  - README.md
+  - CONTRIBUTING.md
+  - .github/ISSUE_TEMPLATE/*.yml
+  - docs/*.md
+  - src/amber_game_kit.cr
+
+# Files that hold no dotted number, such as 0.2, 0.2.x or 0.10.2. A two-part
+# number right after capitals passes: TLS 1.3, HTTP/1.1.
+version_free: [SECURITY.md]
+
+# A version right after one of these words is history and stays as written.
+history_words: [since, before, until, added in, changed in, fixed in, new in]
+
+# Sentences, as {path, text}, whose numbers stay as written: another
+# project's version, a past release.
+allowed_text: []

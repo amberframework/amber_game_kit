@@ -15,7 +15,7 @@ Please keep the details private until a fix is released.
 
 ## Supported versions
 
-The kit is pre-release (0.1.x). Fixes land on the newest commit; games take them by moving their pinned kit commit.
+The kit is pre-release. Fixes land on the newest commit; games take them by moving their pinned kit commit.
 
 ## How the kit limits harm
 

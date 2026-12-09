@@ -53,9 +53,10 @@ describe "the README and the guide" do
   # Review 4 (R4-n3): the STOP branch leaves kit_commit empty, and step 2's
   # subshell refuses to run without it (exit leaves only the subshell).
   it "stop at step 2 when step 1 printed STOP" do
+    version = File.read(File.join(kit_root, "shard.yml"))[/^version: (\S+)/, 1]
     assert_match(/else echo "STOP: [^"]*"; kit_commit=""; fi$/, @guide)
     step_two = @guide[/## 2\. Install the pinned toolchain.*?```sh\n(.*?)```/m, 1]
-    assert step_two.start_with?("(\n  [ -n \"$kit_commit\" ] || { echo \"STOP: step 1 did not confirm the v0.1.0 commit\"; exit 1; }\n"), step_two
+    assert step_two.start_with?("(\n  [ -n \"$kit_commit\" ] || { echo \"STOP: step 1 did not confirm the v#{version} commit\"; exit 1; }\n"), step_two
   end
 
   # Review 4 (R4-m2): phones join over the network with the generator, not dev_server.rb.
