@@ -9,12 +9,12 @@ We recommend that every game update.
 ### Changed
 
 - Updates Amber and Beryl. The README's "Pinned toolchain" table names the exact versions.
-- 0.1.3 supports Amber 2.0.0-beta.20 and later. On an older commit, `verify_toolchain.rb` names the one to move to.
+- 0.1.3 supports Amber 2.0.0-beta.20 (commit `2ed335cb`) only; a newer Amber needs a newer kit release. `verify_toolchain.rb` tells a game on an older Amber which commit to move to, and a game on a newer one to keep it and wait for a kit release that supports it.
 - The toolchain moves to crystal-alpha 1.22.3-incremental-10 and minecart 2025.11.25.10 revision 7 (#29).
-- A new game's relay sends Amber's security headers with its page, its files and its error pages (#25).
-- The relay ships HTTP/1.1 connection limits sized for 1,500 players (#23), and allocates nothing for each game message it passes on (#19).
+- A new game's relay sends Amber's security headers with its page, its files and its error pages (#25). An existing game adds them by hand (step 5 below).
+- A new game's relay ships HTTP/1.1 connection limits sized for 1,500 players (#23), and every relay allocates nothing for each game message it passes on (#19). An existing game copies the limits (step 3 below).
 - A closed tab or a reload closes its socket at once, so the next player takes over after the handoff grace (#28).
-- The relay can carry WebSockets over HTTP/2 (#20). HTTP/2 stays off by default.
+- The relay can carry WebSockets over HTTP/2 (#20). A new game's relay keeps HTTP/2 off; an existing game turns it off itself (step 3 below), because Amber 2.0.0-beta.20 turns it on by default.
 - `shard.yml` names the release it ships in (#10).
 
 ### Added
@@ -24,15 +24,53 @@ We recommend that every game update.
 
 ### Where the relay runs
 
-- On an x86_64 Linux server, as the static musl build that `build_linux_relay.rb` and `deploy.rb` make.
+- On an x86_64 Linux server, as the static musl build that `build_linux_relay.rb` and `deploy.rb` make. `deploy.rb` builds for x86_64 only and does not check the server's architecture, so deploy to an x86_64 server.
 - On an Apple silicon Mac, for development and the local TLS relay (guide, step 8).
-- arm64 Linux servers are not covered by 0.1.3.
+- arm64 Linux servers are not covered by 0.1.3: a relay built by `deploy.rb` does not start on one.
+
+### What a game's relay inherits from Amber 2.0.0-beta.20
+
+0.1.2 pinned Amber 2.0.0-beta.16 (`c49aa654`). Moving to beta.20 changes these defaults for a relay whose `relay/config/environments/production.yml` does not set them:
+
+| Setting | Amber beta.16 (0.1.2) | Amber beta.20, unset | Sample game's production.yml in 0.1.3 |
+|---|---|---|---|
+| `server.http2.enabled` | no HTTP/2 | `true`: ALPN h2 on TLS, h2c on the plain listener | `false` |
+| `server.http2.extended_connect` | no HTTP/2 | `true`: WebSockets over HTTP/2 | `true` (applies only with HTTP/2 on) |
+| `server.max_connections` | no such setting, no cap | `0`, no cap | `2000` |
+| `server.keep_alive_timeout_seconds` | no such setting | `150` | `905` (above Cloudflare's 900 s) |
+| `server.keep_alive_timeout_under_pressure_seconds` | no such setting | `0`, off | `5` |
+| `server.request_head_timeout_seconds` | no such setting | `0`, none | `10` |
+| `server.request_body_timeout_seconds` | no such setting | `0`, none | `30` |
+| `server.write_timeout_seconds` | no such setting | `0`, none | `30` |
+| `server.gc_max_heap_mib` | no such setting | `0`, no ceiling | `192` |
+| `tls_listener.max_open_connections` (the kit's) | `320` | `320` | `2000` |
+| WebSocket `Origin` check | none | on: 403 unless the page's origin is the socket's, or is listed | `deploy.rb` lists `public_url`'s origin (step 4 below) |
 
 ### Upgrading a game from 0.1.2 or earlier
 
-1. Move three pins together: the kit commit in `shard.yml` and `relay/shard.yml`, the Amber commit in `relay/shard.yml` (the one in this release's `sample_game/relay/shard.yml`), and the compiler (step 2 of the [guide](docs/guide.md), run from this release). `verify_toolchain.rb` refuses the Amber commit that 0.1.2 used, and any other compiler.
+1. Move the pins together: the kit commit in `shard.yml` and `relay/shard.yml`, the Amber commit in `relay/shard.yml` (the one in this release's `sample_game/relay/shard.yml`), and the toolchain: crystal-alpha, minecart and the wasm32 libraries, installed by step 2 of the [guide](https://github.com/amberframework/amber_game_kit/blob/v0.1.3/docs/guide.md) run from this release. `verify_toolchain.rb` refuses the Amber commit that 0.1.2 used, and any tool that differs from the lock.
 2. Run `minecart install` in the game's root and in `relay/`, and commit both lockfiles.
-3. A game with a `tls_port` needs its page's origin in `websockets.allowed_origins`. `deploy.rb` writes it from `public_url`. If you deploy another way, or players use more than one address, write the list yourself (guide, "Which pages may open the game's socket").
-4. To send the security headers, add `plug Amber::Pipe::SecurityHeaders.new` after `Amber::Pipe::Error.new` in both pipelines of `relay/config/routes.cr`. By default no page, your own site's included, can then show the game in a frame, and browsers keep to HTTPS on the whole host (guide, "Security headers").
-5. If the page sends a final party copy on `pagehide`, add that listener before `link.connect()`.
-6. Rebuild the page and the relay, run the playtest, and deploy both.
+3. Copy the relay's limits into `relay/config/environments/production.yml`, under the sections of the same names (keep your own `host`, `port` and `secret_key_base`):
+
+   ```yaml
+   server:
+     http2:
+       enabled: false
+       extended_connect: true
+     max_connections: 2000
+     keep_alive_timeout_seconds: 905
+     keep_alive_timeout_under_pressure_seconds: 5
+     request_head_timeout_seconds: 10
+     request_body_timeout_seconds: 30
+     write_timeout_seconds: 30
+     gc_max_heap_mib: 192
+
+   tls_listener:
+     max_open_connections: 2000
+   ```
+
+   Why: without them Amber beta.20 serves HTTP/2, leaves connections uncapped and closes idle connections after 150 s. On a $4 droplet the kit measured about 349 KiB per player over HTTP/2 against 131 KiB over HTTP/1.1; every HTTP/2 ramp reached the droplet's 512 MiB near 800 players. An idle timeout below Cloudflare's 900 s makes it answer 520. The comments in this release's `sample_game/relay/config/environments/production.yml` explain each number; size `max_connections`, `gc_max_heap_mib` and `max_open_connections` to your server.
+4. A game with a `tls_port` needs its page's origin in `websockets.allowed_origins`. `deploy.rb` writes it from `public_url`. If you deploy another way, or players use more than one address, write the list yourself (guide, "Which pages may open the game's socket").
+5. To send the security headers, add `plug Amber::Pipe::SecurityHeaders.new` after `Amber::Pipe::Error.new` in both pipelines of `relay/config/routes.cr`. By default no page, your own site's included, can then show the game in a frame, and browsers keep to HTTPS on the whole host (guide, "Security headers").
+6. If the page sends a final party copy on `pagehide`, add that listener before `link.connect()`.
+7. Rebuild the page and the relay, run the playtest, and deploy both.

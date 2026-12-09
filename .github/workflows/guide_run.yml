@@ -6,6 +6,9 @@ name: Guide run
 #
 #   git push origin release-X.Y.Z:refs/heads/guide-run/X.Y.Z
 #
+# The upgrade job makes a game at v0.1.2 and upgrades it by CHANGELOG.md's
+# upgrade notes (.github/scripts/run_upgrade.sh).
+#
 # What it leaves out: step 1 (it needs the published tag; run it after the
 # release), signing and notarizing, a real phone, a deploy, and the Mac app's
 # speed on real hardware. ci.yml runs the 61-minute soak.
@@ -71,3 +74,52 @@ jobs:
             my_game/build/mac/BUILD_RECEIPT.json
             my_game/build/mac_playtest
             my_game/build/mac_playtest.log
+
+  upgrade:
+    name: Upgrade a v0.1.2 game by the release's upgrade notes
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      GUIDE_RUNNER: hosted
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      GIT_AUTHOR_NAME: guide run
+      GIT_AUTHOR_EMAIL: agent_c@agentc.consulting
+      GIT_COMMITTER_NAME: guide run
+      GIT_COMMITTER_EMAIL: agent_c@agentc.consulting
+    defaults:
+      run:
+        working-directory: old_game
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: amber_game_kit
+          fetch-depth: 0
+      - name: An empty game folder, and Homebrew's current formula data
+        working-directory: .
+        run: |
+          mkdir old_game
+          brew update --quiet
+      - name: Guide step 2, the pinned toolchain
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_guide.sh install
+      - name: A game made at v0.1.2
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_upgrade.sh make_old_game
+      - name: Upgrade notes, steps 1 to 6
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_upgrade.sh upgrade
+      - name: Upgrade notes, step 7, rebuild
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_upgrade.sh build
+      - name: The relay in production serves HTTP/1.1 with the limits in force
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_upgrade.sh probe
+      - name: Upgrade notes, step 7, playtest and budget
+        run: /bin/bash ../amber_game_kit/.github/scripts/run_upgrade.sh playtest
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-run
+          path: |
+            old_game/build/relay_*.log
+            old_game/build/playtest
+            old_game/relay/config/environments/production.yml
+            old_game/relay/config/routes.cr
+            old_game/shard.lock
+            old_game/relay/shard.lock

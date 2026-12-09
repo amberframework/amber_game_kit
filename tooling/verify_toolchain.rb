@@ -411,9 +411,23 @@ module AmberGameKit
         commit = Tooling.locked_amber_commit(relay_lock)
         list = @lock.fetch("list_of_supported_amber_commits")
         return pass("Amber #{commit}") if list.include?(commit)
-        # The list runs from oldest to newest.
-        problem("relay/shard.lock pins Amber #{commit.inspect}, which this kit does not support. In relay/shard.yml, set amber's commit to " \
-                "#{list.last}, run `minecart install` in relay/, and commit both files")
+        problem(amber_refusal(commit, Tooling.locked_amber_version(relay_lock), list.last))
+      end
+
+      # Only a game on an older Amber is told to move its pin; a game on a
+      # newer Amber, or one whose version this cannot order, is told what this
+      # kit release supports and that a newer Amber needs a newer kit release.
+      def amber_refusal(commit, version, newest_supported_commit)
+        supported_version = @lock.fetch("supported_amber_version")
+        supported = "This kit release supports Amber #{supported_version} (commit #{newest_supported_commit}) only"
+        move_pin = "set amber's commit in relay/shard.yml to #{newest_supported_commit}, run `minecart install` in relay/, and commit both files"
+        keep_pin = "a newer Amber needs a newer kit release: keep your Amber pin and move the kit once a release supports it"
+        pinned = "relay/shard.lock pins Amber #{commit.inspect}#{" (#{version})" if version}"
+        case Tooling.compare_amber_versions(version, supported_version)
+        when -1 then "#{pinned}, older than this kit supports. #{supported}: #{move_pin}"
+        when 1 then "#{pinned}, newer than this kit supports. #{supported}; #{keep_pin}"
+        else "#{pinned}, which this kit does not support. #{supported}. If your commit is older, #{move_pin}; if it is newer, #{keep_pin}"
+        end
       end
     end
 

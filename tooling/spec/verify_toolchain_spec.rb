@@ -300,9 +300,32 @@ describe "verify_toolchain" do
     write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.19+git.commit.c8c3b816c574ae718b7245c3c87d1e020b795daa\n")
     sample_relay_commit = AmberGameKit::Tooling.locked_amber_commit(File.join(kit_root, "sample_game", "relay", "shard.lock"))
     message = refusal
-    assert_includes message, %(pins Amber "c8c3b816c574ae718b7245c3c87d1e020b795daa", which this kit does not support)
-    assert_includes message, "In relay/shard.yml, set amber's commit to #{sample_relay_commit}, run `minecart install` in relay/"
-  end
+  assert_includes message, %(pins Amber "c8c3b816c574ae718b7245c3c87d1e020b795daa" (2.0.0-beta.19), older than this kit supports)
+  assert_includes message, "set amber's commit in relay/shard.yml to #{sample_relay_commit}, run `minecart install` in relay/"
+end
+
+it "tells the author of a game on a newer Amber to keep it and wait for a newer kit release, never to move back" do
+  write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.21+git.commit.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
+  message = refusal
+  assert_includes message, %(pins Amber "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" (2.0.0-beta.21), newer than this kit supports)
+  assert_includes message, "a newer Amber needs a newer kit release: keep your Amber pin"
+  refute_includes message, "set amber's commit"
+end
+
+it "gives both paths for an unlisted commit of the supported Amber version, which it cannot order" do
+  write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.20+git.commit.cccccccccccccccccccccccccccccccccccccccc\n")
+  message = refusal
+  assert_includes message, "which this kit does not support"
+  assert_includes message, "If your commit is older, set amber's commit in relay/shard.yml to"
+  assert_includes message, "if it is newer, a newer Amber needs a newer kit release"
+end
+
+it "orders Amber versions, a release after its betas" do
+  assert_equal(-1, AmberGameKit::Tooling.compare_amber_versions("2.0.0-beta.9", "2.0.0-beta.20"))
+  assert_equal 1, AmberGameKit::Tooling.compare_amber_versions("2.0.0", "2.0.0-beta.20")
+  assert_equal 0, AmberGameKit::Tooling.compare_amber_versions("2.0.0-beta.20", "2.0.0-beta.20")
+  assert_nil AmberGameKit::Tooling.compare_amber_versions("main", "2.0.0-beta.20")
+end
 
   it "refuses an Amber commit from before Amber::Server::BuildHTTPServer, which the kit's relay builds its server with" do
     write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.18+git.commit.55818547a5865fad8af4d847f222e1b07d5433e7\n")

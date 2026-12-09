@@ -66,7 +66,9 @@ describe "the README and the guide" do
     refute_match(/dev_server\.rb --phones` serves the page to phones/, @guide)
   end
 
-  it "fetch the wasm toolchain once, in step 2" do
-    assert_equal 1, @guide.scan("fetch_wasm_toolchain.rb --chrome").size
+  # Step 8 adds only chrome-headless-shell, for the transport check.
+  it "fetch the wasm toolchain and Chrome once, in step 2" do
+    assert_equal 1, @guide.scan(/fetch_wasm_toolchain\.rb --chrome(?![-\w])/).size
+    assert_equal ["--chrome-headless-shell"], @guide.scan(/fetch_wasm_toolchain\.rb (--\S+)$/).flatten - ["--chrome"]
   end
 end
