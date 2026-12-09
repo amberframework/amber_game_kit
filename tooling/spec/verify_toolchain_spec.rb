@@ -305,15 +305,15 @@ describe "verify_toolchain" do
 end
 
 it "tells the author of a game on a newer Amber to keep it and wait for a newer kit release, never to move back" do
-  write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.21+git.commit.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
+  write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.22+git.commit.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
   message = refusal
-  assert_includes message, %(pins Amber "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" (2.0.0-beta.21), newer than this kit supports)
+  assert_includes message, %(pins Amber "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" (2.0.0-beta.22), newer than this kit supports)
   assert_includes message, "a newer Amber needs a newer kit release: keep your Amber pin"
   refute_includes message, "set amber's commit"
 end
 
 it "gives both paths for an unlisted commit of the supported Amber version, which it cannot order" do
-  write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.20+git.commit.cccccccccccccccccccccccccccccccccccccccc\n")
+  write_file(File.join(@game, "relay", "shard.lock"), "version: 2.0\nshards:\n  amber:\n    git: x\n    version: 2.0.0-beta.21+git.commit.cccccccccccccccccccccccccccccccccccccccc\n")
   message = refusal
   assert_includes message, "which this kit does not support"
   assert_includes message, "If your commit is older, set amber's commit in relay/shard.yml to"

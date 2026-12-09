@@ -171,8 +171,8 @@
     "ci_path": "/usr/bin/ruby",
     "ci_version_prefix": "ruby 2.6.10p210"
   },
-  "supported_amber_version": "2.0.0-beta.20",
+  "supported_amber_version": "2.0.0-beta.21",
   "list_of_supported_amber_commits": [
-    "2ed335cb3b7eb8c482d367784f95821f6a1bb150"
+    "19ee27724652306fc28453f621a4110aaa3c56d1"
   ]
 }
