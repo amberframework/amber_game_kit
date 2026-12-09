@@ -22,6 +22,12 @@ We recommend that every game update.
 - A Mac app from the same rules: the native shell, its build and playtest tools, key bindings shared with the page, and relay co-op with invites (#18, #21).
 - `deploy.rb` lists the page's origin for the game's direct TLS socket (#28).
 
+### Where the relay runs
+
+- On an x86_64 Linux server, as the static musl build that `build_linux_relay.rb` and `deploy.rb` make.
+- On an Apple silicon Mac, for development and the local TLS relay (guide, step 8).
+- arm64 Linux servers are not covered by 0.1.3.
+
 ### Upgrading a game from 0.1.2 or earlier
 
 1. Move three pins together: the kit commit in `shard.yml` and `relay/shard.yml`, the Amber commit in `relay/shard.yml` (the one in this release's `sample_game/relay/shard.yml`), and the compiler (step 2 of the [guide](docs/guide.md), run from this release). `verify_toolchain.rb` refuses the Amber commit that 0.1.2 used, and any other compiler.
