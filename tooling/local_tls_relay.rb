@@ -111,13 +111,13 @@ if $PROGRAM_NAME == __FILE__
     puts JSON.pretty_generate(plan.summary)
     exit(0) if is_print_only
     raise AmberGameKit::Tooling::Refusal, "config/tooling.json has no serve_command" if Array(config["serve_command"]).empty?
-    relay_pid = Process.spawn(plan.relay_environment, *config["serve_command"], chdir: game_root, pgroup: true)
+    relay = AmberGameKit::Tooling::OwnedProcessGroup.start(config["serve_command"], environment: plan.relay_environment, chdir: game_root)
     stop = lambda do |_signal|
-      Process.kill("TERM", -relay_pid) rescue nil
+      Process.kill("TERM", -relay.pid) rescue nil
     end
     trap("INT", &stop)
     trap("TERM", &stop)
-    _, status = Process.wait2(relay_pid)
+    status = relay.wait
     exit(status.exitstatus || 1)
   end
 end

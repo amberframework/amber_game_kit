@@ -18,6 +18,11 @@ module ToolingSpecHelper
     path
   end
 
+  # Pids of the `/bin/sleep SECONDS` processes running now.
+  def pids_running_sleep(seconds)
+    IO.popen(["/bin/ps", "-Ao", "pid=,args="], &:read).lines.map(&:split).select { |pid, *args| args == ["/bin/sleep", seconds.to_s] }.map { |pid, *| Integer(pid) }
+  end
+
   def write_json(path, data)
     write_file(path, JSON.pretty_generate(data))
   end
