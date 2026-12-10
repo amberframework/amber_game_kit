@@ -144,7 +144,7 @@ Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`,
 | Tool | Pin | Checked by |
 |---|---|---|
 | crystal-alpha | 1.22.3-incremental-10 from `crimson-knight/agent-crystal` at `0f9253a` | bottle sha256, tap commit, `--version` |
-| minecart (shards-alpha) | 2025.11.25.10 (revision 7) from `amberframework/amber_cli` at `b22623b` | bottle sha256, tap commit, `--version` |
+| minecart (shards-alpha) | 2025.11.25.10 (revision 7) from `amberframework/amber_cli` at `3514efe` | bottle sha256, tap commit, `--version` |
 | WASI SDK | 33.0+m, macOS arm64 | tarball sha256 |
 | wasm32 libraries | crystal-1.22.3-incremental-10 | tarball sha256 |
 | binaryen (wasm-opt) | 126 | tarball sha256 and `--version` |
