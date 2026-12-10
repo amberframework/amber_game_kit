@@ -37,6 +37,19 @@ A release is a signed tag `vX.Y.Z` and a GitHub release whose notes carry a line
 
 The release pull request sets `version:` in `shard.yml` and runs `ruby scripts/version_references.rb write`, which updates the guide, `AmberGameKit::VERSION` and the sample game's lockfiles. Tag its merge commit, so `shard.yml` at the tag names the tag's version. CI runs `ruby scripts/version_references.rb check`.
 
+Steps, in order:
+
+1. Release pull request: `version:` in `shard.yml`, `ruby scripts/version_references.rb write`, and a `CHANGELOG.md` section for the release with its upgrade notes. The changelog section is the source of the release notes. When Amber moves, update `supported_amber_version` and the end of `list_of_supported_amber_commits` in `toolchain.lock.json`, both `shard.yml` files and lockfiles, and the README's "Pinned toolchain" row.
+2. Guide run on the pull request's final commit: `git push origin release-X.Y.Z:refs/heads/guide-run/X.Y.Z` (`.github/workflows/guide_run.yml`). Read its summary for anything not covered.
+3. A fresh review, and green CI on the pull request, the 61-minute soak included. Merge with a merge commit.
+4. Tag and publish at once, because the guide names the new version from the merge on and its step 1 fails until the release exists:
+   - `git tag -s vX.Y.Z <merge commit> -m "Amber Game Kit vX.Y.Z"`, signed with the AgentC Consulting key `239A2359DA411C878DE2C8C37C7636A83E58439F`. Check that `git show vX.Y.Z:shard.yml` says `version: X.Y.Z`.
+   - The source tarball: `git archive --prefix=amber_game_kit-X.Y.Z/ vX.Y.Z | gzip -n -9 > amber_game_kit-X.Y.Z.tar.gz`.
+   - `SHA256SUMS` with the tarball's line (`shasum -a 256 amber_game_kit-X.Y.Z.tar.gz`), and `SHA256SUMS.asc`, its detached signature with the same key (`gpg --armor --detach-sign SHA256SUMS`).
+   - The GitHub release `vX.Y.Z`: the changelog section, the `Commit:` line, the key, the tarball recipe and its sha256; attach the tarball, `SHA256SUMS` and `SHA256SUMS.asc`.
+5. Run guide step 1 as written, against the published release.
+6. Move the pins that name the previous release: Amber CLI's game template (with a CLI release) and the premium layer.
+
 ## Pull requests
 
 Describe what a player or a game author will notice, link the issue, and paste the spec and budget output. Keep one change per pull request.

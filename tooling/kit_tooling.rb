@@ -98,6 +98,26 @@ module AmberGameKit
       entry["commit"] || entry["version"].to_s[/git\.commit\.([0-9a-f]{7,40})/, 1]
     end
 
+    # The Amber version a relay/shard.lock names ("2.0.0-beta.20" from
+    # "2.0.0-beta.20+git.commit.<sha>"), or nil.
+    def self.locked_amber_version(shard_lock_path)
+      return nil unless File.exist?(shard_lock_path)
+      entry = (YAML.safe_load(File.read(shard_lock_path)) || {}).fetch("shards", {}).fetch("amber", nil)
+      return nil unless entry
+      entry["version"].to_s[/\A[^+]+/]
+    end
+
+    # Orders two Amber versions such as "2.0.0-beta.19" and "2.0.0": -1, 0 or
+    # 1, or nil when either is not in that form. A release sorts after its betas.
+    def self.compare_amber_versions(left, right)
+      list_of_keys = [left, right].map do |version|
+        match = version.to_s.match(/\A(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?\z/)
+        match && [match[1].to_i, match[2].to_i, match[3].to_i, match[4] ? match[4].to_i : Float::INFINITY]
+      end
+      return nil if list_of_keys.include?(nil)
+      list_of_keys[0] <=> list_of_keys[1]
+    end
+
     # The kit commit a game builds with: the game's root shard.lock pin; else
     # the HEAD of a kit checkout that is its own git repository (the kit's
     # own sample game); else, for a kit minecart installed into a lib/ folder

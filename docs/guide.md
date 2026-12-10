@@ -3,20 +3,20 @@
 From an empty folder to a game you and a friend play in the same room, using the Amber Game Kit as it is today.
 
 > [!NOTE]
-> `amber new my_game --type game` will write all of this for you; it arrives with the generator (card GK6). Until then you start from the kit's sample game.
+> The short way is `amber new my_game --type game` ([Amber CLI guide](https://github.com/amberframework/amber_cli/blob/main/docs/guides/game.md)): it writes this game from the kit release your Amber CLI pins. The steps below do the same by hand, from this kit's release.
 
 ## 1. Get the kit at its release commit
 
-Every new game starts from the kit's `v0.1.2` release. A tag can be moved, so check out the tag, then check that its commit is the one the [v0.1.2 release notes](https://github.com/amberframework/amber_game_kit/releases/tag/v0.1.2) publish on their `Commit:` line, and **stop if it is not**: then the block prints `STOP` and leaves `kit_commit` empty, and step 2 refuses to run. The commit is written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
+Every new game starts from the kit's `v0.1.3` release. A tag can be moved, so check out the tag, then check that its commit is the one the [v0.1.3 release notes](https://github.com/amberframework/amber_game_kit/releases/tag/v0.1.3) publish on their `Commit:` line, and **stop if it is not**: then the block prints `STOP` and leaves `kit_commit` empty, and step 2 refuses to run. The commit is written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
 
 ```sh
 mkdir my_game
 cd my_game
 git clone https://github.com/amberframework/amber_game_kit.git ../amber_game_kit
-git -C ../amber_game_kit checkout --quiet v0.1.2
+git -C ../amber_game_kit checkout --quiet v0.1.3
 kit_commit="$(git -C ../amber_game_kit rev-parse HEAD)"
-release_commit="$(curl -fsSL https://api.github.com/repos/amberframework/amber_game_kit/releases/tags/v0.1.2 | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["body"].to_s[/^Commit: (\h{40})\s*$/, 1]')"
-if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo "v0.1.2 is $kit_commit, as the release notes publish"; else echo "STOP: v0.1.2 checked out $kit_commit, the release notes publish '$release_commit'"; kit_commit=""; fi
+release_commit="$(curl -fsSL https://api.github.com/repos/amberframework/amber_game_kit/releases/tags/v0.1.3 | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["body"].to_s[/^Commit: (\h{40})\s*$/, 1]')"
+if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo "v0.1.3 is $kit_commit, as the release notes publish"; else echo "STOP: v0.1.3 checked out $kit_commit, the release notes publish '$release_commit'"; kit_commit=""; fi
 ```
 
 ## 2. Install the pinned toolchain
@@ -25,7 +25,7 @@ The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain
 
 ```sh
 (
-  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.2 commit"; exit 1; }
+  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.3 commit"; exit 1; }
   cd ../amber_game_kit
   export HOMEBREW_NO_AUTO_UPDATE=1
   read_lock() { /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read("toolchain.lock.json")).dig(*ARGV)' "$@"; }
@@ -37,6 +37,8 @@ The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain
   /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
 )
 ```
+
+Homebrew may print `Warning: minecart: No available formula with the name "shards-alpha"` while it installs minecart. The warning is expected: it comes from the pinned minecart formula, and the install goes on.
 
 `install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked bottle. lld@21 is needed only to cross-build the relay for a Linux server (`build_linux_relay.rb`, `deploy.rb`).
 
@@ -52,7 +54,7 @@ The sample game points at the kit by folder. Point both manifests at `kit_commit
 
 ```sh
 (
-  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.2 commit; the manifests are left as they are"; exit 1; }
+  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.3 commit; the manifests are left as they are"; exit 1; }
   KIT_COMMIT="$kit_commit" /usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: " + ENV.fetch("KIT_COMMIT"))' shard.yml relay/shard.yml
   rm shard.lock relay/shard.lock
   minecart install
@@ -60,7 +62,14 @@ The sample game points at the kit by folder. Point both manifests at `kit_commit
 )
 ```
 
-Both `shard.lock` files now pin the same kit commit with its checksum. Commit them, and use `minecart install --frozen` from here on.
+Both `shard.lock` files now pin the same kit commit with its checksum. Commit the game without its installed and built files (the Mac build in step 8 needs a committed tree), and use `minecart install --frozen` from here on:
+
+```sh
+printf '%s\n' lib/ build/ web/wasm/ web/kit/ relay/bin/ .minecart/ .claude/ '*.dwarf' > .gitignore
+git init --quiet
+git add .
+git commit --quiet -m "Start from the Amber Game Kit's sample game"
+```
 
 ## 4. Build
 
@@ -84,7 +93,7 @@ cd ..
 Open <http://127.0.0.1:4232/sample_game/>. Your page opens a room and becomes its host. Press <kbd>Invite</kbd>: the panel shows the room code, the join link and its QR code. Open that link in a second browser window and you have a guest in the same room; press <kbd>Use</kbd> or <kbd>Space</kbd> on either one and both see the lamp change.
 
 > [!NOTE]
-> On one computer, two browser windows are the way to play together: each window of one browser is its own player. A friend's phone joins by scanning the QR code once the page and the relay are reachable from that phone over HTTPS, which today means a deployed game (`tooling/deploy.rb`). Joining from a phone on your own network during development arrives with the `amber new --type game` generator; `tooling/dev_server.rb --phones` loads the page on a phone, but the phone cannot open or join a room through it yet.
+> On one computer, two browser windows are the way to play together: each window of one browser is its own player. A friend's phone joins by scanning the QR code once the page and the relay are reachable from that phone over HTTPS, which today means a deployed game (`tooling/deploy.rb`). Joining from a phone on your own network during development is tracked in [#6](https://github.com/amberframework/amber_game_kit/issues/6): `tooling/dev_server.rb --phones` loads the page on a phone, but the phone cannot open or join a room through it yet.
 
 ## 6. Check it against the budget
 
@@ -105,7 +114,10 @@ The playtest drives every action kind on the reference phone profile, has a gues
 - Party copies: `web/kit/party_copy_pacer.js` (`PartyCopyPacer`) keeps the relay's per-room `party_copy` allowance (one per 30 s, burst 2) on the page, counting each copy as reaching the relay up to 500 ms late, so the relay never drops a copy it sends: ask `isCopyDue(now)` before an ordinary copy, call `copySent(now)` after it goes, send a held copy once `isCopyWaiting()` and `isCopyDue` agree, send a final copy on `pagehide` when `pagehideMaySpendReserve()` answers true, and call `tookOverRoom(now)` when the page is promoted to host of a room another host was playing in (the relay counts the allowance per room; a second call changes nothing). A host that reopens or rejoins its own room sends at once, and the relay may drop that first copy if the room's allowance was still spent. `DeviceSaves#putPartyCopy` keeps copies by descent (an older copy or a branch is stored beside the newer one), a joining phone reports the newest of its saves and its party copies, and a reported party copy the host declines becomes an other-branch save.
 - Leaving the page: `RelayLink` lets go of the room when the browser keeps the page in its back/forward cache, after the page's own `pagehide` listeners have run (so a final party copy still goes out), and connects again with the page's hello when the page is shown again. A page that goes for good (a closed tab, a reload) closes its socket in its `pagehide`, so the relay hears it at once and the next player takes over after the handoff grace. Add a `pagehide` listener that sends (a final party copy) before `link.connect()`: the link closes after every listener added by the time its socket opened.
 - Health: a game's health controller answers `AmberGameKit::Relay::HealthSummary.of_request(registry, "my_game", request).text`, which ends with `, seen as ADDRESS`, so a check after a deploy proves the proxy passes the visitor's address.
-- Security headers: the relay plugs `Amber::Pipe::SecurityHeaders` in both pipelines of `relay/config/routes.cr`. With Amber's defaults no other site can show the game in a frame, and over HTTPS the browser keeps to HTTPS on that host for two years. To let a site embed the game, set `frame_options: ""` and `content_security_policy: "frame-ancestors https://that-site.example"` under `security_headers:` in `relay/config/environments/production.yml`.
+- Security headers: the relay plugs `Amber::Pipe::SecurityHeaders` in both pipelines of `relay/config/routes.cr`. Change them under `security_headers:` in `relay/config/environments/production.yml`.
+  - Frames: by default no page, your own site's included, can show the game in a frame. To embed it, set `frame_options: ""` and `content_security_policy: "frame-ancestors 'self' https://that-site.example"` (`'self'` is the game's own site).
+  - HTTPS only: a visit over HTTPS makes the browser use HTTPS for the whole host, every port and not only the game's path, for two years. If that host also serves something over plain HTTP, set `strict_transport_security: ""` before the first visit over HTTPS. A browser that has already seen the header keeps to HTTPS until it expires; to end it sooner, the host sends `Strict-Transport-Security: max-age=0` over HTTPS, and each browser drops the rule on its next visit.
+  - Caddy: when the site's Caddy sets the same headers, put `defer` in its `header` block, so each is sent once, with Caddy's value.
 - Deploy: `tooling/deploy.rb --preflight`, `--dry-run` and the deploy itself read the live Caddy site file over ssh and refuse unless every route of the game's path sits inside exactly one `# BEGIN amber-game-kit <game>` / `# END amber-game-kit <game>` block (wrap an older hand-written route by hand once, with a backup); after the switch the live wasm is fetched over TLS 1.3 with Ruby's `Net::HTTP`, so the check works from a Mac.
 - Budget: lower any number in `config/performance_budget.json`.
 - The name `sample_game` appears in each of these; `grep -rn sample_game --exclude-dir=lib .` lists them all.
@@ -119,6 +131,18 @@ The kit carries a native Mac shell: an AppKit window with a Metal renderer, the 
 - Build: `/usr/bin/ruby lib/amber_game_kit/tooling/build_mac_app.rb --unsigned` (the kit's sample: `../tooling/build_mac_app.rb --unsigned` from `sample_game/`) writes `build/mac/<display_name>.app` and `build/mac/BUILD_RECEIPT.json` (compiler, `compiler_keg` (the Homebrew keg path, version and compiler sha256, refused unless it is the lock's `pkg_version`), `kit_commit` (the kit actually built: its git HEAD in a kit checkout, or the game's pin when the tool runs from `lib/amber_game_kit/tooling/`) with `kit_commit_pinned` (the game's `shard.lock` pin) beside it, the game commit, linked libraries, binary sha256). The tree must be committed, untracked files included, so the receipt names the code that was built. The shim comes from the kit the tool belongs to and the Crystal bindings from the game's `lib/amber_game_kit`, so the build refuses two different kits: it goes ahead only when they are the same folder, or the same commit with every `mac/native/` source and `lib_game_shell.cr` hashing the same. A kit checkout with uncommitted changes is refused too. With a `signing_identity` and `notary_profile`, `build_mac_app.rb all` also signs, notarizes and staples.
 - Playtest: `/usr/bin/ruby lib/amber_game_kit/tooling/mac_playtest.rb "build/mac/<display_name>.app"` on a Mac mini (it opens a window), through `cluster-pool dispatch`. It plays the game's script, records a movie with three stills, relaunches to check the save, and holds the report to `tooling/budgets/mac.json` through `budget_check.rb`. Tighten a Mac number in `config/mac_performance_budget.json`.
 - Crash-fix proof builds (diagnostic, never signed): `--release-unplugged-controllers-at-once` and `--address-sanitizer`.
+
+For the sample game, build the app from the game's root:
+
+```sh
+/usr/bin/ruby lib/amber_game_kit/tooling/build_mac_app.rb --unsigned
+```
+
+and play it, on a Mac that can show a window:
+
+```sh
+/usr/bin/ruby lib/amber_game_kit/tooling/mac_playtest.rb "build/mac/Sample Game.app"
+```
 
 ### Key bindings, shared by the page and the Mac app
 
@@ -158,7 +182,12 @@ Since v2.0.0-beta.19, Amber checks the `Origin` a browser sends with a WebSocket
 - Write each origin as a browser sends it: lowercase, a port only when it is not the default, no path. The relay refuses to boot on any other form.
 - Keep the list to your own pages. `"*"` lets every site's page open the socket with your players' cookies, so a game that adds cookie login must never use it.
 
-A page whose origin is missing still plays: `relay_link.js` falls back to the page's own route through Caddy. `tooling/web_socket_transport_check.rb --run production_tls_route` shows whether a browser gets the direct one.
+A page whose origin is missing still plays: `relay_link.js` falls back to the page's own route through Caddy. `tooling/web_socket_transport_check.rb` shows whether a browser gets the direct one:
+
+```sh
+/usr/bin/ruby lib/amber_game_kit/tooling/fetch_wasm_toolchain.rb --chrome-headless-shell
+/usr/bin/ruby lib/amber_game_kit/tooling/web_socket_transport_check.rb --game-root . --out build/transport --run production_tls_route
+```
 
 ### Relay co-op on the Mac
 
@@ -173,14 +202,30 @@ A co-op playtest can run on one Mac mini with no production relay: the game's re
 1. Build the relay (`cd relay && minecart install --frozen && mkdir -p bin && crystal-alpha build src/relay.cr -o bin/relay`, or whatever `config/tooling.json` `serve_command` runs).
 2. From the game's root, start it with its TLS listener on `127.0.0.1`:
 
-   ```
-   /usr/bin/ruby lib/amber_game_kit/tooling/local_tls_relay.rb --tls-port 8443 [--plain-port 4300] [--print-only]
+   ```sh
+   /usr/bin/ruby lib/amber_game_kit/tooling/local_tls_relay.rb --tls-port 8443 --plain-port 4300
    ```
 
-   It sets `AMBER_TLS_LISTENER_HOST`, `_PORT`, `_KEY_FILE` and `_CERT_FILE` (and `AMBER_SERVER_PORT` with `--plain-port`) for `serve_command`, and prints, and writes to `build/local_tls_relay/relay.json`: `relay_url` (`wss://127.0.0.1:8443/<game>/ws`), `authority_path`, `chrome_trusted_spki` and `mac_app_arguments`. Ctrl-C stops the relay; `--print-only` starts nothing.
+   `--plain-port` is optional; `--print-only` prints what it would set and starts nothing.
+
+   It sets `AMBER_TLS_LISTENER_HOST`, `_PORT`, `_KEY_FILE` and `_CERT_FILE` (and `AMBER_SERVER_PORT` with `--plain-port`) for `serve_command`, and prints, and writes to `build/local_tls_relay/relay.json`: `relay_url` (`wss://127.0.0.1:8443/<game>/ws`), `authority_path`, `chrome_trusted_spki` and `mac_app_arguments`. Ctrl-C stops the relay.
 3. Launch the Mac app with `--playtest --relay-url wss://127.0.0.1:8443/<game>/ws --relay-trust-anchor ~/.amber_game_kit/dev_certs/authority.crt`. `ReadRoomLaunchArguments` hands the anchor over only with `--playtest` (`relay_trust_anchor_path`; without `--playtest` it lands in `refused_relay_trust_anchor` and the system trust decides), and the game passes it on: `ShellRelaySocketOpener.new(room_arguments.relay_trust_anchor_path)`. The shim then trusts that authority and nothing else for every handshake (a DER or PEM certificate; host name and dates are still checked; TLS 1.3 stays the floor) and counts refused servers in `RelayCounters#server_trust_refusals`. Every other run keeps the system trust.
 
 The anchor is honored in signed, notarized builds too, on purpose. The GK8 playtest runs on the exact stapled app that ships, so a playtest-only build would test a different binary. Launch arguments and the anchor file come from someone already running code as the player's user, who can already read the app's saves and tokens, so `--playtest --relay-trust-anchor` is not a trust boundary; and with an anchor the shim trusts that authority only, so the app refuses every other server.
 4. Headless Chrome through `tooling/chrome_pipe.rb` trusts the same server with `AMBER_GAME_KIT_CHROME_TRUSTED_SPKI=<chrome_trusted_spki>`.
 
-The kit's own proof: `spec/mac/live/relay_socket_smoke.cr` connects with `--playtest --relay-trust-anchor`, negotiates TLS 1.3 and gets `no_room`, and with `--expect-refused` (no anchor) checks the handshake is refused.
+The kit's own proof: `spec/mac/live/relay_socket_smoke.cr` connects with `--playtest --relay-trust-anchor`, negotiates TLS 1.3 and gets `no_room`, and with `--expect-refused` (no anchor) checks the handshake is refused. With the relay from step 2 running, from the game's root:
+
+```sh
+(
+  cd ../amber_game_kit && mkdir -p build
+  for source in game_shell.m game_shell_relay.m game_shell_relay_table.c; do
+    case "$source" in *.m) language=-fobjc-arc ;; *) language=-std=c11 ;; esac
+    clang "$language" -O2 -arch arm64 -mmacosx-version-min=26.0 -c "mac/native/$source" -o "build/${source%.*}.o"
+  done
+  MACOSX_DEPLOYMENT_TARGET=26.0 crystal-alpha build spec/mac/live/relay_socket_smoke.cr -Dwithout_mt -o build/relay_socket_smoke_cr \
+    --link-flags "$PWD/build/game_shell.o $PWD/build/game_shell_relay.o $PWD/build/game_shell_relay_table.o"
+  build/relay_socket_smoke_cr wss://127.0.0.1:8443/sample_game/ws --playtest --relay-trust-anchor "$HOME/.amber_game_kit/dev_certs/authority.crt"
+  build/relay_socket_smoke_cr wss://127.0.0.1:8443/sample_game/ws --expect-refused
+)
+```

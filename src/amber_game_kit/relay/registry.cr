@@ -105,10 +105,15 @@ module AmberGameKit::Relay
 
     # The registry a game's relay runs, from the settings the game registered
     # (`AmberGameKit::Relay.register_settings`) and its message kinds. Raises
-    # `SettingsRefused` when Amber's WebSocket message limit cannot carry a
-    # `party_copy`.
+    # `SettingsRefused` when no `server.secret_key_base` is configured, or
+    # when Amber's WebSocket message limit cannot carry a `party_copy`.
     def self.from_amber_settings(list_of_game_kinds : Array(MessageKind) = [] of MessageKind) : self
       settings = Amber.settings
+      # With no configured secret, Amber answers a random one for this
+      # process; tokens keyed from it would not outlive a restart.
+      unless settings.has_a_configured_secret_key_base?
+        raise SettingsRefused.new("server.secret_key_base is not set: seat and reopen tokens are keyed from it and must outlive a restart")
+      end
       game_limits = settings.custom(:game_limits, GameLimits)
       message_kind_set = MessageKindSet.for_game(game_limits, list_of_game_kinds)
       max_websocket_message_bytes = settings.params.max_websocket_message_bytes

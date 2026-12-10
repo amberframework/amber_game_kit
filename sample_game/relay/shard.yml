@@ -19,6 +19,6 @@ targets:
 dependencies:
   amber:
     github: amberframework/amber
-    commit: 2ed335cb3b7eb8c482d367784f95821f6a1bb150 # v2.0.0-beta.20, on Beryl 0.2.10 and Mica 0.10.2
+    commit: 19ee27724652306fc28453f621a4110aaa3c56d1 # v2.0.0-beta.21, on Beryl 0.2.10 and Mica 0.10.3
   amber_game_kit:
     path: ../..
