@@ -31,6 +31,7 @@
 # that phones come back after a relay restart (design 5.4).
 require_relative "kit_tooling"
 require_relative "chrome_pipe"
+require_relative "owned_process_group"
 require "fileutils"
 require "time"
 
@@ -252,17 +253,21 @@ module AmberGameKit
 
       private
 
+      # The serve command runs in a process group this tool owns: it ends with
+      # the tool on every exit path, a KILL of the tool included.
       def start_serving(log_mode)
         log = File.open(File.join(@game_root, "build", "serve.log"), log_mode) rescue File::NULL
-        @pid = Process.spawn(*Array(@serve_command), chdir: @game_root, out: log, err: log, pgroup: true)
+        @serving = OwnedProcessGroup.start(Array(@serve_command), chdir: @game_root, out: log, err: log)
+        @pid = @serving.pid
         log.close if log.is_a?(File)
         wait_until_served
       end
 
+      # TERM to the serve command's whole group, then KILL after a grace.
       def stop_serving
-        return unless @pid
-        Process.kill("TERM", -@pid) rescue nil
-        Process.wait(@pid) rescue nil
+        return unless @serving
+        @serving.stop
+        @serving = nil
         @pid = nil
       end
 

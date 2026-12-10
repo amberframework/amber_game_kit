@@ -55,6 +55,7 @@ require_relative "allow_page_origin_on_relay"
 require_relative "chrome_pipe"
 require_relative "dev_server"
 require_relative "local_tls_relay"
+require_relative "owned_process_group"
 require_relative "fetch_wasm_toolchain"
 require "fileutils"
 require "json"
@@ -254,14 +255,14 @@ module AmberGameKit
                    end
         ENV["AMBER_GAME_KIT_CHROME_TRUSTED_SPKI"] = plan.chrome_trusted_spki
         relay_game_root = @run["page_listener"] == "plain" ? stage_game_root_allowing(page_url) : @game_root
-        relay_pid = start_relay(plan, relay_game_root)
+        relay = start_relay(plan, relay_game_root)
         begin
           wait_for_port(tls_port)
           wait_for_port(plain_port)
           play = play_two_phones(page_url, tls_port)
         ensure
           @list_of_phones.each(&:close)
-          stop_relay(relay_pid)
+          stop_relay(relay)
           FileUtils.rm_rf(staged_game_root)
         end
         @result = judge(page_url, tls_port, play)
@@ -309,18 +310,13 @@ module AmberGameKit
         )
         log_path = File.join(@out_dir, "relay-#{@run_name}.log")
         @output.puts("[#{@run_name}] relay on TLS #{plan.tls_port}, plain #{plan.plain_port}")
-        Process.spawn(environment, *@config.fetch("serve_command"), chdir: relay_game_root, pgroup: true,
-                                                                    out: [log_path, "w"], err: [:child, :out])
+        OwnedProcessGroup.start(@config.fetch("serve_command"), environment: environment, grace_seconds: 5, chdir: relay_game_root,
+                                                                 out: [log_path, "w"], err: [:child, :out])
       end
 
-      def stop_relay(relay_pid)
-        Process.kill("TERM", -relay_pid) rescue nil
-        50.times do
-          break if (Process.wait(relay_pid, Process::WNOHANG) rescue true)
-          sleep 0.1
-        end
-        Process.kill("KILL", -relay_pid) rescue nil
-        Process.wait(relay_pid) rescue nil
+      # TERM to the relay group, KILL after 5 s.
+      def stop_relay(relay)
+        relay.stop
       end
 
       def wait_for_port(port, timeout: 20)

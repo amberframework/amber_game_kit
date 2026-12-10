@@ -188,6 +188,8 @@ end
 
 # Review 4 (R4-2): the relay-restart step restarts the served game.
 describe AmberGameKit::Tooling::ServeGameWhileRunning do
+  include ToolingSpecHelper
+
   before do
     @dir = Dir.mktmpdir
     FileUtils.mkdir_p(File.join(@dir, "build"))
@@ -208,6 +210,38 @@ describe AmberGameKit::Tooling::ServeGameWhileRunning do
     assert_same server, yielded
     assert_equal ["started"] * 2, File.readlines(File.join(@dir, "starts.txt"), chomp: true)
     assert_nil server.instance_variable_get(:@pid)
+  end
+
+  # December 2026: relays a playtest or soak started under --serve outlived
+  # their cluster-pool jobs on m4-mini-01 and m4-mini-02 and held their ports.
+  it "stops a serve command that ignores TERM, with KILL after the grace" do
+    mark = rand(70_000..99_999)
+    serve_command = ["/usr/bin/ruby", "-e", "trap('TERM', 'IGNORE'); exec('/bin/sleep', '#{mark}')"]
+    server = AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: @dir, serve_command: serve_command, url: "file://#{@dir}/index.html")
+    stopping = Thread.new { server.perform { sleep 0.5 } }
+    assert stopping.join(20), "the serve command was still being waited for 20 s after the run ended"
+    assert_empty pids_running_sleep(mark)
+  end
+
+  it "stops the serve command when the tool itself is killed (KILL runs no ensure)" do
+    mark = rand(70_000..99_999)
+    tool = <<~RUBY
+      require #{File.expand_path("../playtest", __dir__).inspect}
+      AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: #{@dir.inspect},
+        serve_command: ["/bin/sh", "-c", "exec /bin/sleep #{mark}"], url: "file://#{@dir}/index.html").perform do
+        puts "serving"
+        STDOUT.flush
+        sleep 600
+      end
+    RUBY
+    IO.popen([RbConfig.ruby, "-e", tool]) do |io|
+      assert_equal "serving", io.gets.to_s.chomp
+      refute_empty pids_running_sleep(mark)
+      Process.kill("KILL", io.pid)
+    end
+    deadline = Time.now + 15
+    sleep 0.2 while pids_running_sleep(mark).any? && Time.now < deadline
+    assert_empty pids_running_sleep(mark), "the serve command outlived the killed tool"
   end
 
   it "lets steps restart the relay only under --serve" do
