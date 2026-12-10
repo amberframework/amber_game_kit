@@ -7,6 +7,7 @@
 # 31"). RFC 5915 §3 asks for the full width, ceiling(log2(n)/8) = 32 bytes;
 # these helpers left-pad the scalar to that width.
 require "openssl"
+require "securerandom"
 
 module AmberGameKit
   module Tooling
@@ -38,10 +39,26 @@ module AmberGameKit
         "-----BEGIN #{label}-----\n#{body}\n-----END #{label}-----\n"
       end
 
-      # Writes *key* to *path*, readable by its owner only.
+      # Writes *key* to *path*, readable by its owner only. The key goes to a
+      # new file in the same directory, created with mode 0600, flushed to
+      # disk and then renamed over *path*, so a crash or a full disk leaves
+      # either the old file or the new one, never a half-written key (losing
+      # authority.key would mean trusting a new authority on every phone).
       def self.write(path, key)
-        File.write(path, pem(key))
-        File.chmod(0o600, path)
+        text = pem(key)
+        temporary_path = File.join(File.dirname(path), ".#{File.basename(path)}.#{Process.pid}.#{SecureRandom.hex(8)}.tmp")
+        begin
+          File.open(temporary_path, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+            file.write(text)
+            file.flush
+            file.fsync
+          end
+          File.rename(temporary_path, path)
+        rescue StandardError
+          File.unlink(temporary_path) if File.exist?(temporary_path)
+          raise
+        end
+        sync_directory(File.dirname(path))
         path
       end
 
@@ -59,9 +76,15 @@ module AmberGameKit
       # Rewrites the key file at *path* with a 32-byte scalar when it holds a
       # shorter one; the key itself, and so every certificate for it, stays
       # the same. Returns the key.
+      #
+      # A saved key on another curve (P-384, say) is refused with an
+      # ArgumentError, where earlier kits loaded it: Beryl reads only
+      # P-256, so such a key could never serve the relay.
       def self.rewrite_to_full_width(path)
         text = File.read(path)
         key = OpenSSL::PKey::EC.new(text)
+        curve_name = key.group.curve_name
+        raise ArgumentError, "#{path} is not a P-256 key (#{curve_name})" unless curve_name == CURVE_NAME
         write(path, key) unless full_width?(text)
         key
       end
@@ -70,6 +93,15 @@ module AmberGameKit
         text[/-----BEGIN [A-Z ]*PRIVATE KEY-----(.*?)-----END/m, 1].to_s.unpack1("m")
       end
       private_class_method :pem_body
+
+      # Flushes the directory entry, so the rename itself survives a crash.
+      def self.sync_directory(directory)
+        File.open(directory, File::RDONLY) { |handle| handle.fsync }
+      rescue SystemCallError
+        # A file system that cannot sync a directory still holds a whole key.
+        nil
+      end
+      private_class_method :sync_directory
     end
   end
 end

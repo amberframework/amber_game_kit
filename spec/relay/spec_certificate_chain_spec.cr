@@ -56,6 +56,8 @@ describe SpecCertificateChain do
     reread = SpecCertificateChainSpec.p256_key(pem)
     reread.to_slice.should eq(SpecCertificateChainSpec::FULL_WIDTH_SCALAR)
     reread.public_key.should eq(key.public_key)
+    # The wipe after writing reaches only the copies, never the caller's key.
+    key.to_slice.should eq(SpecCertificateChainSpec::FULL_WIDTH_SCALAR)
     SpecCertificateChainSpec.openssl_reads?(pem, directory).should be_true
   end
 

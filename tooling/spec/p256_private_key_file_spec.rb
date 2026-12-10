@@ -1,4 +1,5 @@
 require_relative "spec_helper"
+require "minitest/mock"
 require_relative "../p256_private_key_file"
 require_relative "../dev_server"
 
@@ -9,6 +10,8 @@ module P256KeySpec
   GROUP = OpenSSL::PKey::EC::Group.new("prime256v1")
   # A scalar whose first byte is zero: 0x00 then 31 bytes of 0x5a.
   LEADING_ZERO_SCALAR_HEX = "00" + "5a" * 31
+  # A second leading-zero scalar, for a second saved key: 0x00 then 31 bytes of 0x3c.
+  OTHER_LEADING_ZERO_SCALAR_HEX = "00" + "3c" * 31
   # A scalar whose first byte is not zero: 32 bytes of 0x7b.
   FULL_WIDTH_SCALAR_HEX = "7b" * 32
 
@@ -92,20 +95,82 @@ describe "P256PrivateKeyFile" do
     end
   end
 
-  it "replaces a dev server key saved 31 bytes long and keeps its certificates" do
+  it "rewrites dev server keys saved 31 bytes long and keeps the certificates issued for them" do
     directory = File.join(@dir, "dev_certs")
-    first = AmberGameKit::Tooling::PrepareDevCertificates.new(directory: directory, list_of_addresses: ["127.0.0.1"]).perform
-    server_key_path = File.join(directory, "server.key")
+    FileUtils.mkdir_p(directory, mode: 0o700)
     authority_key_path = File.join(directory, "authority.key")
-    assert AmberGameKit::Tooling::P256PrivateKeyFile.full_width?(File.read(server_key_path))
-    # A server key saved 31 bytes long by an earlier kit.
-    File.write(server_key_path, P256KeySpec.minimal_pem(P256KeySpec::LEADING_ZERO_SCALAR_HEX))
-    authority_text = File.read(authority_key_path)
+    server_key_path = File.join(directory, "server.key")
+    short_authority_text = P256KeySpec.minimal_pem(P256KeySpec::LEADING_ZERO_SCALAR_HEX)
+    short_server_text = P256KeySpec.minimal_pem(P256KeySpec::OTHER_LEADING_ZERO_SCALAR_HEX)
+    # Both keys saved 31 bytes long by an earlier kit, before its certificates were made.
+    write_file(authority_key_path, short_authority_text)
+    write_file(server_key_path, short_server_text)
+    first = AmberGameKit::Tooling::PrepareDevCertificates.new(directory: directory, list_of_addresses: ["127.0.0.1"]).perform
+    # The earlier kit kept writing them short, so the next run finds short keys beside saved certificates.
+    write_file(authority_key_path, short_authority_text)
+    write_file(server_key_path, short_server_text)
 
     second = AmberGameKit::Tooling::PrepareDevCertificates.new(directory: directory, list_of_addresses: ["127.0.0.1"]).perform
-    assert_equal 32, P256KeySpec.scalar_bytes(File.read(server_key_path)).bytesize
-    assert_equal OpenSSL::BN.new(P256KeySpec::LEADING_ZERO_SCALAR_HEX, 16), second.server_key.private_key
-    assert_equal authority_text, File.read(authority_key_path)
+    [[authority_key_path, P256KeySpec::LEADING_ZERO_SCALAR_HEX], [server_key_path, P256KeySpec::OTHER_LEADING_ZERO_SCALAR_HEX]].each do |path, scalar_hex|
+      assert_equal scalar_hex, P256KeySpec.scalar_bytes(File.read(path)).unpack1("H*")
+      assert_equal "600", format("%o", File.stat(path).mode & 0o777)
+    end
+    assert_equal OpenSSL::BN.new(P256KeySpec::OTHER_LEADING_ZERO_SCALAR_HEX, 16), second.server_key.private_key
     assert_equal first.authority_certificate.to_pem, second.authority_certificate.to_pem
+    assert_equal first.server_certificate.to_pem, second.server_certificate.to_pem
+    assert second.server_certificate.check_private_key(second.server_key)
+    assert second.server_certificate.verify(second.authority_certificate.public_key)
+    assert second.authority_certificate.check_private_key(OpenSSL::PKey::EC.new(File.read(authority_key_path)))
+  end
+
+  it "refuses a key that is not P-256" do
+    key = OpenSSL::PKey::EC.generate("secp384r1")
+    error = assert_raises(ArgumentError) { AmberGameKit::Tooling::P256PrivateKeyFile.der(key) }
+    assert_equal "not a P-256 key (secp384r1)", error.message
+    assert_raises(ArgumentError) { AmberGameKit::Tooling::P256PrivateKeyFile.pem(key) }
+  end
+
+  it "refuses a saved key that is not P-256 and leaves the file as it was" do
+    text = OpenSSL::PKey::EC.generate("secp384r1").to_pem
+    path = write_file(File.join(@dir, "p384.key"), text)
+    error = assert_raises(ArgumentError) { AmberGameKit::Tooling::P256PrivateKeyFile.rewrite_to_full_width(path) }
+    assert_equal "#{path} is not a P-256 key (secp384r1)", error.message
+    assert_equal text, File.read(path)
+    assert_equal ["p384.key"], Dir.children(@dir)
+  end
+
+  it "is not full width for text that is not a key" do
+    refute AmberGameKit::Tooling::P256PrivateKeyFile.full_width?("")
+    certificates = AmberGameKit::Tooling::PrepareDevCertificates.new(directory: File.join(@dir, "certs"), list_of_addresses: ["127.0.0.1"]).perform
+    refute AmberGameKit::Tooling::P256PrivateKeyFile.full_width?(certificates.authority_certificate.to_pem)
+    refute AmberGameKit::Tooling::P256PrivateKeyFile.full_width?(AmberGameKit::Tooling::P256PrivateKeyFile.pem_block("not der", "EC PRIVATE KEY"))
+  end
+
+  it "replaces a key file whole, readable by its owner only, and leaves no temporary file" do
+    path = write_file(File.join(@dir, "server.key"), "old contents\n")
+    File.chmod(0o644, path)
+    key = P256KeySpec.key(P256KeySpec::FULL_WIDTH_SCALAR_HEX)
+    AmberGameKit::Tooling::P256PrivateKeyFile.write(path, key)
+    assert_equal AmberGameKit::Tooling::P256PrivateKeyFile.pem(key), File.read(path)
+    assert_equal "600", format("%o", File.stat(path).mode & 0o777)
+    assert_equal ["server.key"], Dir.children(@dir)
+  end
+
+  it "keeps the saved key whole when writing the new one fails" do
+    path = write_file(File.join(@dir, "authority.key"), "saved key\n")
+    key = P256KeySpec.key(P256KeySpec::FULL_WIDTH_SCALAR_HEX)
+    real_open = File.method(:open)
+    # The disk fills after the temporary file is created.
+    failing_open = lambda do |*arguments, &block|
+      real_open.call(*arguments) do |file|
+        file.define_singleton_method(:write) { |*| raise Errno::ENOSPC }
+        block.call(file)
+      end
+    end
+    File.stub(:open, failing_open) do
+      assert_raises(Errno::ENOSPC) { AmberGameKit::Tooling::P256PrivateKeyFile.write(path, key) }
+    end
+    assert_equal "saved key\n", File.read(path)
+    assert_equal ["authority.key"], Dir.children(@dir)
   end
 end
