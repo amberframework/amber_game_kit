@@ -1,6 +1,7 @@
 require_relative "spec_helper"
 require_relative "../owned_process_group"
 require "rbconfig"
+require "timeout"
 
 describe AmberGameKit::Tooling::OwnedProcessGroup do
   include ToolingSpecHelper
@@ -180,6 +181,38 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
       refute alive?(relay.instance_variable_get(:@watcher_pid))
       assert_equal 0, relay.status.exitstatus
       assert_equal AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_STOOD_DOWN, relay.watcher_status.exitstatus
+    end
+
+    it "exits with its own status, and signals nothing, when its lifeline ends after the group is already gone" do
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", "exit 0"])
+      Process.wait(relay.pid) # the command ended and is reaped: its group is gone
+      relay.instance_variable_get(:@lifeline_write).close # as when the owner dies
+      _, watcher_status = Process.wait2(relay.instance_variable_get(:@watcher_pid))
+      assert_equal AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_FOUND_THE_GROUP_GONE, watcher_status.exitstatus
+    end
+
+    it "KILLs and reaps a watcher that does not exit within WATCHER_STOP_SECONDS of the stand-down byte" do
+      # Stated here, not read from the constant, so a changed bound fails this spec.
+      bound = 2
+      assert_equal bound, AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_STOP_SECONDS
+      mark = rand(70_000..99_999)
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sleep", mark.to_s], grace_seconds: 0.5)
+      watcher_pid = relay.instance_variable_get(:@watcher_pid)
+      Process.kill("STOP", watcher_pid) # a watcher that cannot read its byte
+      started = Time.now
+      # A stop with no working bound fails here instead of hanging the suite.
+      Timeout.timeout(10) { relay.stop }
+      took = Time.now - started
+      assert_operator took, :>=, bound
+      assert_operator took, :<, bound + 0.5
+      assert_equal 9, relay.watcher_status.termsig
+      assert_empty pids_running_sleep(mark)
+    ensure
+      if watcher_pid
+        Process.kill("KILL", watcher_pid) rescue nil
+        Process.wait(watcher_pid) rescue nil
+      end
+      Process.kill("KILL", -relay.pid) rescue nil if relay
     end
 
     it "stands down on the byte alone, while another process still holds the lifeline open" do
