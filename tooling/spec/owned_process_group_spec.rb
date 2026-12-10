@@ -188,8 +188,10 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
       assert_empty pids_running_sleep(mark)
     ensure
       if relay
-        Process.kill("KILL", -relay.pid) rescue nil unless watcher_status
-        Process.wait(relay.pid) rescue nil
+        # The leader is not reaped yet, so its pid and group id are still this spec's: a KILL
+        # here reaches only what the watcher left running, then the reap is bounded.
+        Process.kill("KILL", -relay.pid) rescue nil
+        Timeout.timeout(5) { Process.wait(relay.pid) } rescue nil
       end
     end
 
