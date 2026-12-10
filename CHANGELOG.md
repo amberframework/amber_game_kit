@@ -2,6 +2,12 @@
 
 Earlier releases are described in their [release notes](https://github.com/amberframework/amber_game_kit/releases).
 
+## Unreleased
+
+### Fixed
+
+- The kit writes every P-256 private key with a 32-byte scalar, so Beryl reads it: `dev_server.rb` (the local TLS relay key of guide step 8), the relay load runner's Beryl key and the spec certificate chain. The macOS openssl wrote about 1 key in 250 with 31 bytes. `dev_server.rb` rewrites a saved 31-byte key at 32 bytes; the key, and the certificates for it, stay the same.
+
 ## 0.1.3
 
 We recommend that every game update.
