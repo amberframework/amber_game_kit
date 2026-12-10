@@ -7,6 +7,7 @@ Earlier releases are described in their [release notes](https://github.com/amber
 ### Fixed
 
 - The kit writes every P-256 private key with a 32-byte scalar, so Beryl reads it: `dev_server.rb` (the local TLS relay key of guide step 8), the relay load runner's Beryl key and the spec certificate chain. The macOS openssl wrote about 1 key in 250 with 31 bytes. `dev_server.rb` rewrites a saved 31-byte key at 32 bytes; the key, and the certificates for it, stay the same.
+- The relay a tool starts now ends with that tool on every exit path: a finished or failed run, Ctrl-C, TERM, and a tool killed outright (KILL, a crash, a cluster-pool job stopped from outside). This covers `playtest.rb --serve`, `tap_soak.rb --serve`, `dev_server.rb --relay`, `local_tls_relay.rb` and `web_socket_transport_check.rb`. Relays had outlived their jobs on build Macs and held their ports. A relay that ignores TERM is now stopped with KILL after a grace, where the tool used to wait for it forever: 10 s for the serve path, `dev_server.rb --relay` and `local_tls_relay.rb` (on Ctrl-C or TERM too), 5 s for `web_socket_transport_check.rb`. Game tools that start a server of their own can use `tooling/owned_process_group.rb`.
 
 ## 0.1.3
 

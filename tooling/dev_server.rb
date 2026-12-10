@@ -14,6 +14,7 @@
 require_relative "kit_tooling"
 require_relative "qr_code"
 require_relative "p256_private_key_file"
+require_relative "owned_process_group"
 require "fileutils"
 require "openssl"
 require "socket"
@@ -161,10 +162,10 @@ if $PROGRAM_NAME == __FILE__
       File.binwrite(File.join(game_root, "build", "dev_server", "phone_link.png"), qr.png)
       puts AmberGameKit::Tooling.phone_guide(link, certificates.authority_path), "", qr.terminal_text, ""
     end
-    relay_pid = nil
+    relay = nil
     if AmberGameKit::Tooling.take_flag?(arguments, "--relay")
       raise AmberGameKit::Tooling::Refusal, "config/tooling.json has no serve_command" if Array(config["serve_command"]).empty?
-      relay_pid = Process.spawn(*config["serve_command"], chdir: game_root, pgroup: true)
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(config["serve_command"], chdir: game_root)
     end
     server = AmberGameKit::Tooling.dev_https_server(web_dir: File.join(game_root, "web"), game: game, port: port, certificates: certificates)
     trap("INT") { server.shutdown }
@@ -173,10 +174,7 @@ if $PROGRAM_NAME == __FILE__
     begin
       server.start
     ensure
-      if relay_pid
-        Process.kill("TERM", -relay_pid) rescue nil
-        Process.wait(relay_pid) rescue nil
-      end
+      relay.stop if relay
     end
   end
 end
