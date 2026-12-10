@@ -1,14 +1,47 @@
 require_relative "spec_helper"
 require_relative "../owned_process_group"
+require "rbconfig"
 
 describe AmberGameKit::Tooling::OwnedProcessGroup do
   include ToolingSpecHelper
 
+  # A command that ignores TERM (SIG_IGN survives exec), shown by ps as `/bin/sleep MARK`.
+  def term_ignoring_command(mark)
+    ["/usr/bin/ruby", "-e", "trap('TERM', 'IGNORE'); exec('/bin/sleep', '#{mark}')"]
+  end
+
+  def wait_for_sleep(mark)
+    deadline = Time.now + 5
+    sleep 0.05 while pids_running_sleep(mark).empty? && Time.now < deadline
+    refute_empty pids_running_sleep(mark), "/bin/sleep #{mark} never started"
+  end
+
+  def alive?(pid)
+    Process.kill(0, pid)
+    true
+  rescue Errno::ESRCH
+    false
+  end
+
+  # A Ruby owner in a child process that starts `command` with the given grace,
+  # prints "ready", then runs `then_code`.
+  def start_owner(command, grace_seconds, then_code)
+    owner = <<~RUBY
+      require #{File.expand_path("../owned_process_group", __dir__).inspect}
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(#{command.inspect}, grace_seconds: #{grace_seconds})
+      puts "ready"
+      STDOUT.flush
+      #{then_code}
+    RUBY
+    io = IO.popen([RbConfig.ruby, "-e", owner])
+    assert_equal "ready", io.gets.to_s.chomp
+    io
+  end
+
   it "stops the whole group, a child the wrapper shell started included" do
     child_mark, leader_mark = rand(70_000..84_999), rand(85_000..99_999)
     relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", "/bin/sleep #{child_mark} & exec /bin/sleep #{leader_mark}"])
-    deadline = Time.now + 5
-    sleep 0.05 while pids_running_sleep(child_mark).empty? && Time.now < deadline
+    wait_for_sleep(child_mark)
     assert relay.running?
     relay.stop
     refute relay.running?
@@ -17,7 +50,7 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
     relay.stop
   end
 
-  it "after the command ends by itself, ends what it left running in its group" do
+  it "after the command ends by itself, ends what it left running in its group and returns its status" do
     mark = rand(70_000..99_999)
     relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", "/bin/sleep #{mark} & sleep 0.3; exit 4"], grace_seconds: 2)
     status = relay.wait
@@ -30,10 +63,136 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
     # Its standard streams are /dev/null, so any pipe it holds would be the lifeline.
     relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", "exec /bin/sleep #{mark}"],
                                                            in: File::NULL, out: File::NULL, err: File::NULL)
-    sleep 0.5
-    refute_empty pids_running_sleep(mark)
+    wait_for_sleep(mark)
     lsof_output = IO.popen(["/usr/sbin/lsof", "-a", "-p", pids_running_sleep(mark).first.to_s, "-d", "0-20", "-Ft"], &:read)
     refute_includes lsof_output.lines.map(&:chomp), "tPIPE"
     relay.stop
+  end
+
+  describe "grace_seconds" do
+    it "accepts a positive number of seconds, fractions included" do
+      [0.5, 1, 10].each do |grace_seconds|
+        relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sleep", "30"], grace_seconds: grace_seconds)
+        assert_equal grace_seconds, relay.grace_seconds
+        relay.stop
+      end
+    end
+
+    it "refuses nil, zero, a negative number, text and infinity before starting anything" do
+      mark = rand(70_000..99_999)
+      [nil, 0, -1, "10", Float::INFINITY].each do |grace_seconds|
+        error = assert_raises(ArgumentError) do
+          AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sleep", mark.to_s], grace_seconds: grace_seconds)
+        end
+        assert_equal "grace_seconds must be a positive number of seconds, got #{grace_seconds.inspect}", error.message
+      end
+      assert_empty pids_running_sleep(mark)
+    end
+  end
+
+  describe "#stop at the grace (1 s)" do
+    it "lets a command whose TERM cleanup ends just inside the grace exit by itself, with its own status" do
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/usr/bin/ruby", "-e", "trap('TERM') { sleep 0.7; exit 7 }; sleep 60"],
+                                                             grace_seconds: 1)
+      sleep 0.4 # its TERM handler is set
+      started = Time.now
+      relay.stop
+      assert_operator Time.now - started, :<, 1.0
+      assert_equal 7, relay.status.exitstatus
+    end
+
+    it "sends KILL to a command that ignores TERM at the grace, not before" do
+      mark = rand(70_000..99_999)
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(term_ignoring_command(mark), grace_seconds: 1)
+      wait_for_sleep(mark)
+      alive_just_before_the_grace = nil
+      watcher = Thread.new do
+        sleep 0.8
+        alive_just_before_the_grace = pids_running_sleep(mark).any?
+      end
+      started = Time.now
+      relay.stop
+      took = Time.now - started
+      watcher.join
+      assert alive_just_before_the_grace, "KILL came before the grace"
+      assert_operator took, :>=, 1.0
+      assert_operator took, :<, 1.5
+      assert_equal 9, relay.status.termsig
+      assert_empty pids_running_sleep(mark)
+    end
+
+    it "waits for a relay slow to leave on a playtest restart, up to the grace" do
+      dir = Dir.mktmpdir
+      FileUtils.mkdir_p(File.join(dir, "build"))
+      File.write(File.join(dir, "index.html"), "ok")
+      serve_command = ["/usr/bin/ruby", "-e", "File.open('starts.txt', 'a') { |file| file.puts 'started' }; trap('TERM') { sleep 1; exit 0 }; sleep 60"]
+      require_relative "../playtest"
+      server = AmberGameKit::Tooling::ServeGameWhileRunning.new(game_root: dir, serve_command: serve_command, url: "file://#{dir}/index.html")
+      took = nil
+      server.perform do |serving|
+        sleep 0.4
+        started = Time.now
+        serving.restart
+        took = Time.now - started
+        sleep 0.4
+      end
+      assert_operator took, :>=, 1.0
+      assert_operator took, :<, 3.0
+      assert_equal ["started"] * 2, File.readlines(File.join(dir, "starts.txt"), chomp: true)
+    ensure
+      FileUtils.rm_rf(dir) if dir
+    end
+  end
+
+  describe "the lifeline" do
+    it "ends a TERM-ignoring relay at the grace after its owner is killed with KILL" do
+      mark = rand(70_000..99_999)
+      io = start_owner(term_ignoring_command(mark), 1, "sleep 600")
+      wait_for_sleep(mark)
+      Process.kill("KILL", io.pid)
+      Process.wait(io.pid)
+      killed_at = Time.now
+      sleep 0.6
+      refute_empty pids_running_sleep(mark), "the watcher sent KILL before the grace"
+      sleep 0.05 while pids_running_sleep(mark).any? && Time.now - killed_at < 3
+      assert_empty pids_running_sleep(mark)
+      assert_operator Time.now - killed_at, :<, 1.6
+    ensure
+      io&.close
+    end
+
+    it "stands down without signaling when its owner ends the group itself" do
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", "exit 0"])
+      sleep 0.2
+      refute relay.running?
+      refute alive?(relay.instance_variable_get(:@watcher_pid))
+      assert_equal 0, relay.status.exitstatus
+    end
+
+    it "stops the command again, and raises, when the watcher cannot start" do
+      mark = rand(70_000..99_999)
+      assert_raises(Errno::ENOENT) do
+        AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sleep", mark.to_s], watcher_command: ["/nonexistent/ruby"])
+      end
+      assert_empty pids_running_sleep(mark)
+    end
+  end
+
+  describe "#wait_or_stop_on" do
+    it "on TERM to the tool, ends a TERM-ignoring relay with KILL at the grace and returns" do
+      mark = rand(70_000..99_999)
+      io = start_owner(term_ignoring_command(mark), 1, "relay.wait_or_stop_on(%w[INT TERM]); puts 'returned'")
+      wait_for_sleep(mark)
+      started = Time.now
+      Process.kill("TERM", io.pid)
+      assert_equal "returned", io.gets.to_s.chomp
+      Process.wait(io.pid)
+      took = Time.now - started
+      assert_operator took, :>=, 1.0
+      assert_operator took, :<, 2.0
+      assert_empty pids_running_sleep(mark)
+    ensure
+      io&.close
+    end
   end
 end

@@ -21,6 +21,7 @@
 # anything. Ctrl-C (or TERM) stops the relay.
 require_relative "kit_tooling"
 require_relative "dev_server"
+require_relative "owned_process_group"
 require "base64"
 require "fileutils"
 require "json"
@@ -112,12 +113,8 @@ if $PROGRAM_NAME == __FILE__
     exit(0) if is_print_only
     raise AmberGameKit::Tooling::Refusal, "config/tooling.json has no serve_command" if Array(config["serve_command"]).empty?
     relay = AmberGameKit::Tooling::OwnedProcessGroup.start(config["serve_command"], environment: plan.relay_environment, chdir: game_root)
-    stop = lambda do |_signal|
-      Process.kill("TERM", -relay.pid) rescue nil
-    end
-    trap("INT", &stop)
-    trap("TERM", &stop)
-    status = relay.wait
-    exit(status.exitstatus || 1)
+    # Ctrl-C or TERM ends the relay's whole group: TERM, the 10 s grace, then KILL.
+    status = relay.wait_or_stop_on(%w[INT TERM])
+    exit((status && status.exitstatus) || 1)
   end
 end
