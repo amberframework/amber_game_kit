@@ -71,7 +71,7 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
 
   describe "grace_seconds" do
     it "accepts a positive number of seconds, fractions included" do
-      [0.5, 1, 10].each do |grace_seconds|
+      [0.5, Rational(1, 2), 1, 10].each do |grace_seconds|
         relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sleep", "30"], grace_seconds: grace_seconds)
         assert_equal grace_seconds, relay.grace_seconds
         relay.stop
@@ -152,13 +152,25 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
       Process.kill("KILL", io.pid)
       Process.wait(io.pid)
       killed_at = Time.now
-      sleep 0.6
-      refute_empty pids_running_sleep(mark), "the watcher sent KILL before the grace"
       sleep 0.05 while pids_running_sleep(mark).any? && Time.now - killed_at < 3
+      gone_after = Time.now - killed_at
       assert_empty pids_running_sleep(mark)
-      assert_operator Time.now - killed_at, :<, 1.6
+      # The watcher saw its lifeline end a moment before Process.wait returned here.
+      assert_operator gone_after, :>=, 0.9, "the watcher sent KILL before the grace"
+      assert_operator gone_after, :<, 1.6
     ensure
       io&.close
+    end
+
+    it "ends the group, and exits with its own status, when its lifeline ends without the stand-down byte" do
+      mark = rand(70_000..99_999)
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(term_ignoring_command(mark), grace_seconds: 0.5)
+      wait_for_sleep(mark)
+      relay.instance_variable_get(:@lifeline_write).close # as when the owner dies
+      _, watcher_status = Process.wait2(relay.instance_variable_get(:@watcher_pid))
+      assert_equal AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_ENDED_THE_GROUP, watcher_status.exitstatus
+      assert_empty pids_running_sleep(mark)
+      Process.wait(relay.pid)
     end
 
     it "stands down without signaling when its owner ends the group itself" do
@@ -167,6 +179,23 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
       refute relay.running?
       refute alive?(relay.instance_variable_get(:@watcher_pid))
       assert_equal 0, relay.status.exitstatus
+      assert_equal AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_STOOD_DOWN, relay.watcher_status.exitstatus
+    end
+
+    it "stands down on the byte alone, while another process still holds the lifeline open" do
+      mark = rand(70_000..99_999)
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sleep", mark.to_s], grace_seconds: 0.5)
+      # A copy of the write end in a forked child keeps the lifeline from reaching end-of-file.
+      holder = fork { sleep 30 }
+      started = Time.now
+      relay.stop
+      assert_operator Time.now - started, :<, 1.0
+      assert_equal AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_STOOD_DOWN, relay.watcher_status.exitstatus
+    ensure
+      if holder
+        Process.kill("KILL", holder) rescue nil
+        Process.wait(holder) rescue nil
+      end
     end
 
     it "stops the command again, and raises, when the watcher cannot start" do

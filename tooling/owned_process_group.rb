@@ -28,11 +28,18 @@ module AmberGameKit
       WATCHER_START_SECONDS = 5
       # The byte that tells the watcher its owner ended the group itself.
       STAND_DOWN = "S"
+      # Seconds stop waits for the watcher to exit after the stand-down byte.
+      WATCHER_STOP_SECONDS = 2
+      # The watcher's exit statuses: stood down by its owner; found its owner gone
+      # and the group already ended; found its owner gone and ended the group.
+      WATCHER_STOOD_DOWN = 0
+      WATCHER_FOUND_THE_GROUP_GONE = 4
+      WATCHER_ENDED_THE_GROUP = 3
 
-      # Says it is ready, waits for its owner to end (standard input), then, unless
-      # the owner stood it down, stops the group named by ARGV[0]: TERM, up to
-      # ARGV[1] seconds, KILL.
-      LIFELINE_WATCHER = <<~'RUBY'
+      # Says it is ready, waits for one byte from its owner (standard input), then,
+      # unless that byte is the stand-down byte, stops the group named by ARGV[0]:
+      # TERM, up to ARGV[1] seconds, KILL.
+      LIFELINE_WATCHER = <<~RUBY
         group, grace = Integer(ARGV[0]), Float(ARGV[1])
         trap("INT", "IGNORE")
         trap("HUP", "IGNORE")
@@ -40,11 +47,11 @@ module AmberGameKit
         STDOUT.write("R")
         STDOUT.close
         received = begin
-          STDIN.read.to_s
+          STDIN.read(1)
         rescue StandardError
-          ""
+          nil
         end
-        exit 0 if received.include?("S")
+        exit #{WATCHER_STOOD_DOWN} if received == "#{STAND_DOWN}"
         alive = lambda do
           begin
             Process.kill(0, -group)
@@ -55,16 +62,19 @@ module AmberGameKit
             true
           end
         end
-        exit 0 unless alive.call
+        exit #{WATCHER_FOUND_THE_GROUP_GONE} unless alive.call
         Process.kill("TERM", -group) rescue nil
         deadline = Time.now + grace
         sleep 0.05 while alive.call && Time.now < deadline
         Process.kill("KILL", -group) rescue nil
+        exit #{WATCHER_ENDED_THE_GROUP}
       RUBY
 
       attr_reader :pid, :grace_seconds
       # The command's Process::Status once it has been reaped, else nil.
       attr_reader :status
+      # The watcher's Process::Status once stop has reaped it, else nil.
+      attr_reader :watcher_status
 
       def self.start(command, environment: {}, grace_seconds: STOP_GRACE_SECONDS, **spawn_options)
         new(command, environment: environment, grace_seconds: grace_seconds, **spawn_options)
@@ -154,7 +164,7 @@ module AmberGameKit
         lifeline_read, @lifeline_write = IO.pipe
         ready_read, ready_write = IO.pipe
         begin
-          @watcher_pid = Process.spawn({}, *watcher_command, "-e", LIFELINE_WATCHER, @pid.to_s, @grace_seconds.to_s,
+          @watcher_pid = Process.spawn({}, *watcher_command, "-e", LIFELINE_WATCHER, @pid.to_s, @grace_seconds.to_f.to_s,
                                        in: lifeline_read, out: ready_write, err: File::NULL, pgroup: true,
                                        unsetenv_others: true)
         ensure
@@ -212,7 +222,21 @@ module AmberGameKit
         return if @lifeline_write.nil? || @lifeline_write.closed?
         @lifeline_write.write(STAND_DOWN) rescue nil
         @lifeline_write.close
-        Process.wait(@watcher_pid) rescue nil
+        deadline = Time.now + WATCHER_STOP_SECONDS
+        until (@watcher_status = reap_the_watcher) || Time.now >= deadline
+          sleep POLL_SECONDS
+        end
+        return if @watcher_status
+
+        Process.kill("KILL", @watcher_pid) rescue nil
+        @watcher_status = (Process.wait2(@watcher_pid).last rescue nil)
+      end
+
+      def reap_the_watcher
+        reaped_pid, status = Process.wait2(@watcher_pid, Process::WNOHANG)
+        reaped_pid && status
+      rescue Errno::ECHILD
+        nil
       end
     end
   end
