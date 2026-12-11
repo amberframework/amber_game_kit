@@ -7,6 +7,7 @@ Earlier releases are described in their [release notes](https://github.com/amber
 ### Fixed
 
 - The relay a tool starts now ends with that tool on every exit path: a finished or failed run, Ctrl-C, TERM, and a tool killed outright (KILL, a crash, a cluster-pool job stopped from outside). This covers `playtest.rb --serve`, `tap_soak.rb --serve`, `dev_server.rb --relay`, `local_tls_relay.rb` and `web_socket_transport_check.rb`. Relays had outlived their jobs on build Macs and held their ports. A relay that ignores TERM is now stopped with KILL after a grace, where the tool used to wait for it forever: 10 s for the serve path, `dev_server.rb --relay` and `local_tls_relay.rb` (on Ctrl-C or TERM too), 5 s for `web_socket_transport_check.rb`. Game tools that start a server of their own can use `tooling/owned_process_group.rb`.
+- `relay_load/run_capacity.rb` starts the relay again on a game whose production settings set `server.keep_alive_timeout_under_pressure_seconds` (the sample game and every new game since 0.1.3). It lifted `server.max_connections` to 0 and kept the under-pressure timeout, a pair Amber refuses at boot, so every capacity run stopped at "no answer from .../health". The relay home now sets the under-pressure timeout to 0 with the cap.
 
 ## 0.1.3
 

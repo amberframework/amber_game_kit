@@ -187,6 +187,27 @@ class RunCapacityExitStatusTest < Minitest::Test
     end
   end
 
+  # Amber refuses to boot when server.keep_alive_timeout_under_pressure_seconds
+  # is above 0 and server.max_connections is 0, so a relay home that lifts the
+  # cap must turn the under-pressure timeout off too. Checked against the
+  # sample game's own production.yml, which sets both.
+  def test_the_relay_home_from_the_sample_game_passes_amber_server_checks
+    sample_production = File.expand_path("../../../sample_game/relay/config/environments/production.yml", __dir__)
+    Dir.mktmpdir do |dir|
+      environments = File.join(dir, "config", "environments")
+      FileUtils.mkdir_p(environments)
+      FileUtils.cp(sample_production, File.join(environments, "production.yml"))
+      status, output, out_dir = RunCapacityTest.run_runner(dir, "pass", 1, [4])
+      assert_equal 0, status, output
+      written = YAML.safe_load(File.read(File.join(out_dir, "relay_home-test", "config", "environments", "production.yml")))
+      server = written.fetch("server")
+      assert_equal 0, server["max_connections"]
+      assert_equal 0, server["keep_alive_timeout_under_pressure_seconds"],
+                   "Amber refuses to boot: keep_alive_timeout_under_pressure_seconds needs server.max_connections above 0"
+      assert_equal 905, server["keep_alive_timeout_seconds"]
+    end
+  end
+
   def test_refuses_a_beryl_relay_path_that_is_not_an_executable_file
     Dir.mktmpdir do |dir|
       output, status = Open3.capture2e("/usr/bin/ruby", RunCapacityTest::RUNNER, "--beryl-relay", dir, "a", "b", "c", "d", "e", "f", "g")
