@@ -20,7 +20,10 @@
 # counts are lists, which an AMBER_* variable cannot set). The relay's
 # server.max_connections becomes 0 (no limit, as the relay ran before it had
 # one), so sockets past production's cap are measured, not left waiting in the
-# listen backlog. The runner writes them into <out_dir>/relay_home-<label>/config/environments/production.yml
+# listen backlog. server.keep_alive_timeout_under_pressure_seconds becomes 0
+# with it: the pressure it answers is 90% of that cap, and Amber refuses to
+# boot with it above 0 and no cap ("needs server.max_connections above 0").
+# The runner writes them into <out_dir>/relay_home-<label>/config/environments/production.yml
 # beside links to everything else in RELAY_DIR, and starts the relay there.
 # Every process it starts is stopped by its own pid when the run ends.
 #
@@ -138,6 +141,7 @@ def prepare_relay_home(relay_dir, out_dir, label)
   settings["game_limits"] = game_limits
   server = settings["server"] || {}
   server["max_connections"] = 0
+  server["keep_alive_timeout_under_pressure_seconds"] = 0
   settings["server"] = server
   shares = [0.10, 0.25, 0.50, 1.0]
   settings["game_cost"] = { "list_of_relay_only_shares" => shares,
