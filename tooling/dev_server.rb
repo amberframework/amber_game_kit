@@ -13,6 +13,7 @@
 # config/tooling.json serve_command and stops it on exit.
 require_relative "kit_tooling"
 require_relative "qr_code"
+require_relative "p256_private_key_file"
 require_relative "owned_process_group"
 require "fileutils"
 require "openssl"
@@ -48,10 +49,12 @@ module AmberGameKit
 
       def load_or_create_key(name)
         path = File.join(@directory, name)
-        return OpenSSL::PKey::EC.new(File.read(path)) if File.exist?(path)
-        key = OpenSSL::PKey::EC.new("prime256v1").tap(&:generate_key)
-        File.write(path, key.to_pem)
-        File.chmod(0o600, path)
+        # A key saved before the kit padded scalars may be 31 bytes, which
+        # Beryl refuses; it is rewritten at 32 bytes, so its certificates
+        # (and a phone's trust in the authority) still hold.
+        return P256PrivateKeyFile.rewrite_to_full_width(path) if File.exist?(path)
+        key = OpenSSL::PKey::EC.new(P256PrivateKeyFile::CURVE_NAME).tap(&:generate_key)
+        P256PrivateKeyFile.write(path, key)
         key
       end
 

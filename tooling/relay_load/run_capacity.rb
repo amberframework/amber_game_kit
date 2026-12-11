@@ -61,6 +61,7 @@ require "fileutils"
 require "json"
 require "yaml"
 require_relative "generator_reports"
+require_relative "../p256_private_key_file"
 
 list_of_modes = %w[direct caddy beryl]
 generator_count = 1
@@ -241,6 +242,8 @@ def make_test_certificate(out_dir)
   system("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
          "-keyout", key_file, "-out", cert_file, "-days", "2", "-subj", "/CN=127.0.0.1",
          "-addext", "subjectAltName=IP:127.0.0.1", err: File::NULL) or abort("openssl could not make the test certificate")
+  # LibreSSL's openssl can write the scalar 31 bytes long; Beryl reads 32 only.
+  AmberGameKit::Tooling::P256PrivateKeyFile.rewrite_to_full_width(key_file)
   [key_file, cert_file]
 end
 
