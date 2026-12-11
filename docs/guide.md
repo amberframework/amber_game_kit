@@ -7,16 +7,16 @@ From an empty folder to a game you and a friend play in the same room, using the
 
 ## 1. Get the kit at its release commit
 
-Every new game starts from the kit's `v0.1.3` release. A tag can be moved, so check out the tag, then check that its commit is the one the [v0.1.3 release notes](https://github.com/amberframework/amber_game_kit/releases/tag/v0.1.3) publish on their `Commit:` line, and **stop if it is not**: then the block prints `STOP` and leaves `kit_commit` empty, and step 2 refuses to run. The commit is written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
+Every new game starts from the kit's `v0.1.4` release. A tag can be moved, so check out the tag, then check that its commit is the one the [v0.1.4 release notes](https://github.com/amberframework/amber_game_kit/releases/tag/v0.1.4) publish on their `Commit:` line, and **stop if it is not**: then the block prints `STOP` and leaves `kit_commit` empty, and step 2 refuses to run. The commit is written below as `kit_commit`. Keep this shell open: the later steps use `kit_commit`.
 
 ```sh
 mkdir my_game
 cd my_game
 git clone https://github.com/amberframework/amber_game_kit.git ../amber_game_kit
-git -C ../amber_game_kit checkout --quiet v0.1.3
+git -C ../amber_game_kit checkout --quiet v0.1.4
 kit_commit="$(git -C ../amber_game_kit rev-parse HEAD)"
-release_commit="$(curl -fsSL https://api.github.com/repos/amberframework/amber_game_kit/releases/tags/v0.1.3 | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["body"].to_s[/^Commit: (\h{40})\s*$/, 1]')"
-if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo "v0.1.3 is $kit_commit, as the release notes publish"; else echo "STOP: v0.1.3 checked out $kit_commit, the release notes publish '$release_commit'"; kit_commit=""; fi
+release_commit="$(curl -fsSL https://api.github.com/repos/amberframework/amber_game_kit/releases/tags/v0.1.4 | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["body"].to_s[/^Commit: (\h{40})\s*$/, 1]')"
+if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo "v0.1.4 is $kit_commit, as the release notes publish"; else echo "STOP: v0.1.4 checked out $kit_commit, the release notes publish '$release_commit'"; kit_commit=""; fi
 ```
 
 ## 2. Install the pinned toolchain
@@ -25,7 +25,7 @@ The kit builds only with the exact tools in [`toolchain.lock.json`](../toolchain
 
 ```sh
 (
-  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.3 commit"; exit 1; }
+  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.4 commit"; exit 1; }
   cd ../amber_game_kit
   export HOMEBREW_NO_AUTO_UPDATE=1
   read_lock() { /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read("toolchain.lock.json")).dig(*ARGV)' "$@"; }
@@ -54,7 +54,7 @@ The sample game points at the kit by folder. Point both manifests at `kit_commit
 
 ```sh
 (
-  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.3 commit; the manifests are left as they are"; exit 1; }
+  [ -n "$kit_commit" ] || { echo "STOP: step 1 did not confirm the v0.1.4 commit; the manifests are left as they are"; exit 1; }
   KIT_COMMIT="$kit_commit" /usr/bin/ruby -i -pe 'sub(%r{^    path: \.\.(/\.\.)?$}, "    github: amberframework/amber_game_kit\n    commit: " + ENV.fetch("KIT_COMMIT"))' shard.yml relay/shard.yml
   rm shard.lock relay/shard.lock
   minecart install

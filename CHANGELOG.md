@@ -2,13 +2,25 @@
 
 Earlier releases are described in their [release notes](https://github.com/amberframework/amber_game_kit/releases).
 
-## Unreleased
+## 0.1.4 (2026-12-11)
+
+Patch release on Amber 2.0.0-beta.21 (`19ee2772`).
+
+### Changed
+
+- Pins `minecart` 2025.11.25.10 revision 7 to `amberframework/amber_cli` tap commit `3514efe` (rebuilt bottles) in `toolchain.lock.json`, `README.md` and `docs/guide.md` (#33).
 
 ### Fixed
 
-- The kit writes every P-256 private key with a 32-byte scalar, so Beryl reads it: `dev_server.rb` (the local TLS relay key of guide step 8), the relay load runner's Beryl key and the spec certificate chain. The macOS openssl wrote about 1 key in 250 with 31 bytes. `dev_server.rb` rewrites a saved 31-byte key at 32 bytes, through a new file renamed over the old one, so a crash leaves the saved key whole; the key, and the certificates for it, stay the same. A saved key on a curve other than P-256, which earlier kits loaded, is now refused with an ArgumentError, because Beryl reads only P-256 keys.
-- The relay a tool starts now ends with that tool on every exit path: a finished or failed run, Ctrl-C, TERM, and a tool killed outright (KILL, a crash, a cluster-pool job stopped from outside). This covers `playtest.rb --serve`, `tap_soak.rb --serve`, `dev_server.rb --relay`, `local_tls_relay.rb` and `web_socket_transport_check.rb`. Relays had outlived their jobs on build Macs and held their ports. A relay that ignores TERM is now stopped with KILL after a grace, where the tool used to wait for it forever: 10 s for the serve path, `dev_server.rb --relay` and `local_tls_relay.rb` (on Ctrl-C or TERM too), 5 s for `web_socket_transport_check.rb`. Game tools that start a server of their own can use `tooling/owned_process_group.rb`.
-- `relay_load/run_capacity.rb` starts the relay again on a game whose production settings set `server.keep_alive_timeout_under_pressure_seconds` (the sample game and every new game since 0.1.3). It lifted `server.max_connections` to 0 and kept the under-pressure timeout, a pair Amber refuses at boot, so every capacity run stopped at "no answer from .../health". The relay home now sets the under-pressure timeout to 0 with the cap.
+- The kit writes every P-256 private key with a 32-byte scalar, so Beryl reads it: `dev_server.rb` (the local TLS relay key of guide step 8), the relay load runner's Beryl key and the spec certificate chain. The macOS openssl wrote about 1 key in 250 with 31 bytes. `dev_server.rb` rewrites a saved 31-byte key at 32 bytes, through a new file renamed over the old one, so a crash leaves the saved key whole; the key, and the certificates for it, stay the same. A saved key on a curve other than P-256, which earlier kits loaded, is now refused with an ArgumentError, because Beryl reads only P-256 keys (#38).
+- The relay a tool starts now ends with that tool on every exit path: a finished or failed run, Ctrl-C, TERM, and a tool killed outright (KILL, a crash, a cluster-pool job stopped from outside). This covers `playtest.rb --serve`, `tap_soak.rb --serve`, `dev_server.rb --relay`, `local_tls_relay.rb` and `web_socket_transport_check.rb`. Relays had outlived their jobs on build Macs and held their ports. A relay that ignores TERM is now stopped with KILL after a grace, where the tool used to wait for it forever: 10 s for the serve path, `dev_server.rb --relay` and `local_tls_relay.rb` (on Ctrl-C or TERM too), 5 s for `web_socket_transport_check.rb`. Game tools that start a server of their own can use `tooling/owned_process_group.rb` (#34, #37).
+- `relay_load/run_capacity.rb` starts the relay again on a game whose production settings set `server.keep_alive_timeout_under_pressure_seconds` (the sample game and every new game since 0.1.3). It lifted `server.max_connections` to 0 and kept the under-pressure timeout, a pair Amber refuses at boot, so every capacity run stopped at "no answer from .../health". The relay home now sets the under-pressure timeout to 0 with the cap (#39).
+
+### Upgrading from 0.1.3
+
+1. Move the kit commit in `shard.yml` and `relay/shard.yml` to the 0.1.4 commit, run `minecart install` in the game's root and in `relay/`, and commit both lockfiles.
+2. If `verify_toolchain.rb` reports a `minecart` bottle mismatch, reinstall `minecart` from `amberframework/amber_cli` at tap commit `3514efe` (guide step 2).
+3. No `relay/config/environments/production.yml`, `relay/config/routes.cr` or Amber pin changes are needed from 0.1.3. Games on 0.1.2 or earlier follow the 0.1.3 upgrade notes below first (using the 0.1.4 kit commit).
 
 ## 0.1.3
 
