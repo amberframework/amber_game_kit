@@ -24,6 +24,21 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
     false
   end
 
+  # Reaps the watcher of `relay` and returns its status. It gets 10 s (its start
+  # allowance plus any grace these specs give, with room to spare); a watcher that
+  # hangs fails the spec with Timeout::Error and is KILLed and reaped.
+  def wait_for_the_watcher(relay)
+    watcher_pid = relay.instance_variable_get(:@watcher_pid)
+    watcher_status = nil
+    Timeout.timeout(10) { _, watcher_status = Process.wait2(watcher_pid) }
+    watcher_status
+  ensure
+    unless watcher_status
+      Process.kill("KILL", watcher_pid) rescue nil
+      Process.wait(watcher_pid) rescue nil
+    end
+  end
+
   # A Ruby owner in a child process that starts `command` with the given grace,
   # prints "ready", then runs `then_code`.
   def start_owner(command, grace_seconds, then_code)
@@ -168,10 +183,16 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
       relay = AmberGameKit::Tooling::OwnedProcessGroup.start(term_ignoring_command(mark), grace_seconds: 0.5)
       wait_for_sleep(mark)
       relay.instance_variable_get(:@lifeline_write).close # as when the owner dies
-      _, watcher_status = Process.wait2(relay.instance_variable_get(:@watcher_pid))
+      watcher_status = wait_for_the_watcher(relay)
       assert_equal AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_ENDED_THE_GROUP, watcher_status.exitstatus
       assert_empty pids_running_sleep(mark)
-      Process.wait(relay.pid)
+    ensure
+      if relay
+        # The leader is not reaped yet, so its pid and group id are still this spec's: a KILL
+        # here reaches only what the watcher left running, then the reap is bounded.
+        Process.kill("KILL", -relay.pid) rescue nil
+        Timeout.timeout(5) { Process.wait(relay.pid) } rescue nil
+      end
     end
 
     it "stands down without signaling when its owner ends the group itself" do
@@ -187,7 +208,7 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
       relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", "exit 0"])
       Process.wait(relay.pid) # the command ended and is reaped: its group is gone
       relay.instance_variable_get(:@lifeline_write).close # as when the owner dies
-      _, watcher_status = Process.wait2(relay.instance_variable_get(:@watcher_pid))
+      watcher_status = wait_for_the_watcher(relay)
       assert_equal AmberGameKit::Tooling::OwnedProcessGroup::WATCHER_FOUND_THE_GROUP_GONE, watcher_status.exitstatus
     end
 
@@ -208,11 +229,15 @@ describe AmberGameKit::Tooling::OwnedProcessGroup do
       assert_equal 9, relay.watcher_status.termsig
       assert_empty pids_running_sleep(mark)
     ensure
-      if watcher_pid
+      # Only ids stop has not already reaped (a freed id may belong to another process by now).
+      if watcher_pid && relay&.watcher_status.nil?
         Process.kill("KILL", watcher_pid) rescue nil
         Process.wait(watcher_pid) rescue nil
       end
-      Process.kill("KILL", -relay.pid) rescue nil if relay
+      if relay && relay.status.nil?
+        Process.kill("KILL", -relay.pid) rescue nil
+        Process.wait(relay.pid) rescue nil
+      end
     end
 
     it "stands down on the byte alone, while another process still holds the lifeline open" do
