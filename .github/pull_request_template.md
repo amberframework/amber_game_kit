@@ -1,10 +1,20 @@
-<!-- A person decides the merge. Keep every heading; write "None" under one that has nothing. The Contributor process check reads the Issue section. -->
+<!-- Keep each heading. Under Issue, give one reference per line. Maintainers with write access can request a reviewed exception as described in CONTRIBUTING.md. -->
 
 ## Issue
-Closes #<!-- number -->. <!-- An issue you claimed with /claim. For an issue with several items, write "Part of #N" and name the items. For a typo or a broken link, replace this line with: No issue: <why, in a few words> -->
+Closes #<!-- number -->
 
 ## What
 <!-- One to three sentences naming what this changes. -->
+
+## Scope
+<!-- State what behavior changes and where. -->
+
+## Files in reading order
+<!-- List each changed path and its purpose. -->
+
+## Boundaries
+| Input | Accepted edge | One step outside | Missing input | Expected result |
+|---|---|---|---|---|
 
 ## Why
 <!-- The problem and its evidence (failing spec, measurement, report), readable without opening the issue. -->

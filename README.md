@@ -20,7 +20,7 @@ Three free games run on this kit today. Open one on your phone, press <kbd>Invit
 |---|---|---|
 | **Grandpa's Woodshop** | Take over Grandpa's woodshop in Maple Square and make gifts for the neighbors, together. | [agentc.consulting/woodshop](https://agentc.consulting/woodshop/) |
 | **Amberverse Quest** | Head into the Legacy Depths with Amber, Grant, Gemma and Mo, befriend misconfigured monsters and face the N+1 Hydra, together. | [agentc.consulting/quest](https://agentc.consulting/quest/) |
-| **Pocket Rally** | A pocket-size game with the same invite link, QR code and device saves. | [agentc.consulting/rally](https://agentc.consulting/rally/) |
+| **Pocket Rally** | Hold Gas, steer around the track and honk at a friend. | [agentc.consulting/rally](https://agentc.consulting/rally/) |
 
 ## What it gives a game
 
@@ -71,7 +71,7 @@ crystal-alpha build src/relay.cr -o bin/relay
 ./bin/relay
 ```
 
-Open <http://127.0.0.1:4232/sample_game/>, press <kbd>Invite</kbd>, and open the join link in a second browser window. Walk with the arrow keys, flip the lamp with <kbd>Space</kbd>, and watch both windows.
+With the relay running, open `http://127.0.0.1:4232/sample_game/`, press <kbd>Invite</kbd>, and open the join link in a second browser window. Walk with the arrow keys, flip the lamp with <kbd>Space</kbd>, and watch both windows.
 
 > [!TIP]
 > Play it the way CI does: from `sample_game/`, `/usr/bin/ruby ../tooling/playtest.rb --game-root . --minutes 3 --runner local --serve`, then `/usr/bin/ruby ../tooling/budget_check.rb build/playtest/<run>.json` prints each measure against its budget.
@@ -154,7 +154,7 @@ Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`,
 | Tool | Pin | Checked by |
 |---|---|---|
 | crystal-alpha | 1.22.3-incremental-10 from `crimson-knight/agent-crystal` at `0f9253a` | bottle sha256, tap commit, `--version` |
-| minecart (shards-alpha) | 2025.11.25.10 (revision 7) from `amberframework/amber_cli` at `3514efe` | bottle sha256, tap commit, `--version` |
+| [Minecart](https://github.com/crimson-knight/shards) (shards-alpha) | 2025.11.25.10 (revision 7) from `amberframework/amber_cli` at `3514efe` | bottle sha256, tap commit, `--version` |
 | WASI SDK | 33.0+m, macOS arm64 | tarball sha256 |
 | wasm32 libraries | crystal-1.22.3-incremental-10 | tarball sha256 |
 | binaryen (wasm-opt) | 126 | tarball sha256 and `--version` |

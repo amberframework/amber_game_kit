@@ -1,6 +1,6 @@
 name: Performance budget miss
 description: A playtest or soak misses a budget measure.
-labels: ["performance"]
+labels: ["kind:optimization"]
 body:
   - type: dropdown
     id: measure
