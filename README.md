@@ -12,6 +12,16 @@
 
 The shared engine for co-op browser games built with Crystal and [Amber V2](https://github.com/amberframework/amber). A game brings its rules, maps, art and sound; the kit brings everything else a phone game in a browser needs.
 
+## Play the games built on it
+
+Three free games run on this kit today. Open one on your phone, press <kbd>Invite</kbd>, and send the link to a friend.
+
+| Game | What you do | Play |
+|---|---|---|
+| **Grandpa's Woodshop** | Take over Grandpa's woodshop in Maple Square and make gifts for the neighbors, together. | [agentc.consulting/woodshop](https://agentc.consulting/woodshop/) |
+| **Amberverse Quest** | Head into the Legacy Depths with Amber, Grant, Gemma and Mo, befriend misconfigured monsters and face the N+1 Hydra, together. | [agentc.consulting/quest](https://agentc.consulting/quest/) |
+| **Pocket Rally** | A pocket-size game with the same invite link, QR code and device saves. | [agentc.consulting/rally](https://agentc.consulting/rally/) |
+
 ## What it gives a game
 
 <picture>
@@ -193,7 +203,7 @@ Captured in headless Chrome at the reference phone size (390 x 844 CSS px, scale
 
 ## Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md): claim an issue with `/claim`, then open a pull request that links it. Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

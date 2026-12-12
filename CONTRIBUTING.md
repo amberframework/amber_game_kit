@@ -2,6 +2,15 @@
 
 Thanks for helping. A change is ready when its specs pass on the pinned toolchain and the sample game still meets its budget.
 
+## How a change starts
+
+This repository uses the same contributor process as [Amber](https://github.com/amberframework/amber/blob/v2-dev/.github/CONTRIBUTING.md). Follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
+
+1. Every change starts from an issue. Open one from a form when there is a defect or an agreed change. A typo or a broken link needs no issue: write `No issue: <why>` in the pull request description.
+2. Read the issue, every comment on it, and its linked pull requests. If someone has claimed it, pick another issue or ask whether they want help.
+3. Comment `/claim` on a line of its own. A workflow assigns you, adds the `claimed` label and replies. Comment `/release` when you stop.
+4. Open the pull request against `main` with `Closes #N` (or `Part of #N`) in its description. The **Contributor process** check fails until it links an issue that carries the `claimed` label and is assigned to the pull request's author. It runs on every pull request, and a person decides the merge.
+
 ## Set up
 
 Install the pinned toolchain with the first block of the [README quick start](README.md#quick-start), then from the kit root:
