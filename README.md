@@ -203,7 +203,7 @@ Captured in headless Chrome at the reference phone size (390 x 844 CSS px, scale
 
 ## Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md): claim an issue with `/claim`, then open a pull request that links it. Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) to get started. Ask to take an issue, then link it in your pull request. Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

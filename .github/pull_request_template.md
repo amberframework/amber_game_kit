@@ -1,4 +1,4 @@
-<!-- Keep each heading. Under Issue, give one reference per line. Maintainers with write access can request a reviewed exception as described in CONTRIBUTING.md. -->
+<!-- Keep each heading. Link the issue with Closes #N or Part of #N. For a typo or broken link, explain the correction after No issue: -->
 
 ## Issue
 Closes #<!-- number -->

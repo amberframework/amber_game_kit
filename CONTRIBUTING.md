@@ -6,16 +6,14 @@ Follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md) and [Amber’s contribu
 
 ## How a change starts
 
-1. Find or open an issue. Read the comments and linked pull requests to see who is working on it.
-2. Comment `/claim` on its own line. Wait for confirmation of your assignment and the `claimed` label. Retry the command if labeling was interrupted.
-3. Open a draft against `main`. Under a single `## Issue` heading, write `Closes #N` or `Part of #N` on a separate line for each issue. The check accepts one to ten distinct open issues in this repository. You must be the sole assignee of each, with the `claimed` label in place.
-4. If you stop, comment `/release` on its own line. Send one command per comment. A holder releases their own assignment. The last holder also drops the label. A maintainer with write access who is not a holder can release a reserved issue or clear its assignments. Retry an interrupted release.
+The shared workflow for issue claims and pull request checks is coming. Until it arrives, maintainers confirm assignments and review issue links manually.
 
-Every pull request runs the check. For a typo, broken link or initial rollout of this process, a maintainer with write access may request an exception under `## Issue` with `No issue:` followed by at least three words on the same line. The check verifies the author's repository permission and rejects mixed issue and exception declarations. A reviewer decides whether the reason applies before merging.
+1. Find or open an issue. Read the comments and linked pull requests. Ask to take the work and wait for a maintainer to confirm on the issue.
+2. Use a coding assistant to investigate the change and run the checks. Review the diff and results yourself before submitting.
+3. Check the issue again for overlapping work. Open a pull request against `main`. Under the Issue heading, use `Closes #N` for a complete fix or `Part of #N` for a partial change.
+4. If you stop, leave a comment so a maintainer can free the issue for someone else.
 
-The `Contributor process / claimed issue` status runs from the default branch. It refreshes after pull request edits and pushes, issue assignments, label changes, closure, reopening and claim commands. Comment `/recheck` on a line by itself on the pull request to retry. On the issue it refreshes all linked open pull requests. Commands run one at a time per issue with up to 100 waiting. If GitHub cancels a command when the queue fills, check the issue and submit it again.
-
-Run `node --test .github/contributor.test.cjs` from the root with Node.js to test the workflows against simulated GitHub responses. The board workflow adds new issues and pull requests to [Amber: open work](https://github.com/orgs/amberframework/projects/6) when a maintainer configures `AMBER_PROJECT_TOKEN` with project write access.
+For a typo or broken link, write `No issue:` and explain the correction.
 
 ## Set up
 
