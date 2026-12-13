@@ -2,6 +2,19 @@
 
 Thanks for helping. A change is ready when its specs pass on the pinned toolchain and the sample game still meets its budget.
 
+Follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md) and [Amber’s contributor process](https://github.com/amberframework/amber/blob/v2-dev/.github/CONTRIBUTING.md).
+
+## How a change starts
+
+The shared workflow for issue claims and pull request checks is coming. Until it arrives, maintainers confirm assignments and review issue links manually.
+
+1. Find or open an issue. Read the comments and linked pull requests. Ask to take the work and wait for a maintainer to confirm on the issue.
+2. Use a coding assistant to investigate the change and run the checks. Review the diff and results yourself before submitting.
+3. Check the issue again for overlapping work. Open a pull request against `main`. Under the Issue heading, use `Closes #N` for a complete fix or `Part of #N` for a partial change.
+4. If you stop, leave a comment so a maintainer can free the issue for someone else.
+
+For a typo or broken link, write `No issue:` and explain the correction.
+
 ## Set up
 
 Install the pinned toolchain with the first block of the [README quick start](README.md#quick-start), then from the kit root:
