@@ -21,7 +21,7 @@ if [ -n "$release_commit" ] && [ "$kit_commit" = "$release_commit" ]; then echo 
 
 ## 2. Install the pinned toolchain
 
-The development branch pins the following tools in [`toolchain.lock.json`](../toolchain.lock.json): crystal-alpha from `crimson-knight/agent-crystal` at tap commit `bdd8c29` (1.22.3-incremental-11), minecart from `amberframework/amber_cli` at `4ce433b` (2025.11.25.10, revision 8), and the Homebrew libraries both run with. For v0.1.4, use the versions from that release’s lock. Install the tools in the order the kit's CI uses, reading each pin from the lock of the commit you checked out:
+The development branch pins the following tools in [`toolchain.lock.json`](../toolchain.lock.json): crystal-alpha from `crimson-knight/agent-crystal` at tap commit `bdd8c29` (1.22.3-incremental-11), minecart from `amberframework/amber_cli` at `4ce433b` (2025.11.25.10, revision 8), and the Homebrew libraries both run with. For the tag you checked out in step 1, use the versions from its own lock. Install the tools in the order the kit's CI uses, reading each pin from the lock of the commit you checked out:
 
 ```sh
 (
