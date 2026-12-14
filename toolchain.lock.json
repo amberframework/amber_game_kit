@@ -1,29 +1,29 @@
 {
   "lock_version": 1,
-  "toolchain_version": "wasi-33.0m-crystal-1.22.3-incremental-10",
+  "toolchain_version": "wasi-33.0m-crystal-1.22.3-incremental-11",
   "toolchain_home": "~/.amber_game_kit/toolchain",
   "crystal_alpha": {
     "formula": "crimson-knight/agent-crystal/agent-crystal",
-    "tap_commit": "0f9253ae5b38c046ae06eebb09461812cb59d69a",
-    "version": "1.22.3-incremental-10",
-    "pkg_version": "1.22.3-incremental-10",
+    "tap_commit": "bdd8c299845d12081905f70615ce25641568e656",
+    "version": "1.22.3-incremental-11",
+    "pkg_version": "1.22.3-incremental-11",
     "version_line": "Crystal 1.22.3 (2026-11-13)",
     "bottle_sha256": {
-      "arm64_tahoe": "d5684f9c8784a02c3272aa88c5536c5d0711f0e3b4d34865b003f771536a68ee",
-      "arm64_linux": "dbca7399f55bd366668457c20dd8979d53479aba9ea76db300014d91ec642fc5",
-      "x86_64_linux": "07df945fd39a777dd93dfd3a1c514ea2f206ebd33d27cdfd3fe9d8367f57fb9e"
+      "arm64_tahoe": "30c244bcc204af3e43068be3c6cfc595cc72a64733de3045362ba5c145b36ad7",
+      "arm64_linux": "94ee2293ac352f0857c91df56074933941ba36dc10e4ddda4dd0451c6e049534",
+      "x86_64_linux": "9dd9c049ff5fc2016bf9c6d7c37a3ac673117fba5a0753e931402856232bc6bf"
     }
   },
   "minecart": {
     "formula": "amberframework/amber_cli/minecart",
-    "tap_commit": "3514efee814ac622976c8e722f364cc6566f9760",
+    "tap_commit": "4ce433bb47c855afa7a660e4e5f48b9ff5b4bc4e",
     "version": "2025.11.25.10",
-    "pkg_version": "2025.11.25.10_7",
+    "pkg_version": "2025.11.25.10_8",
     "version_line": "Minecart 2025.11.25.10 (2026-11-25)",
     "bottle_sha256": {
-      "arm64_tahoe": "fafaa4bfdbe110b69fb2fea802e2f773118267d3b98076d2a5b8d7a331c62470",
-      "arm64_linux": "236f664bd4fc6f26e260aadf0c831d65a9e6d845582a9096f4fce6d00774ebb4",
-      "x86_64_linux": "a291f64433bf83dc62047685331d695313f37e44ea23c08760261dd9bb9bc0fc"
+      "arm64_tahoe": "31c9f624ce91ef8b79d563c8153b8e5d75e22b08ea32607cc50661fbf7015ab1",
+      "arm64_linux": "5430d122d5bfc1987844b51706e8017360e38a7af648d945ab3334b515cd57ab",
+      "x86_64_linux": "f9c505c605a0e532b35bca1092d7e1fa9f7c870dbb008cd104d6dbfcd21628ba"
     },
     "refused_formula": "crimson-knight/tap/shards-alpha"
   },
@@ -101,10 +101,10 @@
     },
     {
       "name": "wasm32_libraries",
-      "version": "crystal-1.22.3-incremental-10",
+      "version": "crystal-1.22.3-incremental-11",
       "platform": "any",
-      "url": "https://github.com/amberframework/amber_game_kit/releases/download/toolchain-wasi-33.0m/wasm32-wasi-libs-crystal-1.22.3-incremental-10.tar.xz",
-      "sha256": "75f2675901008ac9c7b4cb442187a39452bd67eca695a3ded80e6c62fea35b82",
+      "url": "https://github.com/amberframework/amber_game_kit/releases/download/toolchain-wasi-33.0m/wasm32-wasi-libs-crystal-1.22.3-incremental-11.tar.xz",
+      "sha256": "6faf4af752f15b3f96e1b4d95159bac6ad129a00fec162c6008ff39ecca55abc",
       "top_folder": "wasm32-wasi-libs",
       "install_as": "wasm32-wasi-libs"
     },
