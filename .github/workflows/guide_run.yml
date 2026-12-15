@@ -1,10 +1,11 @@
 name: Guide run
 
 # Follows docs/guide.md from step 2 to step 8 on a clean hosted Mac, before a
-# release. Started by hand: from the Actions page once this file is on main,
-# or, for a release branch, by pushing its commit to a guide-run/ branch:
+# release. Started by hand (Actions > Guide run > Run workflow, or
+# gh workflow run guide_run.yml --ref <branch>), by pushing the release commit
+# to a release/ branch, or by a release tag:
 #
-#   git push origin release-X.Y.Z:refs/heads/guide-run/X.Y.Z
+#   git push origin release-X.Y.Z:refs/heads/release/X.Y.Z
 #
 # The upgrade job makes a game at v0.1.2 and upgrades it by CHANGELOG.md's
 # upgrade notes (.github/scripts/run_upgrade.sh).
@@ -15,7 +16,8 @@ name: Guide run
 on:
   workflow_dispatch:
   push:
-    branches: ["guide-run/**"]
+    branches: ["release/**"]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -23,6 +25,8 @@ permissions:
 jobs:
   guide:
     name: Guide steps 2 to 8
+    # macOS runs only at release time (tags, release/** branches, manual runs) until our own macOS test VMs take over.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/heads/release/')
     runs-on: macos-26
     timeout-minutes: 75
     env:
@@ -77,6 +81,8 @@ jobs:
 
   upgrade:
     name: Upgrade a v0.1.2 game by the release's upgrade notes
+    # macOS runs only at release time (tags, release/** branches, manual runs) until our own macOS test VMs take over.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/heads/release/')
     runs-on: macos-26
     timeout-minutes: 75
     env:

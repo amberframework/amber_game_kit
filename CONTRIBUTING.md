@@ -2,7 +2,7 @@
 
 Thanks for helping. A change is ready when its specs pass on the pinned toolchain and the sample game still meets its budget.
 
-Follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md) and [Amber’s contributor process](https://github.com/amberframework/amber/blob/v2-dev/.github/CONTRIBUTING.md).
+Follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md) and [Amber's contributor process](https://github.com/amberframework/amber/blob/v2-dev/.github/CONTRIBUTING.md).
 
 ## How a change starts
 
@@ -52,9 +52,9 @@ The release pull request sets `version:` in `shard.yml` and runs `ruby scripts/v
 
 Steps, in order:
 
-1. Release pull request: `version:` in `shard.yml`, `ruby scripts/version_references.rb write`, and a `CHANGELOG.md` section for the release with its upgrade notes. The changelog section is the source of the release notes. When Amber moves, update `supported_amber_version` and the end of `list_of_supported_amber_commits` in `toolchain.lock.json`, both `shard.yml` files and lockfiles, and the README's "Pinned toolchain" row.
-2. Guide run on the pull request's final commit: `git push origin release-X.Y.Z:refs/heads/guide-run/X.Y.Z` (`.github/workflows/guide_run.yml`). Read its summary for anything not covered.
-3. A fresh review, and green CI on the pull request, the 61-minute soak included. Merge with a merge commit.
+1. Run the macOS workflows manually on the release commit (`gh workflow run ci.yml -R amberframework/amber_game_kit --ref release-X.Y.Z` and `gh workflow run guide_run.yml -R amberframework/amber_game_kit --ref release-X.Y.Z`, or Actions > CI and Actions > Guide run > Run workflow; pushing the commit with `git push origin release-X.Y.Z:refs/heads/release/X.Y.Z` starts both) and wait for every macOS job to pass before tagging, the 61-minute soak included. Read the guide run's summary for anything not covered. Pull requests and default-branch pushes skip macOS until our own macOS test VMs take over. Run it again on the final commit whenever the release pull request changes.
+2. Release pull request: `version:` in `shard.yml`, `ruby scripts/version_references.rb write`, and a `CHANGELOG.md` section for the release with its upgrade notes. The changelog section is the source of the release notes. When Amber moves, update `supported_amber_version` and the end of `list_of_supported_amber_commits` in `toolchain.lock.json`, both `shard.yml` files and lockfiles, and the README's "Pinned toolchain" row.
+3. A fresh review, green CI on the pull request, and step 1's macOS runs green on the pull request's final commit. Merge with a merge commit.
 4. Tag and publish at once, because the guide names the new version from the merge on and its step 1 fails until the release exists:
    - `git tag -s vX.Y.Z <merge commit> -m "Amber Game Kit vX.Y.Z"`, signed with the AgentC Consulting key `239A2359DA411C878DE2C8C37C7636A83E58439F`. Check that `git show vX.Y.Z:shard.yml` says `version: X.Y.Z`.
    - The source tarball: `git archive --prefix=amber_game_kit-X.Y.Z/ vX.Y.Z | gzip -n -9 > amber_game_kit-X.Y.Z.tar.gz`.
