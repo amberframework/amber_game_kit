@@ -367,6 +367,146 @@ describe Registry do
     end
   end
 
+  # kit#8 items 2 and 3: the active-game cap counts a room while it has a
+  # live socket, and a TV-only room gives its slot back with the room.
+  describe "the active-game cap" do
+    it "admits a host back to a room whose only TV socket closed before its release, at the cap" do
+      registry = spec_registry(GameLimits.new(max_active_games: 1))
+      code, phones = open_room_with_guests(registry, 0)
+      host_welcome = welcome_of(phones[0][1])
+      tv = watch_with_tv(registry, code)
+      registry.release(phones[0][0])
+      registry.active_game_count.should eq(1)
+      tv[0].close
+      # Closed but not released yet: the room holds no live socket.
+      registry.active_game_count.should eq(0)
+      returned, returned_io = memory_socket
+      registry.handle(Envelope.new("open", code, "host", world_identifier: "world-1", reopen_token: host_welcome.reopen_token,
+        seat_token: host_welcome.seat_token), returned)
+      welcome_of(returned_io).role.should eq("host")
+      registry.active_game_count.should eq(1)
+    end
+
+    it "admits a host back to a room whose only seat's socket closed before its release, at the cap" do
+      registry = spec_registry(GameLimits.new(max_active_games: 1))
+      code, phones = open_room_with_guests(registry, 0)
+      host_welcome = welcome_of(phones[0][1])
+      phones[0][0].close
+      registry.active_game_count.should eq(0)
+      returned, returned_io = memory_socket
+      registry.handle(Envelope.new("open", code, "host", world_identifier: "world-1", reopen_token: host_welcome.reopen_token,
+        seat_token: host_welcome.seat_token), returned)
+      welcome_of(returned_io).role.should eq("host")
+      registry.active_game_count.should eq(1)
+    end
+
+    it "still turns the returning host away with every_table_full while another live game holds the cap" do
+      registry = spec_registry(GameLimits.new(max_active_games: 1))
+      code, phones = open_room_with_guests(registry, 0)
+      host_welcome = welcome_of(phones[0][1])
+      tv = watch_with_tv(registry, code)
+      registry.release(phones[0][0])
+      tv[0].close
+      open_room_with_guests(registry, 0, "world-2")
+      registry.active_game_count.should eq(1)
+      returned, returned_io = memory_socket
+      registry.handle(Envelope.new("open", code, "host", world_identifier: "world-1", reopen_token: host_welcome.reopen_token,
+        seat_token: host_welcome.seat_token), returned)
+      full = sent_envelopes(returned_io).last
+      full.kind.should eq("full")
+      full.body.should eq(Registry::EVERY_TABLE_FULL)
+    end
+
+    it "gives a TV-only room's active-game slot back once the room grace period ends, and not a moment before" do
+      registry = spec_registry(GameLimits.new(max_active_games: 1, room_grace_period_minutes: 1))
+      emptied_at = Time.instant
+      code, phones = open_room_with_guests(registry, 0)
+      tv = watch_with_tv(registry, code)
+      registry.release(phones[0][0], emptied_at)
+      registry.active_game_count.should eq(1)
+      early_opener = memory_socket
+      registry.handle(Envelope.new("open", player_id: "bhost", world_identifier: "world-2"), early_opener[0])
+      sent_envelopes(early_opener[1]).last.body.should eq(Registry::EVERY_TABLE_FULL)
+
+      registry.drop_rooms_past_grace_period(emptied_at + 59.seconds)
+      registry.has_room?(code).should be_true
+      registry.active_game_count.should eq(1)
+
+      registry.drop_rooms_past_grace_period(emptied_at + 1.minute)
+      registry.has_room?(code).should be_false
+      sent_envelopes(tv[1]).last.kind.should eq("no_room")
+      registry.active_game_count.should eq(0)
+      opener = memory_socket
+      registry.handle(Envelope.new("open", player_id: "bhost", world_identifier: "world-2"), opener[0])
+      welcome_of(opener[1]).role.should eq("host")
+      registry.active_game_count.should eq(1)
+    end
+  end
+
+  # kit#8 item 4: `watch` checks the room before it frees the socket's old
+  # seat or watch, so a refused watch leaves the socket where it was.
+  describe "a refused watch" do
+    it "keeps a guest's seat when the watched room's screens are all taken" do
+      registry = spec_registry(GameLimits.new(max_watchers_per_room: 1))
+      seated_code, seated_phones = open_room_with_guests(registry, 1)
+      watched_code, _watched_phones = open_room_with_guests(registry, 0, "world-2")
+      watch_with_tv(registry, watched_code)
+      guest = seated_phones[1]
+      registry.handle(Envelope.new("watch", watched_code), guest[0])
+      full = sent_envelopes(guest[1]).last
+      full.kind.should eq("full")
+      full.body.should eq(Registry::EVERY_SCREEN_TAKEN)
+      sent_kinds(seated_phones[0][1]).should_not contain("peer_left")
+      registry.handle(Envelope.new("action", body: "{}"), guest[0])
+      action = sent_envelopes(seated_phones[0][1]).find! { |envelope| envelope.kind == "action" }
+      action.player_id.should eq("guest0")
+      action.code.should eq(seated_code)
+    end
+
+    it "keeps a TV's watch when the watched room would be one game past the cap" do
+      registry = spec_registry(GameLimits.new(max_active_games: 2))
+      quiet_code, quiet_phones = open_room_with_guests(registry, 0, "world-3")
+      registry.release(quiet_phones[0][0])
+      watched_code, watched_phones = open_room_with_guests(registry, 0)
+      open_room_with_guests(registry, 0, "world-2")
+      tv = watch_with_tv(registry, watched_code)
+      registry.active_game_count.should eq(2)
+      registry.handle(Envelope.new("watch", quiet_code), tv[0])
+      full = sent_envelopes(tv[1]).last
+      full.kind.should eq("full")
+      full.body.should eq(Registry::EVERY_TABLE_FULL)
+      sent_kinds(watched_phones[0][1]).should_not contain("watcher_left")
+      registry.handle(Envelope.new("snapshot", body: %({"turn":2}), world_order: 3_i64), watched_phones[0][0])
+      sent_envelopes(tv[1]).last.body.should eq(%({"turn":2}))
+      registry.active_game_count.should eq(2)
+    end
+
+    it "counts the socket's own game once: the last live socket of a game may watch a quiet room at the cap" do
+      registry = spec_registry(GameLimits.new(max_active_games: 1))
+      quiet_code, quiet_phones = open_room_with_guests(registry, 0, "world-3")
+      registry.release(quiet_phones[0][0])
+      _code, phones = open_room_with_guests(registry, 0)
+      registry.active_game_count.should eq(1)
+      registry.handle(Envelope.new("watch", quiet_code), phones[0][0])
+      welcome_of(phones[0][1]).role.should eq("host")
+      sent_envelopes(phones[0][1]).last.role.should eq("watcher")
+      registry.active_game_count.should eq(1)
+    end
+
+    it "turns a socket away at the cap when the game it leaves keeps another live socket" do
+      registry = spec_registry(GameLimits.new(max_active_games: 1))
+      quiet_code, quiet_phones = open_room_with_guests(registry, 0, "world-3")
+      registry.release(quiet_phones[0][0])
+      _code, phones = open_room_with_guests(registry, 1)
+      registry.handle(Envelope.new("watch", quiet_code), phones[1][0])
+      full = sent_envelopes(phones[1][1]).last
+      full.kind.should eq("full")
+      full.body.should eq(Registry::EVERY_TABLE_FULL)
+      sent_kinds(phones[0][1]).should_not contain("peer_left")
+      registry.active_game_count.should eq(1)
+    end
+  end
+
   describe "a socket is one screen" do
     it "frees a watcher's slot when its socket joins as a player" do
       registry = spec_registry(GameLimits.new(max_watchers_per_room: 1))

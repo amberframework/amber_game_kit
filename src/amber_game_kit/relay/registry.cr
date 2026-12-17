@@ -491,11 +491,14 @@ module AmberGameKit::Relay
         # A host back inside its handoff grace is no news to the room: the
         # others never heard it leave, so they hear no host_changed now.
         room.release_held_host_role
-        # A host arriving where none was connected (a new host, one back for
-        # its held role, or one whose page reloaded) has no direct link yet:
-        # every link ran to a page that is gone, so each phone and watcher
-        # goes back to the relay until its link to this host reports in.
-        room.feed_every_screen_through_the_relay unless was_host_connected
+        # A host sitting down is always one arriving where none was
+        # connected: a new host, one back for its held role, or one whose
+        # page reloaded (its old seat was removed above, before
+        # `was_host_connected` was read), so `was_host_connected` is false
+        # here. It has no direct link yet: every link ran to a page that is
+        # gone, so each phone and watcher goes back to the relay until its
+        # link to this host reports in.
+        room.feed_every_screen_through_the_relay
         if is_new_host
           send_to_others(room, player_id, Envelope.new("host_changed", room.code, player_id, host_player_id: player_id))
         end
@@ -764,6 +767,12 @@ module AmberGameKit::Relay
     # no live socket admits the watcher only when a new game would fit. The
     # watcher gets the latest world and its order while the room has a host
     # (connected or held for its return), and the host hears `watcher_joined`.
+    #
+    # A socket that already watches this room and asks again gets the same
+    # welcome under the same watcher id, and the host hears nothing, so it
+    # keeps its link to that screen. A socket that sits or watches elsewhere
+    # keeps its seat or watch when the room turns it away, and gives it up
+    # only once it is admitted here.
     private def watch_room(envelope : Envelope, socket : HTTP::WebSocket, now : Time::Instant, now_utc : Time) : Nil
       code = envelope.code.upcase
       room = @room_by_code[code]?
@@ -771,15 +780,10 @@ module AmberGameKit::Relay
         answer_missing_room(socket, code, now)
         return
       end
-      # Asking again to watch the same room keeps the watcher and its id, so
-      # the host is not made to drop and rebuild its link to this screen.
       if (watching = @watcher_by_socket[socket.object_id]?) && watching[0] == room
         welcome_watcher(room, watching[1])
         return
       end
-      # A socket is one screen: watching ends its last watch or seat first.
-      stop_watching(socket)
-      unseat(socket, now, now_utc)
       # A watcher whose socket has closed gives its slot back now, without
       # waiting for its release.
       room.list_of_watchers.select(&.socket.closed?).each { |closed_watcher| stop_watching(closed_watcher.socket) }
@@ -787,11 +791,16 @@ module AmberGameKit::Relay
         send_to(socket, Envelope.new("full", room.code, body: EVERY_SCREEN_TAKEN))
         return
       end
-      # A TV coming back to a room nobody is in is priced like a new game.
-      unless room.has_a_live_socket? || admits_another_game?(socket)
+      # A TV coming back to a room nobody is in is priced like a new game. The
+      # room this socket leaves is not counted when this socket is its last
+      # live one, since watching here ends that game.
+      unless room.has_a_live_socket? || admits_another_game?(socket, room_left_by_socket: room_of_screen(socket))
         send_to(socket, Envelope.new("full", room.code, body: EVERY_TABLE_FULL))
         return
       end
+      # A socket is one screen: watching ends its last watch or seat.
+      stop_watching(socket)
+      unseat(socket, now, now_utc)
       watcher = Watcher.new("#{WATCHER_ID_PREFIX}#{Random::Secure.hex(WATCHER_ID_RANDOM_BYTES)}", socket, now)
       room.list_of_watchers << watcher
       @watcher_by_socket[socket.object_id] = {room, watcher}
@@ -908,8 +917,10 @@ module AmberGameKit::Relay
       end
     end
 
-    private def sum_game_costs : Float64
-      @room_by_code.each_value.sum { |room| @game_cost.cost_of_room(list_of_routes_in(room), relay_only_share_of(room)) }
+    private def sum_game_costs(except room_left_out : Room? = nil) : Float64
+      @room_by_code.each_value.sum do |room|
+        room == room_left_out ? 0.0 : @game_cost.cost_of_room(list_of_routes_in(room), relay_only_share_of(room))
+      end
     end
 
     # The share of *room*'s own guests and watchers the relay feeds (1.0
@@ -934,21 +945,43 @@ module AmberGameKit::Relay
     end
 
     # Under the active-game cap, and the running games plus one more at the
-    # new-game price on *socket*'s route still fit the budget.
-    private def admits_another_game?(socket : HTTP::WebSocket) : Bool
-      if count_active_games >= @game_limits.max_active_games
+    # new-game price on *socket*'s route still fit the budget. A
+    # *room_left_by_socket* whose last live socket is *socket* is left out of
+    # both, because admitting *socket* elsewhere ends that game: its one slot
+    # is not counted twice.
+    private def admits_another_game?(socket : HTTP::WebSocket, room_left_by_socket : Room? = nil) : Bool
+      room_ending = nil
+      if room_left_by_socket && !room_left_by_socket.has_a_live_socket_other_than?(socket)
+        room_ending = room_left_by_socket
+      end
+      if count_active_games(except: room_ending) >= @game_limits.max_active_games
         Log.info { "turned a game away: #{@game_limits.max_active_games} games are running" }
         return false
       end
-      if sum_game_costs + @game_cost.cost_of_new_game(listener_route_of(socket)) > 1.0 + BUDGET_TOLERANCE
+      if sum_game_costs(except: room_ending) + @game_cost.cost_of_new_game(listener_route_of(socket)) > 1.0 + BUDGET_TOLERANCE
         Log.info { "turned a game away: the running games use the CPU budget" }
         return false
       end
       true
     end
 
-    private def count_active_games : Int32
-      @room_by_code.count { |_, room| room.has_a_screen? }
+    # Rooms with a live socket. A room whose every socket has closed but is
+    # not released yet costs nothing and is not counted, so a phone or TV
+    # coming back to it inside that window is admitted like a new game
+    # instead of being counted twice at the cap.
+    private def count_active_games(except room_left_out : Room? = nil) : Int32
+      @room_by_code.count { |_, room| room != room_left_out && room.has_a_live_socket? }
+    end
+
+    # The room *socket* sits or watches in, if any.
+    private def room_of_screen(socket : HTTP::WebSocket) : Room?
+      if seated = @seat_by_socket[socket.object_id]?
+        return seated[0]
+      end
+      if watching = @watcher_by_socket[socket.object_id]?
+        return watching[0]
+      end
+      nil
     end
 
     # A socket with no noted address (specs, or a socket admitted without
