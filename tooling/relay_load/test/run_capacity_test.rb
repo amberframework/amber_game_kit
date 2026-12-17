@@ -11,6 +11,7 @@ require "json"
 require "open3"
 require "socket"
 require "tmpdir"
+require "date"
 require "fileutils"
 require "yaml"
 require_relative "../generator_reports"
@@ -184,6 +185,40 @@ class RunCapacityExitStatusTest < Minitest::Test
       written = YAML.safe_load(File.read(File.join(out_dir, "relay_home-test", "config", "environments", "production.yml")))
       assert_equal 0, written["server"]["max_connections"]
       assert_equal 30, written["server"]["read_timeout_seconds"]
+    end
+  end
+
+  # Quest's production.yml holds save_handback.handback_window_ends_at, a
+  # YAML timestamp, which YAML.safe_load refused (issue #14, S3).
+  def test_the_relay_home_keeps_timestamps_and_dates_from_the_game_settings
+    Dir.mktmpdir do |dir|
+      environments = File.join(dir, "config", "environments")
+      FileUtils.mkdir_p(environments)
+      File.write(File.join(environments, "production.yml"),
+                 "server:\n  max_connections: 2000\nsave_handback:\n  handback_window_ends_at: 2027-03-04T00:00:00Z\n" \
+                 "  window_with_offset_and_fraction: 2027-03-04T05:30:00.25+01:00\n  sweep_on: 2027-03-04\n")
+      status, output, out_dir = RunCapacityTest.run_runner(dir, "pass", 1, [4])
+      assert_equal 0, status, output
+      written_text = File.read(File.join(out_dir, "relay_home-test", "config", "environments", "production.yml"))
+      written = YAML.safe_load(written_text, permitted_classes: [Time, Date])
+      handback = written.fetch("save_handback")
+      assert_equal Time.utc(2027, 3, 4), handback["handback_window_ends_at"]
+      assert_equal Time.utc(2027, 3, 4, 4, 30, Rational(1, 4)), handback["window_with_offset_and_fraction"]
+      assert_equal Date.new(2027, 3, 4), handback["sweep_on"]
+      # Written as plain YAML timestamps, not quoted strings, so a Time field reads them.
+      assert_match(/^  handback_window_ends_at: 2027-03-04 00:00:00\.000000000 Z$/, written_text)
+      assert_equal 0, written["server"]["max_connections"]
+    end
+  end
+
+  def test_the_relay_home_still_refuses_a_ruby_object_in_the_game_settings
+    Dir.mktmpdir do |dir|
+      environments = File.join(dir, "config", "environments")
+      FileUtils.mkdir_p(environments)
+      File.write(File.join(environments, "production.yml"), "server: !ruby/object:OpenStruct\n  max_connections: 2000\n")
+      status, output, _out_dir = RunCapacityTest.run_runner(dir, "pass", 1, [4])
+      refute_equal 0, status, output
+      assert_includes output, "Tried to load unspecified class: OpenStruct"
     end
   end
 

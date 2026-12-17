@@ -60,6 +60,7 @@
 #
 # GENERATOR is the relay_load build:
 #   crystal-alpha build --release -Dpreview_mt -Dexecution_context lib/amber_game_kit/tooling/relay_load/relay_load_main.cr -o build/relay_load
+require "date"
 require "fileutils"
 require "json"
 require "yaml"
@@ -121,6 +122,11 @@ end
 
 # The caps lifted for a capacity run (see the top of this file).
 LIFTED_CAP = 1_000_000
+# A game's production.yml may hold timestamps and dates (Quest's
+# save_handback.handback_window_ends_at); they load as Time and Date and are
+# written back as YAML timestamps, which Amber reads as the same instant.
+# Every other Ruby class is still refused.
+LIST_OF_PERMITTED_YAML_CLASSES = [Time, Date].freeze
 LIST_OF_LIFTED_GAME_LIMITS = %w[max_active_games max_rooms_in_memory max_connections_per_network
                                 max_new_rooms_per_network_per_hour].freeze
 
@@ -135,7 +141,7 @@ def prepare_relay_home(relay_dir, out_dir, label)
   link_entries(File.join(relay_dir, "config"), File.join(relay_home, "config"), %w[environments])
   link_entries(File.join(relay_dir, "config", "environments"), environments, %w[production.yml])
   production = File.join(relay_dir, "config", "environments", "production.yml")
-  settings = File.exist?(production) ? (YAML.safe_load(File.read(production)) || {}) : {}
+  settings = File.exist?(production) ? (YAML.safe_load(File.read(production), permitted_classes: LIST_OF_PERMITTED_YAML_CLASSES) || {}) : {}
   game_limits = settings["game_limits"] || {}
   LIST_OF_LIFTED_GAME_LIMITS.each { |key| game_limits[key] = LIFTED_CAP }
   settings["game_limits"] = game_limits
