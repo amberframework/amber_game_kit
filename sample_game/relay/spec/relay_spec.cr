@@ -115,13 +115,24 @@ describe "the sample game's relay" do
   end
 
   # kit#8 item 8: Amber's router reads /sample_game and /sample_game/ as one
-  # path, so both get the page from the one route, with or without a query.
-  {"/sample_game/", "/sample_game", "/sample_game?code=BCDF", "/sample_game/?code=BCDF"}.each do |path|
+  # path, so the one route takes both. The page loads its files by relative
+  # paths, so /sample_game is sent on to /sample_game/, its query kept
+  # (review of PR #56, MAJOR 1).
+  {"/sample_game/", "/sample_game/?code=BCDF"}.each do |path|
     it "answers #{path} with the game's page" do
       AmberGameKit::Relay.install(AmberGameKit::Relay::Registry.from_amber_settings(SampleGameRelay::LIST_OF_GAME_KINDS))
       response = response_to("GET", path)
       response.status_code.should eq(200)
       response.body.should eq(File.read(GameController::GAME_PAGE))
+    end
+  end
+
+  {"/sample_game" => "/sample_game/", "/sample_game?code=BCDF" => "/sample_game/?code=BCDF"}.each do |path, location|
+    it "sends #{path} on to #{location}, where the page's relative css/ and js/ paths resolve" do
+      AmberGameKit::Relay.install(AmberGameKit::Relay::Registry.from_amber_settings(SampleGameRelay::LIST_OF_GAME_KINDS))
+      response = response_to("GET", path)
+      response.status_code.should eq(302)
+      response.headers["Location"].should eq(location)
     end
   end
 
