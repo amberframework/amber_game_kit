@@ -20,5 +20,18 @@ module AmberGameKit::Relay
       @tokens -= 1.0
       true
     end
+
+    # How long, in whole milliseconds rounded up, until the allowance is
+    # full again at *now*; 0 when it is full. Spends nothing. A kind that
+    # never refills answers `UInt32::MAX` while it is short.
+    def milliseconds_until_full(now : Time::Instant) : UInt32
+      earned = (now - @refilled_at).total_seconds * @kind.messages_per_second
+      burst = @kind.burst.to_f
+      short = burst - Math.min(burst, @tokens + earned)
+      return 0_u32 unless short > 0.0
+      return UInt32::MAX unless @kind.messages_per_second > 0.0
+      milliseconds = (short / @kind.messages_per_second * 1000.0).ceil
+      milliseconds < UInt32::MAX ? milliseconds.to_u32 : UInt32::MAX
+    end
   end
 end
