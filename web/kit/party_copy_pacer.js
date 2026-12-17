@@ -28,12 +28,15 @@
 // The relay counts per room, not per host: a guest promoted to host calls
 // tookOverRoom(now), and its pacer counts the room's whole allowance as
 // spent by the host before it, so its first copies wait for the refill
-// rather than being dropped. A page cannot see the room's bucket otherwise,
-// and a fresh page (a reload, a new tab, another device) starts with a pacer
-// that knows none of the room's recent copies: a host that reopens or
-// rejoins its own room on a fresh page within a minute of the room's last
-// copies may have its copies dropped by the relay for up to a minute, the
-// final copy on pagehide included.
+// rather than being dropped. A fresh page (a reload, a new tab, another
+// device) starts with a pacer that knows none of the room's recent copies,
+// so every host page passes the host welcome's party_copy_refill_ms to
+// roomAllowanceReported(refillMs, now), after any tookOverRoom: the pacer
+// then counts the room's bucket as the relay does, and the relay drops none
+// of its copies. On a relay whose welcome has no party_copy_refill_ms, a host
+// that reopens or rejoins its own room on a fresh page within a minute of the
+// room's last copies may have its copies dropped by the relay for up to a
+// minute, the final copy on pagehide included.
 //
 // A page whose adoption of the room's world was refused holds no world it
 // may send as the room's: it calls stopSending(), and every copy (ordinary,
@@ -126,6 +129,24 @@ export class PartyCopyPacer {
     const spentAt = now - this.marginMs;
     this.listOfSentAt = this.listOfSentAt.filter((sentAt) => sentAt > spentAt);
     this.listOfSentAt.unshift(...Array(this.burst).fill(spentAt));
+  }
+
+  // The relay's host `welcome` said the room's allowance needs *refillMs* to
+  // be full again (`party_copy_refill_ms`): the pacer counts the room's
+  // allowance as the relay does at *now*, so a fresh page (a reload, a new
+  // tab, another device) sends nothing the relay drops. Copies this page sent
+  // within the last marginMs still count, since the relay may not have
+  // counted them yet. A value that is not a number of 0 or more changes
+  // nothing; one above the whole burst counts as the whole burst.
+  roomAllowanceReported(refillMs, now = this.now()) {
+    if (typeof refillMs !== "number" || !(refillMs >= 0)) return;
+    const shortMs = Math.min(refillMs, this.burst * this.everyMs);
+    const count = Math.ceil(shortMs / this.everyMs);
+    // count copies sent at spentAt, counted as arriving marginMs + SLACK_MS
+    // later, leave the bucket exactly shortMs short at now.
+    const spentAt = now - this.marginMs - SLACK_MS - (count * this.everyMs - shortMs);
+    const listOfRecent = this.listOfSentAt.filter((sentAt) => sentAt > now - this.marginMs);
+    this.listOfSentAt = [...Array(count).fill(spentAt), ...listOfRecent];
   }
 
   // True while a copy was held back and none has gone since.

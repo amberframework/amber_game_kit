@@ -179,5 +179,12 @@ module AmberGameKit::Relay
     def kind_allowance(kind : MessageKind, now : Time::Instant) : KindAllowance
       @kind_allowance_by_name[kind.name] ||= KindAllowance.new(kind, now)
     end
+
+    # How long until the room's allowance for a per-room *kind* is full
+    # again at *now*; 0 when the room has sent none of that kind.
+    def milliseconds_until_kind_allowance_full(kind : MessageKind, now : Time::Instant) : UInt32
+      allowance = @kind_allowance_by_name[kind.name]?
+      allowance ? allowance.milliseconds_until_full(now) : 0_u32
+    end
   end
 end

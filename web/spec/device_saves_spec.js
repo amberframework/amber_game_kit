@@ -1,5 +1,5 @@
 import { describe, it, expect, wait } from "./support/runner.js";
-import { DeviceSaves, CoalescedSaveWriter, newSaveId, sha256Hex, exportFileName, DATABASE_NAME, listOfPlayerIdsToReseat, MAX_RESEATED_PLAYER_IDS } from "../kit/device_saves.js";
+import { DeviceSaves, CoalescedSaveWriter, newSaveId, sha256Hex, exportFileName, DATABASE_NAME, listOfPlayerIdsToReseat, MAX_RESEATED_PLAYER_IDS, mergedSaveRecord, listOfFormerRoomCodesWith } from "../kit/device_saves.js";
 import { compareCopiesForSpecs } from "./support/compare_copies.js";
 
 let databaseCounter = 0;
@@ -138,6 +138,40 @@ describe("device_saves", () => {
     expect((await saves.findSaveByRoomCode("MNPQ")).save_id).toBe(save.save_id);
     expect(await saves.findSaveByRoomCode("ZZZZ")).toBeNull();
     saves.close();
+  });
+
+  it("records no empty former code when a save that never had a room moves to one (issue #14)", async () => {
+    const { saves } = await openFresh();
+    for (const neverHadARoom of ["", null, undefined]) {
+      const save = { save_id: newSaveId(), room_code: neverHadARoom, list_of_former_room_codes: [], save_envelope: await envelope() };
+      await saves.putSave(save);
+      await saves.moveToRoomCode(save.save_id, "MNPQ");
+      const moved = await saves.getSave(save.save_id);
+      expect([neverHadARoom, moved.room_code, moved.list_of_former_room_codes]).toEqual([neverHadARoom, "MNPQ", []]);
+    }
+    // An empty code an earlier kit recorded is dropped on the next move; the shortest real code stays.
+    const stale = { save_id: newSaveId(), room_code: "B", list_of_former_room_codes: ["", "HJKL"], save_envelope: await envelope() };
+    await saves.putSave(stale);
+    await saves.moveToRoomCode(stale.save_id, "MNPQ");
+    expect((await saves.getSave(stale.save_id)).list_of_former_room_codes).toEqual(["HJKL", "B"]);
+    expect(await saves.findSaveByRoomCode("")).toBeNull();
+    saves.close();
+  });
+
+  it("records no empty former code when a descendant replaces a save that never had a room (issue #14)", async () => {
+    const { saves } = await openFresh();
+    const first = await saves.storeEnvelope(await envelope({ changeCount: 5, stints: [["s1", 0]] }), { roomCode: "" });
+    expect(first.record.room_code).toBe("");
+    const ahead = await saves.storeEnvelope(await envelope({ changeCount: 9, stints: [["s1", 0], ["s2", 6]] }), { roomCode: "MNPQ" });
+    expect([ahead.outcome, ahead.record.room_code, ahead.record.list_of_former_room_codes]).toEqual(["replaced", "MNPQ", []]);
+    saves.close();
+  });
+
+  it("writes no empty former code from a snapshot or a stored record (issue #14)", () => {
+    const merged = mergedSaveRecord("s-1", { room_code: "", list_of_former_room_codes: [""] }, { room_code: "MNPQ", list_of_former_room_codes: ["", "HJKL"] });
+    expect([merged.room_code, merged.list_of_former_room_codes]).toEqual(["MNPQ", ["HJKL"]]);
+    expect(listOfFormerRoomCodesWith({ list_of_former_room_codes: ["HJKL"] }, "")).toEqual(["HJKL"]);
+    expect(listOfFormerRoomCodesWith({}, "B")).toEqual(["B"]);
   });
 
   it("coalesces the host's writes to at most one per interval", async () => {
