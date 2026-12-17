@@ -1,5 +1,6 @@
-# Serves the game's page at /sample_game/ (the static pipe serves its files
-# but never a directory's index page).
+# Serves the game's page at /sample_game/ and /sample_game, which Amber's
+# router reads as one path (the static pipe serves its files but never a
+# directory's index page).
 class GameController < Amber::Controller::Base
   GAME_PAGE = "./public/sample_game/index.html"
 
@@ -14,9 +15,5 @@ class GameController < Amber::Controller::Base
   def no_icon
     response.status_code = 204
     ""
-  end
-
-  def bare_path
-    redirect_to "/sample_game/#{request.query ? "?#{request.query}" : ""}"
   end
 end
