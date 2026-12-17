@@ -70,4 +70,56 @@ describe "build_web" do
   it "refuses without a kit commit" do
     assert_raises(AmberGameKit::Tooling::Refusal) { copy("") }
   end
+
+  def commit_kit_checkout(kit)
+    system("git", "-C", kit, "init", "-q") or raise "git init failed"
+    system("git", "-C", kit, "add", "-A") && system("git", "-C", kit, "-c", "user.email=spec@example.invalid", "-c", "user.name=spec",
+                                                    "commit", "-q", "--allow-empty", "-m", "kit") or raise "git commit failed"
+    AmberGameKit::Tooling.git_head(kit)
+  end
+
+  def pin_game_to(game, commit)
+    write_file(File.join(game, "shard.lock"), "version: 2.0\nshards:\n  amber_game_kit:\n    git: https://github.com/amberframework/amber_game_kit.git\n    version: 0.1.0+git.commit.#{commit}\n")
+  end
+
+  it "names a kit checkout's HEAD as the kit built, with the game's other pin beside it" do
+    head = commit_kit_checkout(@kit)
+    pin_game_to(@game, "b" * 40)
+    assert_equal({ "kit_commit" => head, "kit_commit_pinned" => "b" * 40 }, AmberGameKit::Tooling.kit_commits_for_receipt(@game, @kit))
+  end
+
+  it "names the shard.lock pin beside lib/ as the kit built when minecart installed it, and no pin for a game that pins none" do
+    app = File.join(@dir, "app")
+    installed_kit = File.join(app, "lib", "amber_game_kit")
+    game = File.join(app, "games", "quest")
+    write_file(File.join(installed_kit, "tooling", "playtest.rb"), "# installed\n")
+    pin_game_to(app, "c" * 40)
+    assert_equal({ "kit_commit" => "c" * 40, "kit_commit_pinned" => nil }, AmberGameKit::Tooling.kit_commits_for_receipt(game, installed_kit))
+    pin_game_to(game, "e" * 40)
+    assert_equal({ "kit_commit" => "c" * 40, "kit_commit_pinned" => "e" * 40 }, AmberGameKit::Tooling.kit_commits_for_receipt(game, installed_kit))
+  end
+
+  it "reads back the pinned commit KIT_VERSION records, and nil from a KIT_VERSION written before it had one" do
+    AmberGameKit::Tooling::CopyKitPagesIntoGame.new(game_root: @game, kit_root: @kit, kit_commit: "a" * 40, kit_commit_pinned: "b" * 40).perform
+    version = AmberGameKit::Tooling::KitVersion.read(File.join(@game, "web", "kit", "KIT_VERSION"))
+    assert_equal ["a" * 40, "b" * 40], [version.kit_commit, version.kit_commit_pinned]
+    File.write(File.join(@game, "web", "kit", "KIT_VERSION"), "kit_commit=#{"a" * 40}\ntree_sha256=#{"0" * 64}\n")
+    assert_nil AmberGameKit::Tooling::KitVersion.read(File.join(@game, "web", "kit", "KIT_VERSION")).kit_commit_pinned
+  end
+
+  # Issue #22 item 3: the command line used to write the game's pin as
+  # kit_commit even when the tool's own kit was another commit.
+  it "writes the kit the tool copied from as kit_commit when run from a kit checkout whose HEAD the game does not pin" do
+    %w[build_web.rb kit_tooling.rb].each do |name|
+      write_file(File.join(@kit, "tooling", name), File.read(File.join(kit_root, "tooling", name)))
+    end
+    head = commit_kit_checkout(@kit)
+    pin_game_to(@game, "b" * 40)
+    output, status = Open3.capture2e("/usr/bin/ruby", File.join(@kit, "tooling", "build_web.rb"), "--game-root", @game)
+    assert status.success?, output
+    version = AmberGameKit::Tooling::KitVersion.read(File.join(@game, "web", "kit", "KIT_VERSION"))
+    assert_equal head, version.kit_commit
+    assert_equal "b" * 40, version.kit_commit_pinned
+    assert_includes output, "web/kit copied: kit #{head} (the game pins #{"b" * 40})"
+  end
 end

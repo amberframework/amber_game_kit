@@ -91,17 +91,25 @@ module AmberGameKit::Relay
       list_of_seats.empty?
     end
 
-    # True while a phone sits in the room or a TV watches it; such a room is
-    # an active game under `GameLimits#max_active_games`.
+    # True while a phone sits in the room or a TV watches it, its socket
+    # open or not yet released.
     def has_a_screen? : Bool
       !list_of_seats.empty? || !list_of_watchers.empty?
     end
 
-    # True while a seated phone or a watcher still has an open socket. A room
-    # with none costs the budget nothing, so whoever comes back to it is
-    # admitted like a new game.
+    # True while a seated phone or a watcher still has an open socket; such a
+    # room is an active game under `GameLimits#max_active_games`. A room with
+    # none costs the budget nothing, so whoever comes back to it is admitted
+    # like a new game.
     def has_a_live_socket? : Bool
       list_of_seats.any? { |seat| !seat.socket.closed? } || list_of_watchers.any? { |watcher| !watcher.socket.closed? }
+    end
+
+    # True while a seated phone or a watcher other than *socket* still has an
+    # open socket.
+    def has_a_live_socket_other_than?(socket : HTTP::WebSocket) : Bool
+      list_of_seats.any? { |seat| seat.socket != socket && !seat.socket.closed? } ||
+        list_of_watchers.any? { |watcher| watcher.socket != socket && !watcher.socket.closed? }
     end
 
     def list_of_player_ids : Array(String)

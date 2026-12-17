@@ -44,6 +44,13 @@ function hostAt(startMs = 1000, delayMs = () => 0, { keepOneForHandoff = true } 
       send("pagehide");
       return true;
     },
+    // A copy the party must hear at once, as the sample game sends it: due
+    // like an ordinary copy, or on the reserve.
+    urgentCopy(reason) {
+      if (!pacer.isCopyDue(clock) && !pacer.isReserveCopyDue(clock)) return false;
+      send(reason);
+      return true;
+    },
     // The frame loop: a held copy goes once one is due.
     frame() { if (pacer.isCopyWaiting()) this.ordinaryCopy("held"); },
   };
@@ -184,28 +191,65 @@ describe("party_copy_pacer tookOverRoom (review of PR #13, P1)", () => {
     }
   });
 
-  it("reconnects that each take the room over again never push the hold past one burst", () => {
+  it("reconnects that each take the room over again never push the hold past one burst (review of PR #13, Q6)", () => {
     let clock = 0;
     const pacer = new PartyCopyPacer({ now: () => clock });
     for (let reconnect = 0; reconnect < 10; reconnect += 1) {
       pacer.tookOverRoom(clock);
       clock += 1000;
     }
-    clock += 2 * PARTY_COPY_EVERY_MS + 1;
-    expect(pacer.isCopyDue(clock)).toBeTruthy();
+    // The last takeover, at 9 000 ms, counts the burst as spent at 8 500 ms
+    // (marginMs before it); each copy counts as arriving marginMs + 1 ms later.
+    const firstDueAt = 9000 - PARTY_COPY_MARGIN_MS + 2 * PARTY_COPY_EVERY_MS + PARTY_COPY_MARGIN_MS + 1;
+    expect(firstDueAt).toBe(69_001);
+    expect(pacer.isCopyDue(firstDueAt - 1)).toBeFalsy();
+    expect(pacer.isCopyDue(firstDueAt)).toBeTruthy();
+  });
+
+  it("keeps a copy sent within the last marginMs before a takeover, and drops one sent just before that (review of PR #13, Q6)", () => {
+    const pacer = new PartyCopyPacer({ now: () => 0 });
+    pacer.copySent(99_800);
+    pacer.tookOverRoom(100_000);
+    expect(pacer.listOfSentAt).toEqual([99_500, 99_500, 99_800]);
+    const earlier = new PartyCopyPacer({ now: () => 0 });
+    earlier.copySent(99_500);
+    earlier.tookOverRoom(100_000);
+    expect(earlier.listOfSentAt).toEqual([99_500, 99_500]);
   });
 });
 
-describe("party_copy_pacer isReserveCopyDue", () => {
+describe("party_copy_pacer isReserveCopyDue (review of PR #13, R2, R3)", () => {
   it("lets a copy the party must hear at once spend the reserve, and never more than the relay allows", () => {
     const host = hostAt();
     host.ordinaryCopy("join");
     host.advance(3000);
-    expect(host.ordinaryCopy("new stint")).toBeFalsy();
-    expect(host.pacer.isReserveCopyDue()).toBeTruthy();
-    host.finalCopy();
-    expect(host.pacer.isReserveCopyDue()).toBeFalsy();
-    expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
+    expect(host.ordinaryCopy("ordinary")).toBeFalsy();
+    expect(host.urgentCopy("new stint")).toBeTruthy();
+    expect(host.listOfSends.map((send) => send.reason)).toEqual(["join", "new stint"]);
+    // The stated cost: no final copy right after it, and one again once a copy refills.
+    expect(host.finalCopy()).toBeFalsy();
+    expect(host.urgentCopy("second stint")).toBeFalsy();
+    // The frame loop and an urgent copy every frame for 70 s: every send passes the relay.
+    for (let elapsedMs = 0; elapsedMs < 70_000; elapsedMs += 16) {
+      host.advance(16);
+      host.urgentCopy("urgent");
+      host.frame();
+    }
+    expect(host.listOfSends.length > 2).toBeTruthy();
+    expect(host.listOfSends.filter((send) => !send.isPassed)).toEqual([]);
+  });
+
+  it("gives the final copy back within one refill of the urgent copy", () => {
+    const host = hostAt();
+    host.ordinaryCopy("join");
+    host.advance(3000);
+    host.urgentCopy("new stint");
+    const urgentAt = host.listOfSends[1].at;
+    const pacer = host.pacer;
+    const firstFinalAt = urgentAt + PARTY_COPY_EVERY_MS - 3000 + PARTY_COPY_MARGIN_MS + 1;
+    expect(firstFinalAt - urgentAt <= 30_501).toBeTruthy();
+    expect(pacer.pagehideMaySpendReserve(firstFinalAt - 1)).toBeFalsy();
+    expect(pacer.pagehideMaySpendReserve(firstFinalAt)).toBeTruthy();
   });
 });
 

@@ -9,8 +9,10 @@
 //
 // With keepOneForHandoff (the default), an ordinary copy (every 30 s, a
 // player joining, a handoff) is due only while the whole burst is there, so
-// one copy always stays in reserve, and the final copy on pagehide may spend
-// it: a host that leaves always gets its last world out to the party. A copy
+// one copy stays in reserve, and the final copy on pagehide may spend it, so
+// a host that leaves gets its last world out to the party unless an urgent
+// copy (isReserveCopyDue) spent the reserve within the last 30 s, or the
+// page reloaded within a minute of the room's last copies (below). A copy
 // that is not due is held: isCopyWaiting() answers true until a copy is
 // sent, and the page sends it once isCopyDue(now) answers true again.
 //
@@ -27,8 +29,11 @@
 // tookOverRoom(now), and its pacer counts the room's whole allowance as
 // spent by the host before it, so its first copies wait for the refill
 // rather than being dropped. A page cannot see the room's bucket otherwise,
-// so a host that reopens or rejoins its own room within a minute of the
-// room's last copies may have its first copy dropped.
+// and a fresh page (a reload, a new tab, another device) starts with a pacer
+// that knows none of the room's recent copies: a host that reopens or
+// rejoins its own room on a fresh page within a minute of the room's last
+// copies may have its copies dropped by the relay for up to a minute, the
+// final copy on pagehide included.
 //
 // How the bound is kept: the relay's bucket is a capped bucket, so its
 // deficit when a copy arrives is the largest, over each copy j sent since,
@@ -146,7 +151,8 @@ export class PartyCopyPacer {
   // Whether a copy the party must hear at once may spend the reserve at
   // *now*: the copy that starts a new hosting stint (the host played from a
   // guest's save), which every guest compares its own copy against. A
-  // pagehide soon after it may then find no copy left until the next refill.
+  // pagehide within 30 s of it may then find no copy left (the next refill),
+  // and the guests keep the copy from the start of the stint.
   isReserveCopyDue(now = this.now()) {
     return this.hasAllowanceFor(1, now);
   }

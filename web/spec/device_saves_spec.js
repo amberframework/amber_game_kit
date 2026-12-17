@@ -1,5 +1,5 @@
 import { describe, it, expect, wait } from "./support/runner.js";
-import { DeviceSaves, newSaveId, sha256Hex, exportFileName, DATABASE_NAME, listOfPlayerIdsToReseat, MAX_RESEATED_PLAYER_IDS } from "../kit/device_saves.js";
+import { DeviceSaves, CoalescedSaveWriter, newSaveId, sha256Hex, exportFileName, DATABASE_NAME, listOfPlayerIdsToReseat, MAX_RESEATED_PLAYER_IDS } from "../kit/device_saves.js";
 import { compareCopiesForSpecs } from "./support/compare_copies.js";
 
 let databaseCounter = 0;
@@ -198,6 +198,96 @@ describe("device_saves", () => {
     expect((await saves.getSave("host-save")).list_of_former_room_codes).toEqual(["BCDF"]);
     writer.stop();
     saves.close();
+  });
+
+  // kit#26: the sample game's save notes hear each write through these.
+  it("tells onWritten each stored write with its number, counted from 1, and whether a player change came since the last write", async () => {
+    const { saves } = await openFresh();
+    const { doc, win } = fakePage();
+    const world = await envelope();
+    const listOfWrites = [];
+    const writer = saves.writerFor("host-save", () => ({ room_code: "BCDF", save_envelope: world }),
+      { intervalMs: 0, doc, win, onWritten: (record, write) => listOfWrites.push([record.save_id, write.writeNumber, write.isAfterPlayerChange]) });
+    writer.changed();
+    await writer.flush();
+    writer.changed({ isPlayerChange: true });
+    await writer.flush();
+    writer.changed({ isPlayerChange: false });
+    await writer.flush();
+    expect(listOfWrites).toEqual([["host-save", 1, false], ["host-save", 2, true], ["host-save", 3, false]]);
+    writer.stop();
+    saves.close();
+  });
+
+  it("counts a player change made while a write waits for the interval in that write, then starts over", async () => {
+    const { saves } = await openFresh();
+    const { doc, win } = fakePage();
+    const world = await envelope();
+    const listOfWrites = [];
+    const writer = saves.writerFor("host-save", () => ({ room_code: "BCDF", save_envelope: world }),
+      { intervalMs: 100, doc, win, onWritten: (_record, write) => listOfWrites.push([write.writeNumber, write.isAfterPlayerChange]) });
+    writer.changed();
+    writer.changed();
+    writer.changed({ isPlayerChange: true });
+    writer.changed();
+    await wait(150);
+    await writer.flush();
+    writer.changed();
+    await wait(150);
+    await writer.flush();
+    expect(listOfWrites).toEqual([[1, false], [2, true], [3, false]]);
+    writer.stop();
+    saves.close();
+  });
+
+  it("reports a refused write to onWriteRefused, answers null and writes the next change", async () => {
+    const { doc, win } = fakePage();
+    let isRefusing = true;
+    const listOfStored = [];
+    const refusingSaves = {
+      writeSnapshot: async (saveId, snapshot) => {
+        if (isRefusing) throw new DOMException("quota", "QuotaExceededError");
+        const record = { ...snapshot, save_id: saveId };
+        listOfStored.push(record);
+        return { outcome: "written", record };
+      },
+    };
+    const listOfRefusals = [];
+    const listOfWrites = [];
+    const writer = new CoalescedSaveWriter({
+      deviceSaves: refusingSaves, saveId: "host-save", snapshot: () => ({ room_code: "BCDF" }), intervalMs: 0, doc, win,
+      onWritten: (_record, write) => listOfWrites.push(write.writeNumber),
+      onWriteRefused: (error, write) => listOfRefusals.push([error.name, write.writeNumber, write.isAfterPlayerChange]),
+    });
+    writer.changed({ isPlayerChange: true });
+    expect(await writer.flush()).toBeNull();
+    expect(listOfRefusals).toEqual([["QuotaExceededError", 1, true]]);
+    isRefusing = false;
+    writer.changed();
+    expect((await writer.flush()).save_id).toBe("host-save");
+    expect(listOfWrites).toEqual([2]);
+    expect(listOfStored.length).toBe(1);
+    writer.stop();
+  });
+
+  it("rejects the flush of a refused write without onWriteRefused, and still writes the next change", async () => {
+    const { doc, win } = fakePage();
+    let isRefusing = true;
+    const refusingSaves = {
+      writeSnapshot: async (saveId, snapshot) => {
+        if (isRefusing) throw new Error("refused");
+        return { outcome: "written", record: { ...snapshot, save_id: saveId } };
+      },
+    };
+    const writer = new CoalescedSaveWriter({ deviceSaves: refusingSaves, saveId: "host-save", snapshot: () => ({ room_code: "BCDF" }), intervalMs: 0, doc, win });
+    writer.changed();
+    let refusal = null;
+    try { await writer.flush(); } catch (error) { refusal = error; }
+    expect(refusal && refusal.message).toBe("refused");
+    isRefusing = false;
+    writer.changed();
+    expect((await writer.flush()).save_id).toBe("host-save");
+    writer.stop();
   });
 
   it("writes at once when the page is hidden or unloaded", async () => {

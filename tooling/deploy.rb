@@ -242,6 +242,7 @@ module AmberGameKit
         last = list_of_end_indexes.first
         return ["`#{@end_marker}` comes before `#{@begin_marker}`"] unless first < last
         list_of_inside, list_of_outside = list_of_route_indexes.partition { |index| index > first && index < last }
+        list_of_outside = (list_of_outside + list_of_matcher_use_indexes_outside(first, last)).uniq.sort
         list_of_problems = list_of_outside.map { |index| "line #{index + 1} routes #{@base_path} outside the marker block: #{@list_of_lines[index]}" }
         has_proxy = proxy_for_the_path_inside?(first, last) || public_path_mapped_inside?(first, last)
         unless list_of_inside.any? && has_proxy
@@ -314,20 +315,47 @@ module AmberGameKit
 
       LIST_OF_MATCHER_USING_DIRECTIVES = %w[reverse_proxy handle handle_path route].freeze
 
+      # Lines outside the block that name one of the block's matchers for the
+      # path (`handle @game { respond 404 }`, `header @game ...`). The host
+      # script replaces the block, matcher definition included, so such a
+      # line would leave Caddy a dangling matcher after the switch (review of
+      # PR #13, Q2).
+      def list_of_matcher_use_indexes_outside(first, last)
+        list_of_matcher_names = matcher_names_for_the_path(first, last)
+        @list_of_lines.each_index.select do |index|
+          next false if index >= first && index <= last
+          words = @list_of_lines[index].split(/[ \t]+/)
+          words[0].to_s =~ /\A[a-z_]+\z/ && list_of_matcher_names.include?(words[1])
+        end
+      end
+
       # The named matchers inside the block that match the path: `@game path
-      # /game/*`, or `@game {` with a `path /game/*` line inside it.
+      # /game/*`, or `@game {` with a `path /game/*` line at the matcher
+      # block's own depth. A `path` inside a nested block (`not { path ... }`)
+      # does not make the matcher one for the path (review of PR #13, Q4).
       def matcher_names_for_the_path(first, last)
         pending_name = nil
+        pending_depth = 0
+        depth = 0
         ((first + 1)...last).each_with_object([]) do |index, list_of_names|
           line = @list_of_lines[index]
-          if line =~ /\A(@[A-Za-z0-9_-]+)[ \t]+\{\z/
-            pending_name = Regexp.last_match(1)
-          elsif line.start_with?("}")
-            pending_name = nil
-          elsif line =~ @base_route_pattern
-            name = line[/\A@[A-Za-z0-9_-]+/]
-            list_of_names << name if name
-            list_of_names << pending_name if pending_name && line.start_with?("path")
+          next if line.start_with?("#")
+          if line.start_with?("}")
+            pending_name = nil if pending_name && depth == pending_depth
+            depth -= 1
+          elsif line =~ /\A(@[A-Za-z0-9_-]+)[ \t]+\{\z/
+            depth += 1
+            if pending_name.nil?
+              pending_name = Regexp.last_match(1)
+              pending_depth = depth
+            end
+          else
+            if line =~ @base_route_pattern
+              name = line[/\A@[A-Za-z0-9_-]+/]
+              list_of_names << name if name
+              list_of_names << pending_name if pending_name && depth == pending_depth && line.start_with?("path")
+            end
+            depth += 1 if line.end_with?("{")
           end
         end
       end
@@ -388,20 +416,31 @@ module AmberGameKit
           -v route=#{caddy_route_line_pattern(base_path, public_path).shellescape} -v base_route=#{caddy_route_line_pattern(base_path).shellescape} \\
           -v public_handle=#{public_handle.shellescape} -v public_rewrite=#{caddy_public_rewrite_pattern(base_path).shellescape} '
           function uses_matcher(text,  words) {
-            split(text, words, /[ \t]+/)
+            split(text, words, /[ \\t]+/)
             return words[1] ~ /^(reverse_proxy|handle|handle_path|route)$/ && (words[2] in matcher_names)
           }
-          { line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
-          # First pass: the named matchers in the block that match the path.
+          function names_matcher(text,  words) {
+            split(text, words, /[ \\t]+/)
+            return words[1] ~ /^[a-z_]+$/ && (words[2] in matcher_names)
+          }
+          { line = $0; sub(/\\r$/, "", line); sub(/^[ \\t]+/, "", line); sub(/[ \\t]+$/, "", line) }
+          # First pass: the named matchers in the block that match the path,
+          # a `path` line counting only at the depth of its own matcher block.
           NR == FNR {
             if (line == begin_marker) in_block = 1
             else if (line == end_marker) in_block = 0
-            else if (in_block) {
-              if (line ~ /^@[A-Za-z0-9_-]+[ \t]+[{]$/) { pending = line; sub(/[ \t].*/, "", pending) }
-              else if (line ~ /^[}]/) pending = ""
-              else if (line ~ base_route) {
-                if (line ~ /^@/) { name = line; sub(/[ \t].*/, "", name); matcher_names[name] = 1 }
-                else if (pending != "" && line ~ /^path[ \t]/) matcher_names[pending] = 1
+            else if (in_block && line !~ /^#/) {
+              if (line ~ /^[}]/) { if (pending != "" && matcher_depth == pending_depth) pending = ""; matcher_depth-- }
+              else if (line ~ /^@[A-Za-z0-9_-]+[ \\t]+[{]$/) {
+                matcher_depth++
+                if (pending == "") { pending = line; sub(/[ \\t].*/, "", pending); pending_depth = matcher_depth }
+              }
+              else {
+                if (line ~ base_route) {
+                  if (line ~ /^@/) { name = line; sub(/[ \\t].*/, "", name); matcher_names[name] = 1 }
+                  else if (pending != "" && matcher_depth == pending_depth && line ~ /^path[ \\t]/) matcher_names[pending] = 1
+                }
+                if (line ~ /[{]$/) matcher_depth++
               }
             }
             next
@@ -409,6 +448,8 @@ module AmberGameKit
           line == begin_marker { begins++; inside = 1; next }
           line == end_marker { ends++; if (!inside) misplaced++; inside = 0; next }
           line ~ /^#/ { next }
+          # A line outside the block that names a matcher of the block for the path.
+          !inside && names_matcher(line) { outside++ }
           { for_path = (line ~ base_route || (inside && uses_matcher(line))) }
           inside && line ~ /^[}]/ {
             if (mapped_depth > 0 && mapped_depth == depth) { if (mapped_rewrite && mapped_proxy) mapped++; mapped_depth = 0 }

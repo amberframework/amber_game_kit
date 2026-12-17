@@ -12,6 +12,14 @@
       "arm64_tahoe": "30c244bcc204af3e43068be3c6cfc595cc72a64733de3045362ba5c145b36ad7",
       "arm64_linux": "94ee2293ac352f0857c91df56074933941ba36dc10e4ddda4dd0451c6e049534",
       "x86_64_linux": "9dd9c049ff5fc2016bf9c6d7c37a3ac673117fba5a0753e931402856232bc6bf"
+    },
+    "poured_keg_sha256": {
+      "arm64_tahoe": {
+        "homebrew_prefix": "/opt/homebrew",
+        "compiler_binary": "554ec2fccb8619e10e48edc69896e76d95fc19aeddefce28b7f68f954eddcfbe",
+        "wrapper": "99356145119d96b6b23a376771b0d4faa2c3e8c72f42b8a5d8139bfb632b74b7",
+        "stdlib_tree": "c339a5152f26057ba7d231f1ecadd8eb3df71116a666caf1d24565f0fea91b78"
+      }
     }
   },
   "minecart": {
