@@ -439,6 +439,20 @@ describe("WorldOrder", () => {
     expect(order.kept).toBe(7);
   });
 
+  it("isKeptNewerThan: true one stamp past the relay's, false at the same stamp and one below (kit#8)", () => {
+    const order = new WorldOrder();
+    order.keep(4e9 + 12);
+    expect([order.isKeptNewerThan(4e9 + 11), order.isKeptNewerThan(4e9 + 12), order.isKeptNewerThan(4e9 + 13)]).toEqual([true, false, false]);
+    expect(order.isKeptNewerThan(5e9 + 1)).toBe(false);
+  });
+
+  it("isKeptNewerThan: an unstamped relay world is older than any kept stamp, and nothing kept is never newer", () => {
+    const order = new WorldOrder();
+    expect([order.isKeptNewerThan(0), order.isKeptNewerThan(undefined), order.isKeptNewerThan(1)]).toEqual([false, false, false]);
+    order.keep(1);
+    expect([order.isKeptNewerThan(0), order.isKeptNewerThan(undefined), order.isKeptNewerThan(1)]).toEqual([true, true, false]);
+  });
+
   it("a new term keeps the newest order kept, so a promoted host can compare it with the relay's", () => {
     const order = new WorldOrder();
     order.keep(4e9 + 12);
