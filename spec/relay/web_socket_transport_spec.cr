@@ -568,33 +568,87 @@ describe "the relay's listeners under Amber's server: limits" do
 
   it "holds a connection past server.max_connections in the listen backlog until an open one closes" do
     # Each of the two listeners holds a slot while it waits to accept, so
-    # with 3 the TLS listener serves 2 connections at once.
+    # with 3 the plain listener serves 2 connections at once. The TLS
+    # listener's cap of 1 leaves the plain listener its slot (kit#41).
     WebSocketTransportSpec.with_server_limits(max_connections: 3) do
-      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry)
+      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry, max_open_connections: 1)
       begin
-        first = WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
-        WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
-        third_phone_or_its_error = Channel(WebSocketTransportSpec::Http1Phone | Exception).new(1)
+        first = WebSocketTransportSpec.open_idle_plain_connection(relay.plain_port)
+        WebSocketTransportSpec.open_idle_plain_connection(relay.plain_port)
+        third_connection_or_its_error = Channel(IO | Exception).new(1)
         spawn do
-          third_phone_or_its_error.send(WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file))
+          third_connection_or_its_error.send(WebSocketTransportSpec.open_idle_plain_connection(relay.plain_port))
         rescue error
-          third_phone_or_its_error.send(error)
+          third_connection_or_its_error.send(error)
         end
         select
-        when early = third_phone_or_its_error.receive
+        when early = third_connection_or_its_error.receive
           fail "the third connection was served while two held every free slot (#{early.class})"
         when timeout(1.second)
         end
 
         first.close
         select
-        when third = third_phone_or_its_error.receive
-          third.should be_a(WebSocketTransportSpec::Http1Phone)
+        when third = third_connection_or_its_error.receive
+          third.should be_a(IO)
         when timeout(WebSocketTransportSpec::WAIT_SECONDS)
           fail "the third connection was still waiting after an open one closed"
         end
       ensure
         relay.close
+      end
+    end
+  end
+
+  # kit#41: with the TLS listener's cap at server.max_connections - 2, a full
+  # TLS crowd leaves one slot for the TLS listener to turn the next phone
+  # away and one for the plain listener, so the 443 route and health keep
+  # answering, request after request.
+  it "keeps answering on the plain listener and turns the next TLS phone away when the TLS listener is full at server.max_connections - 2" do
+    WebSocketTransportSpec.with_server_limits(max_connections: 4) do
+      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry, max_open_connections: 2)
+      begin
+        list_of_phones = Array.new(2) { WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file) }
+        next_phone_answer = Channel(String).new(1)
+        spawn do
+          WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
+          next_phone_answer.send("served")
+        rescue error
+          next_phone_answer.send(error.message.to_s)
+        end
+        select
+        when answer = next_phone_answer.receive
+          answer.should eq("HTTP/1.1 upgrade answered 429")
+        when timeout(WebSocketTransportSpec::WAIT_SECONDS)
+          fail "the TLS phone past the listener's cap got no answer"
+        end
+
+        3.times do |attempt|
+          plain_answer = Channel(IO | Exception).new(1)
+          spawn do
+            plain_answer.send(WebSocketTransportSpec.open_idle_plain_connection(relay.plain_port))
+          rescue error
+            plain_answer.send(error)
+          end
+          select
+          when connection = plain_answer.receive
+            connection.should be_a(IO)
+            connection.close if connection.is_a?(IO)
+          when timeout(WebSocketTransportSpec::WAIT_SECONDS)
+            fail "plain request #{attempt + 1} got no answer while the TLS listener was full"
+          end
+        end
+        list_of_phones.each(&.close)
+      ensure
+        relay.close
+      end
+    end
+  end
+
+  it "refuses to bind both listeners when tls_listener.max_open_connections leaves the plain listener no slot" do
+    WebSocketTransportSpec.with_server_limits(max_connections: 4) do
+      expect_raises(AmberGameKit::Relay::SettingsRefused, /tls_listener.max_open_connections is 3, above 2/) do
+        WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry, max_open_connections: 3)
       end
     end
   end
@@ -610,7 +664,7 @@ describe "the relay's listeners under Amber's server: limits" do
 
   it "runs the guard before Amber's handler with the limits on, so a visitor past its open connections gets 429 instead of a WebSocket" do
     WebSocketTransportSpec.with_server_limits(keep_alive_seconds: 1, request_head_seconds: 1, max_connections: 10) do
-      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry, max_connections_per_visitor: 1)
+      relay = WebSocketTransportSpec::RelayOnBothListeners.new(spec_registry, max_connections_per_visitor: 1, max_open_connections: 8)
       begin
         WebSocketTransportSpec::Http1Phone.new(relay.tls_port, relay.ca_file)
         error = expect_raises(Exception, /HTTP\/1.1 upgrade answered 429/) do
