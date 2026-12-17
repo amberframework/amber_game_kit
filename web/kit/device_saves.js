@@ -535,12 +535,15 @@ export function downloadFile(file) {
 // other copy goes to a new save of its own and the stored record becomes an
 // other-branch entry; the writer writes to the new save from then on and calls
 // onKeptApart(record, formerSaveId) so the page follows.
-// onWritten(record, writeNumber) hears each stored write (writeNumber counts
-// this writer's writes from 1). With onWriteRefused(error, writeNumber), a
-// write the device refuses (a full disk, a private window's storage) is
-// reported there and its flush answers null; play goes on and the next change
-// writes again. Without it the flush rejects, as before. A refused write never
-// stops the writes after it.
+// onWritten(record, write) hears each stored write, where write is
+// { writeNumber, isAfterPlayerChange }: writeNumber counts this writer's
+// writes from 1, and isAfterPlayerChange is true when a changed() call since
+// the last write said a player changed the world (changed({ isPlayerChange:
+// true })), not the page setting up the world it starts with. With
+// onWriteRefused(error, write), a write the device refuses (a full disk, a
+// private window's storage) is reported there and its flush answers null;
+// play goes on and the next change writes again. Without it the flush
+// rejects, as before. A refused write never stops the writes after it.
 //
 // The record a write stores: the snapshot's fields over the stored record's,
 // with list_of_former_room_codes the union of both (plus the stored room code
@@ -566,6 +569,7 @@ export class CoalescedSaveWriter {
     this.lastWriteAt = -Infinity;
     this.timer = null;
     this.hasUnwrittenChange = false;
+    this.hasUnwrittenPlayerChange = false;
     this.writeCount = 0;
     this.writing = Promise.resolve();
     this.onHidden = () => { if (doc.visibilityState === "hidden") this.flush(); };
@@ -576,9 +580,11 @@ export class CoalescedSaveWriter {
     win.addEventListener("pagehide", this.onPageHide);
   }
 
-  // Call after each applied action that changed the world.
-  changed() {
+  // Call after each applied action that changed the world; isPlayerChange
+  // says a player's action made the change (onWritten reports it).
+  changed({ isPlayerChange = false } = {}) {
     this.hasUnwrittenChange = true;
+    if (isPlayerChange) this.hasUnwrittenPlayerChange = true;
     if (this.timer) return;
     const wait = Math.max(0, this.lastWriteAt + this.intervalMs - performance.now());
     if (wait === 0) this.flush();
@@ -592,7 +598,8 @@ export class CoalescedSaveWriter {
     this.hasUnwrittenChange = false;
     this.lastWriteAt = performance.now();
     this.writeCount += 1;
-    const writeNumber = this.writeCount;
+    const write = { writeNumber: this.writeCount, isAfterPlayerChange: this.hasUnwrittenPlayerChange };
+    this.hasUnwrittenPlayerChange = false;
     const snapshot = this.snapshot();
     // An earlier refused write leaves the chain for the next one.
     this.writing = this.writing.catch(() => null).then(async () => {
@@ -602,14 +609,14 @@ export class CoalescedSaveWriter {
         answer = await this.deviceSaves.writeSnapshot(formerSaveId, snapshot);
       } catch (error) {
         if (!this.onWriteRefused) throw error;
-        this.onWriteRefused(error, writeNumber);
+        this.onWriteRefused(error, write);
         return null;
       }
       if (answer.outcome === "kept_apart") {
         this.saveId = answer.record.save_id;
         if (this.onKeptApart) await this.onKeptApart(answer.record, formerSaveId);
       }
-      if (this.onWritten) this.onWritten(answer.record, writeNumber);
+      if (this.onWritten) this.onWritten(answer.record, write);
       return answer.record;
     });
     return this.writing;

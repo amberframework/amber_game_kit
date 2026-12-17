@@ -22,7 +22,7 @@ import { CopyExchange, copyReportFor, withQuestion } from "../kit/copy_exchange.
 import { PartyCopyPacer } from "../kit/party_copy_pacer.js";
 import { PLAYER_ID_PATTERN } from "../kit/player_id.js";
 import { OwnUseTally } from "./own_use_tally.js";
-import { noteAfterDeviceWrite, markOpenedFromFile, takeOpenedFromFileMark, OPENED_FROM_A_SAVE_FILE } from "./save_notes.js";
+import { saveNoteWriterCallbacks, markOpenedFromFile, takeOpenedFromFileMark, OPENED_FROM_A_SAVE_FILE } from "./save_notes.js";
 
 const ROOM_ROWS = [
   "############",
@@ -186,18 +186,21 @@ function ownWalker() {
   return state.world.list_of_walkers.find((walker) => walker.player_id === state.playerId) || null;
 }
 
-// The host applies an action to its own rules and marks the world for the save and the guests.
-function applyOnHost(action) {
+// The host applies an action to its own rules and marks the world for the
+// save and the guests. isPlayerChange is false only for the page seating its
+// own walker as it sets up a world, which is no change a player made, so its
+// write shows no "Saved on this device" (kit#26).
+function applyOnHost(action, { isPlayerChange = true } = {}) {
   const result = rules.apply(action);
   if (result.accepted) {
     state.isWorldChanged = true;
-    if (saveWriter) saveWriter.changed();
+    if (saveWriter) saveWriter.changed({ isPlayerChange });
   }
   return result;
 }
 
 function seatSelfOnHost() {
-  applyOnHost({ player_id: state.playerId, act: "stand", feet_x: 0, feet_y: 0 });
+  applyOnHost({ player_id: state.playerId, act: "stand", feet_x: 0, feet_y: 0 }, { isPlayerChange: false });
   readWorld();
   const walker = ownWalker();
   state.feet = walker ? { x: walker.feet_x, y: walker.feet_y } : { x: 40, y: 42 };
@@ -741,20 +744,9 @@ function writerForSave(saveId) {
       await keepTokens({});
       renderOtherBranches();
     },
-    onWritten: (_record, writeNumber) => showSaveWriteNote(true, writeNumber),
-    // The device refused the write (a full disk, a private window): play goes
-    // on, and the next change writes again.
-    onWriteRefused: (error, writeNumber) => {
-      console.warn("device save not kept", error);
-      showSaveWriteNote(false, writeNumber);
-    },
+    // "Saved on this device" or "This device could not keep the save" (kit#26).
+    ...saveNoteWriterCallbacks(element("save-note"), { warn: (error) => console.warn("device save not kept", error) }),
   });
-}
-
-// "Saved on this device" or "This device could not keep the save" (kit#26).
-function showSaveWriteNote(isKept, writeNumber) {
-  const note = element("save-note");
-  note.textContent = noteAfterDeviceWrite(note.textContent, { isKept, isFirstWrite: writeNumber === 1 });
 }
 
 function sessionStorageOrNull() {

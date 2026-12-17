@@ -201,18 +201,41 @@ describe("device_saves", () => {
   });
 
   // kit#26: the sample game's save notes hear each write through these.
-  it("tells onWritten each stored write with its number, counted from 1", async () => {
+  it("tells onWritten each stored write with its number, counted from 1, and whether a player change came since the last write", async () => {
     const { saves } = await openFresh();
     const { doc, win } = fakePage();
     const world = await envelope();
     const listOfWrites = [];
     const writer = saves.writerFor("host-save", () => ({ room_code: "BCDF", save_envelope: world }),
-      { intervalMs: 0, doc, win, onWritten: (record, writeNumber) => listOfWrites.push([record.save_id, writeNumber]) });
+      { intervalMs: 0, doc, win, onWritten: (record, write) => listOfWrites.push([record.save_id, write.writeNumber, write.isAfterPlayerChange]) });
     writer.changed();
     await writer.flush();
-    writer.changed();
+    writer.changed({ isPlayerChange: true });
     await writer.flush();
-    expect(listOfWrites).toEqual([["host-save", 1], ["host-save", 2]]);
+    writer.changed({ isPlayerChange: false });
+    await writer.flush();
+    expect(listOfWrites).toEqual([["host-save", 1, false], ["host-save", 2, true], ["host-save", 3, false]]);
+    writer.stop();
+    saves.close();
+  });
+
+  it("counts a player change made while a write waits for the interval in that write, then starts over", async () => {
+    const { saves } = await openFresh();
+    const { doc, win } = fakePage();
+    const world = await envelope();
+    const listOfWrites = [];
+    const writer = saves.writerFor("host-save", () => ({ room_code: "BCDF", save_envelope: world }),
+      { intervalMs: 100, doc, win, onWritten: (_record, write) => listOfWrites.push([write.writeNumber, write.isAfterPlayerChange]) });
+    writer.changed();
+    writer.changed();
+    writer.changed({ isPlayerChange: true });
+    writer.changed();
+    await wait(150);
+    await writer.flush();
+    writer.changed();
+    await wait(150);
+    await writer.flush();
+    expect(listOfWrites).toEqual([[1, false], [2, true], [3, false]]);
     writer.stop();
     saves.close();
   });
@@ -233,12 +256,12 @@ describe("device_saves", () => {
     const listOfWrites = [];
     const writer = new CoalescedSaveWriter({
       deviceSaves: refusingSaves, saveId: "host-save", snapshot: () => ({ room_code: "BCDF" }), intervalMs: 0, doc, win,
-      onWritten: (_record, writeNumber) => listOfWrites.push(writeNumber),
-      onWriteRefused: (error, writeNumber) => listOfRefusals.push([error.name, writeNumber]),
+      onWritten: (_record, write) => listOfWrites.push(write.writeNumber),
+      onWriteRefused: (error, write) => listOfRefusals.push([error.name, write.writeNumber, write.isAfterPlayerChange]),
     });
-    writer.changed();
+    writer.changed({ isPlayerChange: true });
     expect(await writer.flush()).toBeNull();
-    expect(listOfRefusals).toEqual([["QuotaExceededError", 1]]);
+    expect(listOfRefusals).toEqual([["QuotaExceededError", 1, true]]);
     isRefusing = false;
     writer.changed();
     expect((await writer.flush()).save_id).toBe("host-save");
