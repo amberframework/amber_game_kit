@@ -116,6 +116,24 @@ export class PartyCopyPacer {
     this.listOfSentAt.unshift(...Array(this.burst).fill(spentAt));
   }
 
+  // The relay's host `welcome` said the room's allowance needs *refillMs* to
+  // be full again (`party_copy_refill_ms`): the pacer counts the room's
+  // allowance as the relay does at *now*, so a fresh page (a reload, a new
+  // tab, another device) sends nothing the relay drops. Copies this page sent
+  // within the last marginMs still count, since the relay may not have
+  // counted them yet. A value that is not a number of 0 or more changes
+  // nothing; one above the whole burst counts as the whole burst.
+  roomAllowanceReported(refillMs, now = this.now()) {
+    if (typeof refillMs !== "number" || !(refillMs >= 0)) return;
+    const shortMs = Math.min(refillMs, this.burst * this.everyMs);
+    const count = Math.ceil(shortMs / this.everyMs);
+    // count copies sent at spentAt, counted as arriving marginMs + SLACK_MS
+    // later, leave the bucket exactly shortMs short at now.
+    const spentAt = now - this.marginMs - SLACK_MS - (count * this.everyMs - shortMs);
+    const listOfRecent = this.listOfSentAt.filter((sentAt) => sentAt > now - this.marginMs);
+    this.listOfSentAt = [...Array(count).fill(spentAt), ...listOfRecent];
+  }
+
   // True while a copy was held back and none has gone since.
   isCopyWaiting() { return this.isWaiting; }
 

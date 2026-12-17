@@ -457,6 +457,11 @@ function connectRelay() {
     rememberSeatedPlayers([state.playerId, ...(envelope.list_of_player_ids || [])]);
     let isWorldOursToSend = true;
     if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = await adoptTheRoomsWorld(envelope);
+    // The relay's own count of the room's party copies: a reloaded page
+    // knows none of the copies its previous page sent.
+    if (envelope.role === "host" && typeof envelope.party_copy_refill_ms === "number") {
+      partyCopyPacer.roomAllowanceReported(envelope.party_copy_refill_ms, performance.now());
+    }
     if (state.isStopped) return;
     // A plain page seated as a guest (another phone hosts its room now) leaves
     // its own save as it was: its writer stops without writing the room's world.

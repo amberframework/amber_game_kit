@@ -51,11 +51,18 @@ module AmberGameKit::Relay
     # `snapshot`, so a screen that gets worlds over two paths (the relay and
     # a data channel) drops an older one, and a promoted host picks the newer.
     getter world_order : Int64 = 0
+    # In the host's `welcome`: how many milliseconds until the room's
+    # `party_copy` allowance is full again (0: full), so a page that reopens
+    # or rejoins its room on a fresh page paces its copies from the relay's
+    # own bucket instead of an empty one (`PartyCopyPacer#roomAllowanceReported`).
+    # Left out at 0, so every other envelope keeps its bytes.
+    @[JSON::Field(ignore_serialize: @party_copy_refill_ms == 0)]
+    getter party_copy_refill_ms : UInt32 = 0
 
     def initialize(@kind, @code = "", @player_id = "", @to_player_id = "", @role = "", @body = "",
                    @list_of_player_ids = [] of String, @webrtc = nil, @host_player_id = "", @host_tenure = 0_i64,
                    @world_identifier = "", @reopen_token = "", @seat_token = "", @seat_proven = false,
-                   @world_order = 0_i64)
+                   @world_order = 0_i64, @party_copy_refill_ms = 0_u32)
     end
   end
 end

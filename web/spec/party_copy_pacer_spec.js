@@ -208,3 +208,82 @@ describe("party_copy_pacer isReserveCopyDue", () => {
     expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
   });
 });
+
+describe("party_copy_pacer roomAllowanceReported (issue #14: the relay reports the party_copy allowance in welcome)", () => {
+  const reportedAt = 100_000;
+  const pacerReporting = (refillMs) => {
+    const pacer = new PartyCopyPacer({ now: () => reportedAt });
+    pacer.roomAllowanceReported(refillMs, reportedAt);
+    return pacer;
+  };
+
+  it("counts a full allowance (0) as the whole burst there", () => {
+    const pacer = pacerReporting(0);
+    expect(pacer.listOfSentAt).toEqual([]);
+    expect(pacer.isCopyDue(reportedAt)).toBeTruthy();
+  });
+
+  it("counts one copy short (30 000 ms) as the reserve there and the burst back one refill later", () => {
+    const pacer = pacerReporting(PARTY_COPY_EVERY_MS);
+    expect(pacer.isReserveCopyDue(reportedAt)).toBeTruthy();
+    expect(pacer.isCopyDue(reportedAt + PARTY_COPY_EVERY_MS - 1)).toBeFalsy();
+    expect(pacer.isCopyDue(reportedAt + PARTY_COPY_EVERY_MS)).toBeTruthy();
+  });
+
+  it("counts the whole burst spent (60 000 ms, the largest the relay reports) exactly, and a larger value as the whole burst", () => {
+    for (const refillMs of [2 * PARTY_COPY_EVERY_MS, 2 * PARTY_COPY_EVERY_MS + 1, 10 * PARTY_COPY_EVERY_MS]) {
+      const pacer = pacerReporting(refillMs);
+      expect([refillMs, pacer.pagehideMaySpendReserve(reportedAt + PARTY_COPY_EVERY_MS - 1)]).toEqual([refillMs, false]);
+      expect([refillMs, pacer.pagehideMaySpendReserve(reportedAt + PARTY_COPY_EVERY_MS)]).toEqual([refillMs, true]);
+      expect([refillMs, pacer.isCopyDue(reportedAt + 2 * PARTY_COPY_EVERY_MS - 1)]).toEqual([refillMs, false]);
+      expect([refillMs, pacer.isCopyDue(reportedAt + 2 * PARTY_COPY_EVERY_MS)]).toEqual([refillMs, true]);
+    }
+  });
+
+  it("changes nothing for a value that is not a number of 0 or more", () => {
+    for (const refillMs of [undefined, null, -1, Number.NaN, "30000"]) {
+      const pacer = new PartyCopyPacer({ now: () => reportedAt });
+      pacer.copySent(reportedAt - 10_000);
+      pacer.roomAllowanceReported(refillMs, reportedAt);
+      expect([String(refillMs), pacer.listOfSentAt]).toEqual([String(refillMs), [reportedAt - 10_000]]);
+    }
+  });
+
+  it("replaces what the page knew, keeping its copies from the last marginMs", () => {
+    const pacer = new PartyCopyPacer({ now: () => reportedAt });
+    pacer.copySent(reportedAt - 20_000);
+    pacer.copySent(reportedAt - PARTY_COPY_MARGIN_MS + 1);
+    pacer.roomAllowanceReported(0, reportedAt);
+    expect(pacer.listOfSentAt).toEqual([reportedAt - PARTY_COPY_MARGIN_MS + 1]);
+  });
+
+  it("a reloaded host paced from the relay's report sends nothing the relay drops, the final copy included (review of PR #13, Q1)", () => {
+    for (let reportDelayMs = 0; reportDelayMs <= 600; reportDelayMs += 150) {
+      for (let lastCopyAgoMs = 0; lastCopyAgoMs <= 61_000; lastCopyAgoMs += 1_000) {
+        // The previous page spent the whole burst; the relay reports at welcomeAt and the page hears it reportDelayMs later.
+        let clock = 200_000;
+        const relay = new RelayRoomAllowance(0);
+        relay.isSpent(clock - lastCopyAgoMs - 1_000);
+        relay.isSpent(clock - lastCopyAgoMs);
+        const welcomeAt = clock;
+        const tokensAtWelcome = Math.min(PARTY_COPY_BURST, relay.tokens + (welcomeAt - relay.refilledAt) / PARTY_COPY_EVERY_MS);
+        const refillMs = Math.ceil((PARTY_COPY_BURST - tokensAtWelcome) * PARTY_COPY_EVERY_MS);
+        clock += reportDelayMs;
+        const pacer = new PartyCopyPacer({ now: () => clock });
+        pacer.roomAllowanceReported(refillMs, clock);
+        const listOfSends = [];
+        for (let step = 0; step < 4_000; step += 1) {
+          clock += 25;
+          const isFinal = step % 700 === 699;
+          const isDue = isFinal ? pacer.pagehideMaySpendReserve(clock) : pacer.isCopyDue(clock);
+          if (isDue) {
+            listOfSends.push({ at: clock, isPassed: relay.isSpent(clock) });
+            pacer.copySent(clock);
+          }
+        }
+        expect([reportDelayMs, lastCopyAgoMs, listOfSends.filter((send) => !send.isPassed)]).toEqual([reportDelayMs, lastCopyAgoMs, []]);
+        expect(listOfSends.length > 0).toBeTruthy();
+      }
+    }
+  });
+});
