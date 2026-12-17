@@ -22,6 +22,7 @@ import { CopyExchange, copyReportFor, withQuestion } from "../kit/copy_exchange.
 import { PartyCopyPacer } from "../kit/party_copy_pacer.js";
 import { PLAYER_ID_PATTERN } from "../kit/player_id.js";
 import { OwnUseTally } from "./own_use_tally.js";
+import { applySendingMoment, MOMENT } from "./party_copy_sending.js";
 import { saveNoteWriterCallbacks, markOpenedFromFile, takeOpenedFromFileMark, OPENED_FROM_A_SAVE_FILE } from "./save_notes.js";
 
 const ROOM_ROWS = [
@@ -298,7 +299,13 @@ async function adoptTheRoomsWorld(envelope) {
   // (connectRelay's welcome handler), as is a host that reopens or rejoins its
   // own room, so the relay drops none of their copies.
   partyCopyPacer.tookOverRoom(performance.now());
-  if (state.adoption === ADOPTION_REFUSED) return false;
+  // A refused adoption leaves this phone's own world, not the room's: it
+  // sends the room no party copy of it until it holds the room's world again.
+  if (state.adoption === ADOPTION_REFUSED) {
+    applySendingMoment(partyCopyPacer, MOMENT.ADOPTION_REFUSED);
+    return false;
+  }
+  applySendingMoment(partyCopyPacer, MOMENT.ADOPTED);
   readWorld();
   state.worldIdentifier = envelope.world_identifier;
   // The old writer stops first: no write of the adopted world reaches the old save.
@@ -388,6 +395,7 @@ function reopenKeptWorld() {
   state.keptWorldToReopen = null;
   if (state.isStopped || rules.loadSave(kept.record.save_envelope) !== SAVE_LOADED) return false;
   state.role = "host";
+  applySendingMoment(partyCopyPacer, MOMENT.REOPENED_KEPT_WORLD);
   ownUseTally.tookOverAsHost();
   state.saveId = kept.record.save_id;
   state.reopenToken = kept.tokens.reopen_token;
@@ -466,6 +474,9 @@ function connectRelay() {
     rememberSeatedPlayers([state.playerId, ...(envelope.list_of_player_ids || [])]);
     let isWorldOursToSend = true;
     if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = await adoptTheRoomsWorld(envelope);
+    // A host welcome for the world this page already held (a reconnect)
+    // leaves sending as it was: a refused adoption stays refused.
+    else if (envelope.role === "host") applySendingMoment(partyCopyPacer, MOMENT.HOST_WELCOME_FOR_HELD_WORLD);
     // The relay's own count of the room's party copies: a reloaded page
     // knows none of the copies its previous page sent.
     if (envelope.role === "host" && typeof envelope.party_copy_refill_ms === "number") {
@@ -641,6 +652,8 @@ async function playFromOfferedCopy(offered, { playerId }) {
   saveWriter = writerForSave(state.saveId);
   seatSelfOnHost();
   saveWriter.changed();
+  // The guest's copy is the room's world now, also after a refused adoption.
+  applySendingMoment(partyCopyPacer, MOMENT.PLAYED_FROM_OFFERED_COPY);
   state.isWorldDrawPending = true;
   showRoomStatus();
   snapshotNow();

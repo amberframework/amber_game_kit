@@ -253,6 +253,40 @@ describe("party_copy_pacer isReserveCopyDue (review of PR #13, R2, R3)", () => {
   });
 });
 
+describe("party_copy_pacer stopSending (issue #14: a page whose adoption was refused)", () => {
+  it("refuses every copy and holds none while stopped, and sends again as the allowance lets it once resumed", () => {
+    const host = hostAt();
+    host.ordinaryCopy("join");
+    host.advance(1000);
+    // An ordinary copy is held for lack of allowance.
+    expect(host.ordinaryCopy("held")).toBeFalsy();
+    expect(host.pacer.isCopyWaiting()).toBeTruthy();
+    host.pacer.stopSending();
+    expect(host.pacer.isSendingStopped()).toBeTruthy();
+    // The held copy is dropped, and nothing goes: ordinary, urgent, final or held.
+    expect(host.pacer.isCopyWaiting()).toBeFalsy();
+    host.advance(10 * PARTY_COPY_EVERY_MS);
+    expect([host.ordinaryCopy("ordinary"), host.urgentCopy("urgent"), host.finalCopy()]).toEqual([false, false, false]);
+    host.frame();
+    expect(host.pacer.isCopyWaiting()).toBeFalsy();
+    expect(host.listOfSends.map((send) => send.reason)).toEqual(["join"]);
+    // A second stop changes nothing.
+    host.pacer.stopSending();
+    expect(host.pacer.isSendingStopped()).toBeTruthy();
+    host.pacer.resumeSending();
+    expect(host.pacer.isSendingStopped()).toBeFalsy();
+    expect(host.ordinaryCopy("adopted")).toBeTruthy();
+    expect(host.listOfSends.every((send) => send.isPassed)).toBeTruthy();
+  });
+
+  it("starts sending, and a resume without a stop changes nothing", () => {
+    const pacer = new PartyCopyPacer({ now: () => 0 });
+    expect(pacer.isSendingStopped()).toBeFalsy();
+    pacer.resumeSending();
+    expect([pacer.isSendingStopped(), pacer.isCopyDue(0), pacer.isReserveCopyDue(0), pacer.pagehideMaySpendReserve(0)]).toEqual([false, true, true, true]);
+  });
+});
+
 describe("party_copy_pacer roomAllowanceReported (issue #14: the relay reports the party_copy allowance in welcome)", () => {
   const reportedAt = 100_000;
   const pacerReporting = (refillMs) => {
