@@ -2,6 +2,16 @@
 
 Earlier releases are described in their [release notes](https://github.com/amberframework/amber_game_kit/releases).
 
+## Unreleased
+
+### Fixed
+
+- The sample game's TLS listener cap (`tls_listener.max_open_connections`) was equal to the shared `server.max_connections`, 2,000. A full TLS crowd then took every slot, so Caddy's 443 route and `/<game>/health` on the plain listener got no answer, and the TLS listener's own "listener full" refusal never fired. The sample game now sets it to 1,800, and the relay refuses to start with a TLS listener cap above `server.max_connections - 2` or below 1 (`SettingsRefused`) (#41).
+
+### Upgrading from 0.1.4
+
+1. If `relay/config/environments/production.yml` sets `tls_listener.max_open_connections` equal to `server.max_connections` (the pair 0.1.3 and 0.1.4 told games to copy), lower the TLS cap below the shared cap with room for the plain listener: the sample game uses 1,800 under 2,000. The relay refuses to start when the TLS cap is above `server.max_connections - 2`.
+
 ## 0.1.4 (2026-12-11)
 
 Patch release on Amber 2.0.0-beta.21 (`19ee2772`).

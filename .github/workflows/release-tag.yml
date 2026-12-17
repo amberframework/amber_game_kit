@@ -1,0 +1,30 @@
+name: Release tag
+
+# A release tag must name the version shard.yml carries at the tagged
+# commit, so lockfiles that pin the tag read that version (kit#10). The
+# test of the check runs on pull requests that change it.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "scripts/check_release_tag.rb"
+      - "scripts/check_release_tag_test.rb"
+      - ".github/workflows/release-tag.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  release-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the check
+        run: ruby scripts/check_release_tag_test.rb
+      - name: The tag matches shard.yml's version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: ruby scripts/check_release_tag.rb "$GITHUB_REF_NAME"
