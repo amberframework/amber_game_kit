@@ -35,6 +35,7 @@ describe("sample game party copy sending (issue #14, review of PR #50)", () => {
     applySendingMoment(pacer, MOMENT.ADOPTION_REFUSED);
     expect(pacer.isCopyDue(now)).toBeFalsy();
     applySendingMoment(pacer, MOMENT.HOST_WELCOME_FOR_HELD_WORLD); // the socket came back
+    pacer.roomAllowanceReported(0, now); // the same welcome's party_copy_refill_ms (#60): a full allowance
     expect(pacer.isCopyDue(now)).toBeFalsy();
     expect(pacer.isReserveCopyDue(now)).toBeFalsy();
     applySendingMoment(pacer, MOMENT.PLAYED_FROM_OFFERED_COPY);
