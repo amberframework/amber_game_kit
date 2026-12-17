@@ -131,6 +131,42 @@ describe("copy_exchange", () => {
     guest.deviceSaves.close();
   });
 
+  it("answers ignored and keeps nothing when the party copy is moved away between finding it and keeping it (review of PR #13, Q3)", async () => {
+    const guest = await phone({ role: "guest" });
+    const party = await envelope({ changeCount: 6, stints: [["a", 0], ["b", 1]] });
+    await guest.deviceSaves.putPartyCopy({ save_id: "party-w-1", room_code: "BCDF", list_of_former_room_codes: [], save_envelope: party });
+    await guest.exchange.reportCopy("w-1");
+    // The copy is found, then another keep moves it before this one runs.
+    const findSaveOrPartyCopy = guest.deviceSaves.findSaveOrPartyCopy.bind(guest.deviceSaves);
+    let movedAway = null;
+    guest.deviceSaves.findSaveOrPartyCopy = async (saveId) => {
+      const found = await findSaveOrPartyCopy(saveId);
+      movedAway = await guest.deviceSaves.keepPartyCopyAsOtherBranch("party-w-1");
+      return found;
+    };
+    expect(await guest.exchange.copyRequested({ body: JSON.stringify({ answer: KEEP_YOUR_COPY }) })).toBe("ignored");
+    expect(movedAway.is_other_branch).toBe(true);
+    expect(guest.heard.listOfKept).toEqual([]);
+    expect((await guest.deviceSaves.listOfOtherBranches()).length).toBe(1);
+    guest.deviceSaves.close();
+  });
+
+  it("stores a newer party copy and keeps the copy in its place in call order, so the world ends up in exactly one store (review of PR #13, Q3)", async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const guest = await phone({ role: "guest" });
+      const party = await envelope({ changeCount: 6, stints: [["a", 0], ["b", 1]] });
+      const newer = await envelope({ changeCount: 9, stints: [["a", 0], ["b", 1]], world: { use_count: 9 } });
+      await guest.deviceSaves.putPartyCopy({ save_id: "party-w-1", room_code: "BCDF", list_of_former_room_codes: [], save_envelope: party });
+      // Both start together; the keep is called second, so it moves the newer copy.
+      const storing = guest.deviceSaves.putPartyCopy({ save_id: "party-w-1", room_code: "BCDF", list_of_former_room_codes: [], save_envelope: newer });
+      const keeping = guest.deviceSaves.keepPartyCopyAsOtherBranch("party-w-1");
+      const [stored, kept] = await Promise.all([storing, keeping]);
+      expect([round, stored.outcome, kept.save_envelope.change_count]).toEqual([round, "replaced", 9]);
+      expect([round, (await guest.deviceSaves.listOfPartyCopies()).length, (await guest.deviceSaves.listOfOtherBranches()).length]).toEqual([round, 0, 1]);
+      guest.deviceSaves.close();
+    }
+  });
+
   it("sends no report for a world the phone keeps no save of", async () => {
     const guest = await phone({ role: "guest" });
     await keepSave(guest.deviceSaves, await envelope({ worldIdentifier: "w-other" }));
