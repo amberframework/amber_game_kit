@@ -289,7 +289,13 @@ async function adoptTheRoomsWorld(envelope) {
   // otherwise wait a minute), and the relay may drop that one copy when the
   // room's allowance was still spent; the next goes 30 s later.
   partyCopyPacer.tookOverRoom(performance.now());
-  if (state.adoption === ADOPTION_REFUSED) return false;
+  // A refused adoption leaves this phone's own world, not the room's: it
+  // sends the room no party copy of it until it holds the room's world again.
+  if (state.adoption === ADOPTION_REFUSED) {
+    partyCopyPacer.stopSending();
+    return false;
+  }
+  partyCopyPacer.resumeSending();
   readWorld();
   state.worldIdentifier = envelope.world_identifier;
   // The old writer stops first: no write of the adopted world reaches the old save.
@@ -379,6 +385,7 @@ function reopenKeptWorld() {
   state.keptWorldToReopen = null;
   if (state.isStopped || rules.loadSave(kept.record.save_envelope) !== SAVE_LOADED) return false;
   state.role = "host";
+  partyCopyPacer.resumeSending();
   ownUseTally.tookOverAsHost();
   state.saveId = kept.record.save_id;
   state.reopenToken = kept.tokens.reopen_token;
@@ -457,6 +464,7 @@ function connectRelay() {
     rememberSeatedPlayers([state.playerId, ...(envelope.list_of_player_ids || [])]);
     let isWorldOursToSend = true;
     if (isHostingSomeoneElsesWorld(envelope, state.role)) isWorldOursToSend = await adoptTheRoomsWorld(envelope);
+    else if (envelope.role === "host") partyCopyPacer.resumeSending();
     if (state.isStopped) return;
     // A plain page seated as a guest (another phone hosts its room now) leaves
     // its own save as it was: its writer stops without writing the room's world.

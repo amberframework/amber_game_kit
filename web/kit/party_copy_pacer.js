@@ -30,6 +30,11 @@
 // so a host that reopens or rejoins its own room within a minute of the
 // room's last copies may have its first copy dropped.
 //
+// A page whose adoption of the room's world was refused holds no world it
+// may send as the room's: it calls stopSending(), and every copy (ordinary,
+// urgent or final) is refused, and none is held, until resumeSending() after
+// it adopts the room's world or hosts a world of its own again.
+//
 // How the bound is kept: the relay's bucket is a capped bucket, so its
 // deficit when a copy arrives is the largest, over each copy j sent since,
 // of (copies from j on) x everyMs - (time since copy j arrived). The pacer
@@ -62,6 +67,7 @@ export class PartyCopyPacer {
     this.listOfSentAt = [];
     this.isWaiting = false;
     this.sentCount = 0;
+    this.isStopped = false;
   }
 
   // The most the relay's bucket can be short of full (in ms of refill) when
@@ -84,6 +90,7 @@ export class PartyCopyPacer {
   // Whether an ordinary copy may go at *now*. One that may not is held
   // (isCopyWaiting) until a copy goes.
   isCopyDue(now = this.now()) {
+    if (this.isStopped) return false;
     const isDue = this.hasAllowanceFor(this.keepOneForHandoff ? this.burst : 1, now);
     if (!isDue) this.isWaiting = true;
     return isDue;
@@ -130,6 +137,22 @@ export class PartyCopyPacer {
   // guest's save), which every guest compares its own copy against. A
   // pagehide soon after it may then find no copy left until the next refill.
   isReserveCopyDue(now = this.now()) {
-    return this.hasAllowanceFor(1, now);
+    return !this.isStopped && this.hasAllowanceFor(1, now);
   }
+
+  // This page holds no world it may send as the room's (its adoption was
+  // refused): no copy goes, and a held copy is dropped, not sent later.
+  stopSending() {
+    this.isStopped = true;
+    this.isWaiting = false;
+  }
+
+  // This page holds the room's world again (it adopted it, or hosts its own):
+  // copies go as the allowance lets them.
+  resumeSending() {
+    this.isStopped = false;
+  }
+
+  // True between stopSending() and resumeSending().
+  isSendingStopped() { return this.isStopped; }
 }
