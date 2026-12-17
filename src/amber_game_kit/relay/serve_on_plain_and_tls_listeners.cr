@@ -104,10 +104,13 @@ module AmberGameKit::Relay
 
     # Raises `SettingsUnsupported` for settings this layout cannot serve: a
     # second process, a UNIX socket, `server.ssl` (the plain listener stays
-    # plain) or both listeners on one port.
+    # plain) or both listeners on one port; and `SettingsRefused` for a TLS
+    # listener cap that leaves the plain listener no slot
+    # (`TlsListenerSettings#check_plain_listener_keeps_a_slot!`).
     private def check_settings! : Nil
       settings = Amber.settings
       amber_server.check_listener_settings!
+      tls_listener.check_plain_listener_keeps_a_slot!(settings.server.max_connections)
       raise SettingsUnsupported.new("tls_listener serves one process; set process_count to 1") if settings.process_count > 1
       raise SettingsUnsupported.new("tls_listener cannot be combined with server.unix_socket") if settings.server.listens_on_unix_socket?
       raise SettingsUnsupported.new("tls_listener keeps the server.host listener plain; leave server.ssl unset") if amber_server.ssl_enabled?
