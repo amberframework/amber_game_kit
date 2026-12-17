@@ -435,7 +435,7 @@ export class DeviceSaves {
   async moveToRoomCode(saveId, newCode) {
     const record = await this.getSave(saveId);
     if (!record || record.room_code === newCode) return record;
-    record.list_of_former_room_codes = [...new Set([...(record.list_of_former_room_codes || []), record.room_code])];
+    record.list_of_former_room_codes = listOfFormerRoomCodesWith(record, record.room_code);
     record.room_code = newCode;
     return this.putSave(record);
   }
@@ -453,7 +453,7 @@ export class DeviceSaves {
       if (relation === "descendant") {
         record.save_envelope = envelope;
         if (options.roomCode && options.roomCode !== record.room_code) {
-          record.list_of_former_room_codes = [...new Set([...(record.list_of_former_room_codes || []), record.room_code])];
+          record.list_of_former_room_codes = listOfFormerRoomCodesWith(record, record.room_code);
           record.room_code = options.roomCode;
         }
         await this.putSave(record);
@@ -508,6 +508,13 @@ export class DeviceSaves {
 }
 
 // True when *record* has, or had, room code *code*.
+// The record's former room codes with *code* added once. An empty code (a
+// save that never had a room) is never recorded, and one an earlier kit
+// recorded is dropped, so no save lists "" as a former code.
+export function listOfFormerRoomCodesWith(record, code) {
+  return [...new Set([...(record.list_of_former_room_codes || []), code])].filter((former) => typeof former === "string" && former !== "");
+}
+
 export function isSaveOfRoom(record, code) {
   return record.room_code === code || (record.list_of_former_room_codes || []).includes(code);
 }
@@ -538,12 +545,13 @@ export function downloadFile(file) {
 //
 // The record a write stores: the snapshot's fields over the stored record's,
 // with list_of_former_room_codes the union of both (plus the stored room code
-// when the snapshot names another), never the current code.
+// when the snapshot names another), never the current code and never "".
 export function mergedSaveRecord(saveId, stored, snapshot) {
   const roomCode = snapshot.room_code ?? (stored ? stored.room_code : "");
   const listOfFormer = new Set([...((stored && stored.list_of_former_room_codes) || []), ...(snapshot.list_of_former_room_codes || [])]);
   if (stored && stored.room_code && stored.room_code !== roomCode) listOfFormer.add(stored.room_code);
   listOfFormer.delete(roomCode);
+  listOfFormer.delete("");
   return { ...(stored || {}), ...snapshot, save_id: saveId, room_code: roomCode, list_of_former_room_codes: [...listOfFormer] };
 }
 
