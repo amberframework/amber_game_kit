@@ -21,7 +21,8 @@
 #    rooms, handoffs), after every number is taken, so their Chrome launches
 #    never land in the measured frames;
 # 8. writes build/playtest/<run>.json:
-#    { game, kit_commit, runner, probe, transferred_bytes_before_first_playable,
+#    { game, kit_commit (the kit this tool runs from), kit_commit_pinned (the
+#      game's shard.lock pin, or null), runner, probe, transferred_bytes_before_first_playable,
 #      resume_ms (the slower of the two), resume_ms_by_cause, declared_action_kinds,
 #      list_of_checks, minutes, utc }
 # Exits 1 when any check failed. The budget is judged by budget_check.rb.
@@ -190,9 +191,9 @@ module AmberGameKit
       attr_reader :run_record
 
       def initialize(game:, kit_commit:, runner:, probe:, transferred_bytes_before_first_playable:, resume_ms_by_cause:,
-                     declared_action_kinds:, list_of_checks:, minutes:)
+                     declared_action_kinds:, list_of_checks:, minutes:, kit_commit_pinned: nil)
         @run_record = {
-          "game" => game, "kit_commit" => kit_commit, "runner" => runner,
+          "game" => game, "kit_commit" => kit_commit, "kit_commit_pinned" => kit_commit_pinned, "runner" => runner,
           "probe" => probe,
           "transferred_bytes_before_first_playable" => transferred_bytes_before_first_playable,
           "resume_ms" => slowest(resume_ms_by_cause),
@@ -288,13 +289,14 @@ module AmberGameKit
       # The ServeGameWhileRunning serving the game under --serve, else nil.
       attr_accessor :server
 
-      def initialize(steps_class:, url:, minutes:, runner:, game:, kit_commit:, run_path:, phone_factory: nil, output: $stdout)
+      def initialize(steps_class:, url:, minutes:, runner:, game:, kit_commit:, run_path:, kit_commit_pinned: nil, phone_factory: nil, output: $stdout)
         @steps_class = steps_class
         @url = url
         @minutes = minutes
         @runner = runner
         @game = game
         @kit_commit = kit_commit
+        @kit_commit_pinned = kit_commit_pinned
         @run_path = run_path
         @phone_factory = phone_factory || ->(label, options) { ChromePipe.new(**{ profile: :reference_phone, label: label }.merge(options)) }
         @output = output
@@ -321,7 +323,7 @@ module AmberGameKit
           steps.after_measurement(phone)
           @playtest.check("no page exceptions", phone.console_lines.grep(/EXCEPTION/).first(3).join("\n")) { phone.console_lines.grep(/EXCEPTION/).empty? }
           @run_file = PlaytestRunFile.new(
-            game: @game, kit_commit: @kit_commit, runner: @runner, probe: probe,
+            game: @game, kit_commit: @kit_commit, kit_commit_pinned: @kit_commit_pinned, runner: @runner, probe: probe,
             transferred_bytes_before_first_playable: transferred, resume_ms_by_cause: resume_ms_by_cause,
             declared_action_kinds: steps.list_of_declared_action_kinds, list_of_checks: @playtest.list_of_checks, minutes: @minutes
           ).perform
@@ -388,9 +390,11 @@ if $PROGRAM_NAME == __FILE__
     steps_class = AmberGameKit::Tooling.load_steps_class(File.expand_path(steps_path, game_root))
     run_name = AmberGameKit::Tooling.take_option(arguments, "--run", "#{File.basename(steps_path, ".rb")}-#{Time.now.utc.strftime("%Y%m%dT%H%M%SZ")}")
     is_serving = AmberGameKit::Tooling.take_flag?(arguments, "--serve")
+    kit_commits = AmberGameKit::Tooling.kit_commits_for_receipt(game_root)
     playtest = AmberGameKit::Tooling::PlayGameOnReferencePhone.new(
       steps_class: steps_class, url: url, minutes: minutes, runner: runner,
-      game: config["game"] || File.basename(game_root), kit_commit: AmberGameKit::Tooling.kit_commit_for(game_root),
+      game: config["game"] || File.basename(game_root), kit_commit: kit_commits.fetch("kit_commit"),
+      kit_commit_pinned: kit_commits.fetch("kit_commit_pinned"),
       run_path: File.join(game_root, "build", "playtest", "#{run_name}.json")
     )
     if is_serving

@@ -32,6 +32,9 @@
 // two paths while a direct link opens or closes; a screen keeps the newest
 // and drops older ones. A fresh relay connection (a welcome) starts a fresh
 // WorldOrder: new WorldOrder(), startTerm(host_tenure), keep(world_order).
+// A guest promoted to host compares the world it kept with the one the relay
+// hands it in `role`: isKeptNewerThan(envelope.world_order) is true when its
+// own world is newer, so it keeps playing that one instead of the relay's.
 
 export const RELAY_BACKUP_EVERY_MS = 1000;
 export const SNAPSHOT_HEARTBEAT_MS = 1500;
@@ -96,6 +99,13 @@ export class WorldOrder {
   // unstamped world (0 or missing) is never older.
   isOlderThanKept(order) {
     return Boolean(order) && order < this.keptOrder;
+  }
+
+  // Promoted host: true when the kept world is newer than the stamp `order`
+  // (the relay's copy in `role`); an unstamped `order` (0 or missing) is older
+  // than any kept stamp, and nothing kept is never newer.
+  isKeptNewerThan(order) {
+    return this.keptOrder > (order || 0);
   }
 
   // Screen: remembers the stamp of a world it loaded; an unstamped one changes nothing.

@@ -261,7 +261,44 @@ describe "deploy Caddy route check" do
     assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(comment_brace)))
     refute host_check_passes?(site(comment_brace))
   end
-  
+
+  it "refuses a line outside the block that uses the block's matcher for the path (review of PR #13, Q2)" do
+    matcher_block = "\t# BEGIN amber-game-kit quest\n\t@quest path /quest/*\n\thandle @quest {\n\t\treverse_proxy 127.0.0.1:1\n\t}\n\t# END amber-game-kit quest\n"
+    ["\thandle @quest {\n\t\trespond 404\n\t}\n", "\theader @quest X-Game quest\n", "\treverse_proxy @quest 127.0.0.1:2\n"].each do |outside|
+      assert_match(/line \d+ routes \/quest\/ outside the marker block: [a-z_]+ @quest/, refusal_for(site(matcher_block + outside)), outside)
+      refute host_check_passes?(site(matcher_block + outside)), outside
+    end
+    # Before the block too, and with tabs as separators.
+    assert_match(/routes \/quest\/ outside the marker block: header\t@quest/, refusal_for(site("\theader\t@quest X-Game quest\n" + matcher_block)))
+    refute host_check_passes?(site("\theader\t@quest X-Game quest\n" + matcher_block))
+    # Another matcher's name outside the block, a comment naming @quest, and a longer name stay allowed.
+    ["\theader @other X-Game other\n", "\t# handle @quest is inside the block\n", "\theader @quest2 X-Game other\n"].each do |allowed|
+      assert_match(/PASS/, check(site(matcher_block + allowed)), allowed)
+      assert host_check_passes?(site(matcher_block + allowed)), allowed
+    end
+  end
+
+  it "counts a path matcher's `path` only at the matcher block's own depth, so `not { path }` is not the game's matcher (review of PR #13, Q4)" do
+    not_block = "\t# BEGIN amber-game-kit quest\n\tredir /quest /quest/ 308\n\t@notquest {\n\t\tnot {\n\t\t\tpath /quest/*\n\t\t}\n\t}\n" \
+                "\treverse_proxy @notquest 127.0.0.1:1\n\t# END amber-game-kit quest\n"
+    assert_match(/holds no \/quest\/ route with a reverse_proxy/, refusal_for(site(not_block)))
+    refute host_check_passes?(site(not_block))
+    # The matcher's own `path` after the nested block still counts.
+    after_nested = "\t# BEGIN amber-game-kit quest\n\t@quest {\n\t\tnot {\n\t\t\theader X-Skip 1\n\t\t}\n\t\tpath /quest/*\n\t}\n" \
+                   "\treverse_proxy @quest 127.0.0.1:43130\n\t# END amber-game-kit quest\n"
+    assert_match(/PASS/, check(site(after_nested)))
+    assert host_check_passes?(site(after_nested))
+  end
+
+  it "writes the host script's awk escapes as text, with no raw carriage return or tab byte in its program (review of PR #13, Q5)" do
+    script = AmberGameKit::Tooling.caddy_route_check_script(config.merge("site_file" => "/srv/caddy/site.caddy"))
+    program = script[/'\n(.*)'/m, 1]
+    refute_nil program
+    refute_includes program, "\r"
+    refute_includes program, "\t"
+    assert_includes program, 'sub(/\r$/, "", line)'
+  end
+
   it "agrees with the host script on an end marker before the begin marker and on CRLF line endings (review of PR #13, m4)" do
     early_end = "\t# END amber-game-kit quest\n\t# BEGIN amber-game-kit quest\n\treverse_proxy /quest/* 127.0.0.1:1\n"
     assert_match(/comes before|exactly one/, refusal_for(site(early_end)))
