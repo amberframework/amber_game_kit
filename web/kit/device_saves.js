@@ -535,6 +535,12 @@ export function downloadFile(file) {
 // other copy goes to a new save of its own and the stored record becomes an
 // other-branch entry; the writer writes to the new save from then on and calls
 // onKeptApart(record, formerSaveId) so the page follows.
+// onWritten(record, writeNumber) hears each stored write (writeNumber counts
+// this writer's writes from 1). With onWriteRefused(error, writeNumber), a
+// write the device refuses (a full disk, a private window's storage) is
+// reported there and its flush answers null; play goes on and the next change
+// writes again. Without it the flush rejects, as before. A refused write never
+// stops the writes after it.
 //
 // The record a write stores: the snapshot's fields over the stored record's,
 // with list_of_former_room_codes the union of both (plus the stored room code
@@ -548,9 +554,12 @@ export function mergedSaveRecord(saveId, stored, snapshot) {
 }
 
 export class CoalescedSaveWriter {
-  constructor({ deviceSaves, saveId, snapshot, intervalMs = WRITE_AT_MOST_EVERY_MS, doc = document, win = window, onKeptApart = null }) {
+  constructor({ deviceSaves, saveId, snapshot, intervalMs = WRITE_AT_MOST_EVERY_MS, doc = document, win = window, onKeptApart = null,
+    onWritten = null, onWriteRefused = null }) {
     this.deviceSaves = deviceSaves;
     this.onKeptApart = onKeptApart;
+    this.onWritten = onWritten;
+    this.onWriteRefused = onWriteRefused;
     this.saveId = saveId;
     this.snapshot = snapshot;
     this.intervalMs = intervalMs;
@@ -583,14 +592,24 @@ export class CoalescedSaveWriter {
     this.hasUnwrittenChange = false;
     this.lastWriteAt = performance.now();
     this.writeCount += 1;
+    const writeNumber = this.writeCount;
     const snapshot = this.snapshot();
-    this.writing = this.writing.then(async () => {
+    // An earlier refused write leaves the chain for the next one.
+    this.writing = this.writing.catch(() => null).then(async () => {
       const formerSaveId = this.saveId;
-      const answer = await this.deviceSaves.writeSnapshot(formerSaveId, snapshot);
+      let answer;
+      try {
+        answer = await this.deviceSaves.writeSnapshot(formerSaveId, snapshot);
+      } catch (error) {
+        if (!this.onWriteRefused) throw error;
+        this.onWriteRefused(error, writeNumber);
+        return null;
+      }
       if (answer.outcome === "kept_apart") {
         this.saveId = answer.record.save_id;
         if (this.onKeptApart) await this.onKeptApart(answer.record, formerSaveId);
       }
+      if (this.onWritten) this.onWritten(answer.record, writeNumber);
       return answer.record;
     });
     return this.writing;
