@@ -311,16 +311,39 @@ describe "build_mac_app compiler keg" do
   before { @dir = Dir.mktmpdir }
   after { FileUtils.rm_rf(@dir) }
 
-  def pin
-    { "formula" => "crimson-knight/agent-crystal/agent-crystal", "version" => "1.22.3-incremental-11", "pkg_version" => "1.22.3-incremental-11" }
+  def wrapper_text
+    "#!/bin/sh\necho 'Crystal 1.22.3 (2026-11-13)'\n"
   end
 
-  # A keg like Homebrew's: bin/crystal-alpha (a wrapper) runs libexec/agent-crystal-bin.
+  # The lock's crystal_alpha entry, with poured_keg_sha256 for the arm64_tahoe
+  # bottle set to what keg("1.22.3-incremental-11") holds.
+  def pin(poured_keg_sha256 = { "arm64_tahoe" => pinned_files })
+    { "formula" => "crimson-knight/agent-crystal/agent-crystal", "version" => "1.22.3-incremental-11", "pkg_version" => "1.22.3-incremental-11",
+      "poured_keg_sha256" => poured_keg_sha256 }
+  end
+
+  def pinned_files
+    stdlib = Dir.mktmpdir
+    begin
+      write_file(File.join(stdlib, "prelude.cr"), "# prelude\n")
+      write_file(File.join(stdlib, "compiler", "crystal.cr"), "# compiler\n")
+      stdlib_tree = AmberGameKit::Tooling.tree_sha256(stdlib)
+    ensure
+      FileUtils.rm_rf(stdlib)
+    end
+    { "homebrew_prefix" => "/opt/homebrew", "compiler_binary" => Digest::SHA256.hexdigest("compiler 1.22.3-incremental-11\n"),
+      "wrapper" => Digest::SHA256.hexdigest(wrapper_text), "stdlib_tree" => stdlib_tree }
+  end
+
+  # A keg like Homebrew's: bin/crystal-alpha (a wrapper) runs libexec/agent-crystal-bin
+  # with share/agent-crystal/src as its standard library.
   def keg(version)
     keg_path = File.join(@dir, "Cellar", "agent-crystal", version)
     FileUtils.mkdir_p([File.join(keg_path, "bin"), File.join(keg_path, "libexec")])
     write_file(File.join(keg_path, "libexec", "agent-crystal-bin"), "compiler #{version}\n")
-    wrapper = write_file(File.join(keg_path, "bin", "crystal-alpha"), "#!/bin/sh\necho 'Crystal 1.22.3 (2026-11-13)'\n")
+    write_file(File.join(keg_path, "share", "agent-crystal", "src", "prelude.cr"), "# prelude\n")
+    write_file(File.join(keg_path, "share", "agent-crystal", "src", "compiler", "crystal.cr"), "# compiler\n")
+    wrapper = write_file(File.join(keg_path, "bin", "crystal-alpha"), wrapper_text)
     File.chmod(0o755, wrapper)
     keg_path
   end
@@ -333,21 +356,77 @@ describe "build_mac_app compiler keg" do
     bin
   end
 
-  it "records the keg, its version and the compiler binary's sha256 when the keg is the locked pkg_version" do
+  def resolve(keg_path, lock_pin: pin, bottle_tag: "arm64_tahoe")
+    AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: lock_pin, path_env: "#{linked_bin(keg_path)}:/usr/bin", bottle_tag: bottle_tag).perform
+  end
+
+  def refusal_message(&block)
+    assert_raises(AmberGameKit::Tooling::Refusal, &block).message
+  end
+
+  it "records the keg, its version, the bottle tag and the sha256 of the compiler binary, wrapper and stdlib when all match the lock" do
     keg_path = keg("1.22.3-incremental-11")
-    compiler_keg = AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{linked_bin(keg_path)}:/usr/bin").perform
+    compiler_keg = resolve(keg_path)
     assert_equal File.realpath(keg_path), compiler_keg["path"]
     assert_equal "1.22.3-incremental-11", compiler_keg["version"]
-    assert_equal Digest::SHA256.hexdigest("compiler 1.22.3-incremental-11\n"), compiler_keg["binary_sha256"]
+    assert_equal "arm64_tahoe", compiler_keg["bottle_tag"]
+    assert_equal pinned_files["compiler_binary"], compiler_keg["binary_sha256"]
+    assert_equal pinned_files["wrapper"], compiler_keg["wrapper_sha256"]
+    assert_equal pinned_files["stdlib_tree"], compiler_keg["stdlib_tree_sha256"]
     assert compiler_keg["binary"].end_with?("libexec/agent-crystal-bin")
+    assert compiler_keg["stdlib"].end_with?("share/agent-crystal/src")
+  end
+
+  it "uses the newest older macOS pin on a newer macOS, as Homebrew pours the older bottle there" do
+    assert_equal "arm64_tahoe", resolve(keg("1.22.3-incremental-11"), bottle_tag: "arm64_golden_gate")["bottle_tag"]
+  end
+
+  it "refuses a compiler binary one byte off the lock, naming the part and both sha256" do
+    keg_path = keg("1.22.3-incremental-11")
+    File.write(File.join(keg_path, "libexec", "agent-crystal-bin"), "compiler 1.22.3-incremental-11\n\n")
+    actual = Digest::SHA256.hexdigest("compiler 1.22.3-incremental-11\n\n")
+    message = refusal_message { resolve(keg_path) }
+    assert_includes message, "is not the arm64_tahoe bottle poured under /opt/homebrew that toolchain.lock.json pins"
+    assert_includes message, "compiler_binary sha256 #{actual}, lock says #{pinned_files["compiler_binary"].inspect}"
+    refute_includes message, "wrapper sha256"
+  end
+
+  it "refuses a wrapper that differs from the lock, as one poured under another prefix does" do
+    keg_path = keg("1.22.3-incremental-11")
+    File.write(File.join(keg_path, "bin", "crystal-alpha"), wrapper_text.sub("echo", "exec echo"))
+    assert_includes refusal_message { resolve(keg_path) }, "wrapper sha256 #{Digest::SHA256.hexdigest(wrapper_text.sub("echo", "exec echo"))}"
+  end
+
+  it "refuses a standard library with one file edited, one file added, or none at all" do
+    keg_path = keg("1.22.3-incremental-11")
+    stdlib = File.join(keg_path, "share", "agent-crystal", "src")
+    File.write(File.join(stdlib, "prelude.cr"), "# prelude edited\n")
+    assert_includes refusal_message { resolve(keg_path) }, "stdlib_tree sha256 "
+    File.write(File.join(stdlib, "prelude.cr"), "# prelude\n")
+    write_file(File.join(stdlib, "extra.cr"), "")
+    FileUtils.rm_f(File.join(@dir, "bin", "crystal-alpha"))
+    assert_includes refusal_message { resolve(keg_path) }, "stdlib_tree sha256 "
+    FileUtils.rm_rf(stdlib)
+    FileUtils.rm_f(File.join(@dir, "bin", "crystal-alpha"))
+    assert_includes refusal_message { resolve(keg_path) }, "stdlib_tree sha256 missing, lock says"
+  end
+
+  it "refuses a lock with no poured_keg_sha256 for this Mac's bottle, and a lock with none at all" do
+    keg_path = keg("1.22.3-incremental-11")
+    assert_equal "toolchain.lock.json has no crystal_alpha.poured_keg_sha256 for arm64_sequoia, so the compiler cannot be checked",
+                 refusal_message { resolve(keg_path, bottle_tag: "arm64_sequoia") }
+    FileUtils.rm_f(File.join(@dir, "bin", "crystal-alpha"))
+    lock_pin = pin.reject { |key, _value| key == "poured_keg_sha256" }
+    assert_equal "toolchain.lock.json has no crystal_alpha.poured_keg_sha256 for arm64_tahoe, so the compiler cannot be checked",
+                 refusal_message { resolve(keg_path, lock_pin: lock_pin) }
   end
 
   it "refuses another keg of the same release, whose version line is the same" do
     keg("1.22.3-incremental-11")
     other_revision = keg("1.22.3-incremental-11_1")
-    message = assert_raises(AmberGameKit::Tooling::Refusal) do
-      AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{File.join(other_revision, "bin")}:/usr/bin").perform
-    end.message
+    message = refusal_message do
+      AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: "#{File.join(other_revision, "bin")}:/usr/bin", bottle_tag: "arm64_tahoe").perform
+    end
     assert_match(/keg 1.22.3-incremental-11_1; toolchain.lock.json wants 1.22.3-incremental-11/, message)
   end
 
@@ -355,7 +434,17 @@ describe "build_mac_app compiler keg" do
     loose = File.join(@dir, "loose")
     FileUtils.mkdir_p(loose)
     File.chmod(0o755, write_file(File.join(loose, "crystal-alpha"), "#!/bin/sh\n"))
-    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: loose).perform }
-    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: @dir).perform }
+    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: loose, bottle_tag: "arm64_tahoe").perform }
+    assert_raises(AmberGameKit::Tooling::Refusal) { AmberGameKit::Tooling::ResolveCompilerKeg.new(pin: pin, path_env: @dir, bottle_tag: "arm64_tahoe").perform }
+  end
+
+  it "pins every Mac bottle tag the lock publishes for crystal-alpha, with all four fields" do
+    crystal_alpha = AmberGameKit::Tooling.toolchain_lock(kit_root).fetch("crystal_alpha")
+    list_of_mac_tags = crystal_alpha.fetch("bottle_sha256").keys.reject { |tag| tag.end_with?("_linux") }
+    assert_equal list_of_mac_tags.sort, crystal_alpha.fetch("poured_keg_sha256").keys.sort
+    crystal_alpha.fetch("poured_keg_sha256").each_value do |entry|
+      assert_equal %w[compiler_binary homebrew_prefix stdlib_tree wrapper], entry.keys.sort
+      %w[compiler_binary wrapper stdlib_tree].each { |part| assert_match(/\A[0-9a-f]{64}\z/, entry.fetch(part)) }
+    end
   end
 end
