@@ -33,6 +33,24 @@ describe "the sample game's relay" do
       .should start_with("sample_game relay ok, 1 rooms open")
   end
 
+  # Review of PR #13, n3: the reference game shows HealthSummary.of_request,
+  # as the guide tells every game's health controller to.
+  it "names the address it saw for the health request: the proxy header's from loopback, else the peer" do
+    registry = AmberGameKit::Relay::Registry.from_amber_settings(SampleGameRelay::LIST_OF_GAME_KINDS)
+    AmberGameKit::Relay.install(registry)
+    proxied = HTTP::Request.new("GET", "/sample_game/health", HTTP::Headers{"X-Game-Client-Address" => "203.0.113.7"})
+    proxied.remote_address = Socket::IPAddress.new("127.0.0.1", 50_000)
+    HealthController.new(HTTP::Server::Context.new(proxied, HTTP::Server::Response.new(IO::Memory.new))).show
+      .should end_with(", seen as 203.0.113.7")
+    direct = HTTP::Request.new("GET", "/sample_game/health", HTTP::Headers{"X-Game-Client-Address" => "203.0.113.7"})
+    direct.remote_address = Socket::IPAddress.new("198.51.100.20", 50_000)
+    HealthController.new(HTTP::Server::Context.new(direct, HTTP::Server::Response.new(IO::Memory.new))).show
+      .should end_with(", seen as 198.51.100.20")
+    no_peer = HTTP::Request.new("GET", "/sample_game/health")
+    HealthController.new(HTTP::Server::Context.new(no_peer, HTTP::Server::Response.new(IO::Memory.new))).show
+      .should end_with(", seen as unknown")
+  end
+
   # Review 4 (R4-n4): browsers ask for /favicon.ico on every page; the relay
   # answers 204 instead of logging a 404 stack trace each time.
   it "answers a browser's /favicon.ico with 204 and no body" do
