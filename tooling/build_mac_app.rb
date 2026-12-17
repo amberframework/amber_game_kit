@@ -12,8 +12,9 @@
 #   all       the three in order (the default)
 #
 # The build refuses a crystal-alpha whose version line or Homebrew keg is not the
-# one toolchain.lock.json pins (pkg_version), and the receipt records compiler_keg:
-# the keg path, its version and the sha256 of the compiler binary. It refuses a game
+# one toolchain.lock.json pins (pkg_version), or whose compiler binary, wrapper or
+# standard library differs from crystal_alpha.poured_keg_sha256, and the receipt
+# records compiler_keg: the keg path, its version and those three sha256. It refuses a game
 # whose lib/amber_game_kit is not this tool's own kit (CheckGameCompilesToolKit) and a
 # kit checkout with uncommitted changes; the receipt records kit_commit and kit_commit_pinned.
 #
@@ -51,6 +52,7 @@ require "timeout"
 require "uri"
 require "yaml"
 require_relative "kit_tooling"
+require_relative "verify_toolchain"
 
 module AmberGameKit
   module Tooling
@@ -277,22 +279,30 @@ module AmberGameKit
 
     # The command: build, sign, notarize.
     # The Homebrew keg the `crystal-alpha` on PATH comes from, checked
-    # against the lock's pkg_version: kegs of one Crystal release (such as
-    # 1.22.3-incremental-8 and -9) print the same version line, so only the
-    # keg tells them apart. perform answers the receipt's compiler_keg: the
-    # keg path, its version and the sha256 of the compiler binary it runs
-    # (libexec/<formula>-bin behind the wrapper, else the command itself).
+    # against the lock: its folder must be the lock's pkg_version (kegs of one
+    # Crystal release, such as 1.22.3-incremental-8 and -9, print the same
+    # version line, so only the keg tells them apart), and the files the build
+    # runs must hash to crystal_alpha.poured_keg_sha256 for the bottle this Mac
+    # pours: the compiler binary (libexec/<formula>-bin), the bin/crystal-alpha
+    # wrapper that runs it, and the standard library its CRYSTAL_PATH names
+    # (share/<formula>/src, hashed as Tooling.tree_sha256 hashes a folder).
+    # The pins are the files as Homebrew pours the locked bottle under the
+    # lock's homebrew_prefix (tooling/record_poured_keg_sha256.rb measures
+    # them), so a compiler built from source, a keg poured under another
+    # prefix and a hand-edited standard library are all refused. perform
+    # answers the receipt's compiler_keg: the keg path, its version, the
+    # bottle tag and each sha256.
     class ResolveCompilerKeg
-      def initialize(pin:, path_env: ENV["PATH"].to_s)
+      def initialize(pin:, path_env: ENV["PATH"].to_s, bottle_tag: nil)
         @pin = pin
         @path_env = path_env
+        @bottle_tag = bottle_tag
       end
 
       def perform
         command = list_of_path_folders.map { |folder| File.join(folder, "crystal-alpha") }.find { |path| File.file?(path) && File.executable?(path) }
         raise Refusal, "no crystal-alpha on PATH" unless command
         resolved = File.realpath(command)
-        formula_name = @pin.fetch("formula").split("/").last
         keg_path = resolved[%r{\A(.*/Cellar/#{Regexp.escape(formula_name)}/[^/]+)/}, 1]
         raise Refusal, "crystal-alpha at #{command} (#{resolved}) is not in a #{formula_name} Homebrew keg; the lock wants #{wanted_keg}" unless keg_path
         version = File.basename(keg_path)
@@ -302,13 +312,47 @@ module AmberGameKit
         end
         compiler_binary = File.join(keg_path, "libexec", "#{formula_name}-bin")
         compiler_binary = resolved unless File.file?(compiler_binary)
-        { "path" => keg_path, "version" => version, "binary" => compiler_binary, "binary_sha256" => Digest::SHA256.file(compiler_binary).hexdigest }
+        stdlib = File.join(keg_path, "share", formula_name, "src")
+        bottle_tag, keg_pin = poured_keg_pin
+        sha256_by_part = {
+          "compiler_binary" => Digest::SHA256.file(compiler_binary).hexdigest,
+          "wrapper" => Digest::SHA256.file(resolved).hexdigest,
+          "stdlib_tree" => File.directory?(stdlib) ? Tooling.tree_sha256(stdlib) : "missing",
+        }
+        refuse_unpinned_files(keg_path, bottle_tag, keg_pin, sha256_by_part)
+        { "path" => keg_path, "version" => version, "bottle_tag" => bottle_tag,
+          "binary" => compiler_binary, "binary_sha256" => sha256_by_part.fetch("compiler_binary"),
+          "wrapper" => resolved, "wrapper_sha256" => sha256_by_part.fetch("wrapper"),
+          "stdlib" => stdlib, "stdlib_tree_sha256" => sha256_by_part.fetch("stdlib_tree") }
       end
 
       private
 
+      def formula_name
+        @pin.fetch("formula").split("/").last
+      end
+
       def wanted_keg
         @pin["pkg_version"] || @pin.fetch("version")
+      end
+
+      # The lock's poured_keg_sha256 entry for the bottle this Mac pours, as [tag, entry].
+      def poured_keg_pin
+        pin_by_tag = @pin["poured_keg_sha256"] || {}
+        host_tag = @bottle_tag || ToolchainOnThisMachine.new.bottle_platform
+        tag = Tooling.bottle_tag_for(pin_by_tag.keys, host_tag)
+        raise Refusal, "toolchain.lock.json has no crystal_alpha.poured_keg_sha256 for #{host_tag}, so the compiler cannot be checked" unless tag
+        [tag, pin_by_tag.fetch(tag)]
+      end
+
+      def refuse_unpinned_files(keg_path, bottle_tag, keg_pin, sha256_by_part)
+        list_of_differences = sha256_by_part.reject { |part, sha256| keg_pin[part] == sha256 }.map do |part, sha256|
+          "#{part} sha256 #{sha256}, lock says #{keg_pin[part].inspect}"
+        end
+        return if list_of_differences.empty?
+        raise Refusal, "crystal-alpha's keg #{keg_path} is not the #{bottle_tag} bottle poured under #{keg_pin["homebrew_prefix"]} " \
+                       "that toolchain.lock.json pins:\n  #{list_of_differences.join("\n  ")}\n" \
+                       "reinstall crystal-alpha from the locked bottle (guide step 2)"
       end
 
       def list_of_path_folders
@@ -342,7 +386,7 @@ module AmberGameKit
         raise Refusal, "#{game_kit} is missing; install the game's shards first (shards-alpha install --frozen)" unless File.directory?(game_kit)
         refuse_dirty_kit_checkout
         pinned = Tooling.locked_kit_commit(File.join(@game_root, "shard.lock"))
-        built = kit_checkout? ? Tooling.git_head(@kit_root) : Tooling.locked_kit_commit(File.join(File.dirname(File.dirname(@kit_root)), "shard.lock"))
+        built = Tooling.built_kit_commit(@kit_root)
         refuse_other_kit(game_kit, pinned, built) unless File.realpath(game_kit) == File.realpath(@kit_root)
         { "kit_commit" => built || "unknown", "kit_commit_pinned" => pinned }
       end
