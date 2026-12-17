@@ -28,12 +28,15 @@
 // The relay counts per room, not per host: a guest promoted to host calls
 // tookOverRoom(now), and its pacer counts the room's whole allowance as
 // spent by the host before it, so its first copies wait for the refill
-// rather than being dropped. A page cannot see the room's bucket otherwise,
-// and a fresh page (a reload, a new tab, another device) starts with a pacer
-// that knows none of the room's recent copies: a host that reopens or
-// rejoins its own room on a fresh page within a minute of the room's last
-// copies may have its copies dropped by the relay for up to a minute, the
-// final copy on pagehide included.
+// rather than being dropped. A fresh page (a reload, a new tab, another
+// device) starts with a pacer that knows none of the room's recent copies,
+// so every host page passes the host welcome's party_copy_refill_ms to
+// roomAllowanceReported(refillMs, now), after any tookOverRoom: the pacer
+// then counts the room's bucket as the relay does, and the relay drops none
+// of its copies. On a relay whose welcome has no party_copy_refill_ms, a host
+// that reopens or rejoins its own room on a fresh page within a minute of the
+// room's last copies may have its copies dropped by the relay for up to a
+// minute, the final copy on pagehide included.
 //
 // How the bound is kept: the relay's bucket is a capped bucket, so its
 // deficit when a copy arrives is the largest, over each copy j sent since,

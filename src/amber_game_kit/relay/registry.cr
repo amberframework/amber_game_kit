@@ -512,7 +512,7 @@ module AmberGameKit::Relay
         host_tenure: room.host_tenure, world_identifier: room.world_identifier, reopen_token: reopen_token_text,
         seat_token: @seat_token.issue(room.code, room.world_identifier, player_id, now_utc + @game_limits.seat_token_lifetime),
         seat_proven: is_seat_proven, world_order: is_sent_the_world ? room.latest_world_order : 0_i64,
-        party_copy_refill_ms: is_hosting ? room.milliseconds_until_kind_allowance_full(@message_kind_set["party_copy"], now) : 0_u32))
+        party_copy_refill_ms: is_hosting ? room.milliseconds_until_kind_allowance_full(@message_kind_set["party_copy"], now) : nil))
       if is_hosting
         introduce_everyone_to_host(room)
       else

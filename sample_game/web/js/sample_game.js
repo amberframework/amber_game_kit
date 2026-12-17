@@ -293,10 +293,10 @@ async function adoptTheRoomsWorld(envelope) {
   ownUseTally.tookOverAsHost();
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
   // The host before this one may have spent the room's party_copy allowance.
-  // Only a promotion counts it as spent: a host that reopens or rejoins its
-  // own room sends its first copy at once (a guest waiting on it would
-  // otherwise wait a minute), and the relay may drop that one copy when the
-  // room's allowance was still spent; the next goes 30 s later.
+  // A promotion counts it as spent. One that comes through a welcome is then
+  // paced from the welcome's party_copy_refill_ms, the relay's own count
+  // (connectRelay's welcome handler), as is a host that reopens or rejoins its
+  // own room, so the relay drops none of their copies.
   partyCopyPacer.tookOverRoom(performance.now());
   if (state.adoption === ADOPTION_REFUSED) return false;
   readWorld();

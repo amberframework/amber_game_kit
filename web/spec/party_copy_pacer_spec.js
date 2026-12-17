@@ -267,6 +267,24 @@ describe("party_copy_pacer roomAllowanceReported (issue #14: the relay reports t
     expect(pacer.isCopyDue(reportedAt)).toBeTruthy();
   });
 
+  // Review of PR #60, MAJOR 1: a page promoted through a welcome has just run
+  // tookOverRoom (the whole burst spent); the relay's 0 for a full room must
+  // undo that worst case, or the first copy waits a minute.
+  it("lets a page that took over the room send at once when the welcome then reports a full allowance (0)", () => {
+    const pacer = new PartyCopyPacer({ now: () => reportedAt });
+    pacer.tookOverRoom(reportedAt);
+    expect(pacer.isCopyDue(reportedAt)).toBeFalsy();
+    pacer.roomAllowanceReported(0, reportedAt);
+    expect(pacer.isCopyDue(reportedAt)).toBeTruthy();
+  });
+
+  it("keeps tookOverRoom's worst case when the welcome carries no field (an older relay)", () => {
+    const pacer = new PartyCopyPacer({ now: () => reportedAt });
+    pacer.tookOverRoom(reportedAt);
+    pacer.roomAllowanceReported(undefined, reportedAt);
+    expect(pacer.isCopyDue(reportedAt)).toBeFalsy();
+  });
+
   it("counts one copy short (30 000 ms) as the reserve there and the burst back one refill later", () => {
     const pacer = pacerReporting(PARTY_COPY_EVERY_MS);
     expect(pacer.isReserveCopyDue(reportedAt)).toBeTruthy();
