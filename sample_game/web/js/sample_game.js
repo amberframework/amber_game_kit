@@ -22,6 +22,7 @@ import { CopyExchange, copyReportFor, withQuestion } from "../kit/copy_exchange.
 import { PartyCopyPacer } from "../kit/party_copy_pacer.js";
 import { PLAYER_ID_PATTERN } from "../kit/player_id.js";
 import { OwnUseTally } from "./own_use_tally.js";
+import { saveNoteWriterCallbacks, markOpenedFromFile, takeOpenedFromFileMark, OPENED_FROM_A_SAVE_FILE } from "./save_notes.js";
 
 const ROOM_ROWS = [
   "############",
@@ -142,6 +143,9 @@ const state = {
   listOfCopyQuestions: [],
   // Guest: its save of this world that the room's copy does not descend from.
   newerCopy: null,
+  // Host: the save in play was opened from a file and its room has not
+  // opened yet; the welcome shows OPENED_FROM_A_SAVE_FILE (kit#26).
+  isOpenedFromFile: false,
 };
 
 let input = null;
@@ -182,18 +186,21 @@ function ownWalker() {
   return state.world.list_of_walkers.find((walker) => walker.player_id === state.playerId) || null;
 }
 
-// The host applies an action to its own rules and marks the world for the save and the guests.
-function applyOnHost(action) {
+// The host applies an action to its own rules and marks the world for the
+// save and the guests. isPlayerChange is false only for the page seating its
+// own walker as it sets up a world, which is no change a player made, so its
+// write shows no "Saved on this device" (kit#26).
+function applyOnHost(action, { isPlayerChange = true } = {}) {
   const result = rules.apply(action);
   if (result.accepted) {
     state.isWorldChanged = true;
-    if (saveWriter) saveWriter.changed();
+    if (saveWriter) saveWriter.changed({ isPlayerChange });
   }
   return result;
 }
 
 function seatSelfOnHost() {
-  applyOnHost({ player_id: state.playerId, act: "stand", feet_x: 0, feet_y: 0 });
+  applyOnHost({ player_id: state.playerId, act: "stand", feet_x: 0, feet_y: 0 }, { isPlayerChange: false });
   readWorld();
   const walker = ownWalker();
   state.feet = walker ? { x: walker.feet_x, y: walker.feet_y } : { x: 40, y: 42 };
@@ -281,6 +288,8 @@ function keepPartyCopy(body) {
 // adoption then makes no writer (review 6, R6-n1).
 async function adoptTheRoomsWorld(envelope) {
   state.role = "host";
+  // The room's world, not the opened file's, is the one hosted.
+  state.isOpenedFromFile = false;
   ownUseTally.tookOverAsHost();
   state.adoption = rules.adoptRoomWorld({ worldIdentifier: envelope.world_identifier, worldJson: envelope.body || rules.worldJson(), partyCopy: state.partyCopy });
   // The host before this one may have spent the room's party_copy allowance.
@@ -483,6 +492,11 @@ function connectRelay() {
     state.isWorldDrawPending = true;
     state.isDrawNeeded = true;
     showRoomStatus();
+    // The world from an opened save file is hosted now (kit#26).
+    if (state.role === "host" && state.isOpenedFromFile) {
+      state.isOpenedFromFile = false;
+      element("save-note").textContent = OPENED_FROM_A_SAVE_FILE;
+    }
     if (state.role === "host" && isWorldOursToSend) snapshotNow();
   });
   link.on("role", (envelope) => becomeHost(envelope));
@@ -738,7 +752,13 @@ function writerForSave(saveId) {
       await keepTokens({});
       renderOtherBranches();
     },
+    // "Saved on this device" or "This device could not keep the save" (kit#26).
+    ...saveNoteWriterCallbacks(element("save-note"), { warn: (error) => console.warn("device save not kept", error) }),
   });
+}
+
+function sessionStorageOrNull() {
+  try { return sessionStorage; } catch { return null; }
 }
 
 async function openOrStartHostedWorld() {
@@ -748,6 +768,8 @@ async function openOrStartHostedWorld() {
     // The save opened is the copy in play, never an other-branch entry (R8-m3).
     await deviceSaves.takeBackFromOtherBranches(record.save_id);
     state.saveId = record.save_id;
+    const session = sessionStorageOrNull();
+    state.isOpenedFromFile = Boolean(session) && takeOpenedFromFileMark(session, GAME_CONFIG.saveKeys.openedFromFile, record.save_id);
     state.code = record.room_code || "";
     const tokens = await deviceSaves.getTokens(record.save_id);
     state.reopenToken = (tokens && tokens.reopen_token) || "";
@@ -780,6 +802,8 @@ function wireSaveButtons() {
     const answer = await deviceSaves.importFromFile(file);
     if (!answer.record) { element("save-note").textContent = "That file is not a save this game can read"; return; }
     await openAsTheBrowsersSave(answer.record.save_id);
+    const session = sessionStorageOrNull();
+    if (session) markOpenedFromFile(session, GAME_CONFIG.saveKeys.openedFromFile, answer.record.save_id);
     location.href = new URL(document.baseURI).pathname;
   });
   element("copy-accept").addEventListener("click", () => answerCopyQuestion(true));

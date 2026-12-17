@@ -37,7 +37,9 @@ module AmberGameKit::Relay
     # New connections (requests; a WebSocket open is one) one visitor
     # address may make in a minute.
     getter new_connections_per_visitor_per_minute : Int32 = 90
-    # Open connections the TLS listener holds in all.
+    # Open connections the TLS listener holds in all. Under a capped
+    # `server.max_connections` it stays at least 2 below that cap
+    # (`check_plain_listener_keeps_a_slot!`).
     getter max_open_connections : Int32 = 320
 
     def initialize(@host = "0.0.0.0", @port = 0, @key_file = "", @cert_file = "", @access_log_file = "", @access_log_logger_name = DEFAULT_ACCESS_LOG_LOGGER_NAME,
@@ -48,6 +50,31 @@ module AmberGameKit::Relay
     # True when a port, a key and a certificate are all set.
     def enabled? : Bool
       port > 0 && !key_file.empty? && !cert_file.empty?
+    end
+
+    # Raises `SettingsRefused` unless `max_open_connections` is at least 1
+    # and, under a capped *max_connections* (`server.max_connections`, the
+    # slot pool both listeners share), at most *max_connections* - 2.
+    #
+    # Each listener holds one slot while it waits to accept. A full TLS
+    # listener needs its own slot to accept, and turn away, one more
+    # connection ("listener full"), and the plain listener needs one to
+    # answer the 443 route and `/<game>/health`. With a higher cap a full
+    # TLS crowd takes every slot, and the plain listener's requests wait in
+    # the listen backlog with no answer and no error (kit#41).
+    #
+    # A *max_connections* of 0 (no cap) needs no room. One of 1 is left to
+    # Amber, which refuses fewer slots than listeners when they bind.
+    def check_plain_listener_keeps_a_slot!(max_connections : Int32) : Nil
+      unless max_open_connections >= 1
+        raise SettingsRefused.new("tls_listener.max_open_connections must be at least 1, got #{max_open_connections}")
+      end
+      return if max_connections < 2
+      largest_allowed = max_connections - 2
+      return if max_open_connections <= largest_allowed
+      raise SettingsRefused.new("tls_listener.max_open_connections is #{max_open_connections}, above #{largest_allowed}: " \
+                                "it must leave 2 of server.max_connections (#{max_connections}) to the TLS listener's own wait " \
+                                "and the plain listener, so the plain listener still answers when the TLS listener is full")
     end
   end
 end

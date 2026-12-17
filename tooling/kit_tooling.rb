@@ -118,16 +118,30 @@ module AmberGameKit
       list_of_keys[0] <=> list_of_keys[1]
     end
 
-    # The kit commit a game builds with: the game's root shard.lock pin; else
+    # The kit commit a game pins, which deploy.rb holds web/kit to: the game's root shard.lock pin; else
     # the HEAD of a kit checkout that is its own git repository (the kit's
     # own sample game); else, for a kit minecart installed into a lib/ folder
     # (no .git there, so git would answer the enclosing repository's HEAD),
     # the pin in the shard.lock beside that lib/ folder.
     def self.kit_commit_for(game_root, kit_root = KIT_ROOT)
-      pinned = locked_kit_commit(File.join(game_root, "shard.lock"))
-      return pinned if pinned
+      locked_kit_commit(File.join(game_root, "shard.lock")) || built_kit_commit(kit_root)
+    end
+
+    # The commit of the kit a tool runs from, which is the kit it builds
+    # with: a kit checkout's own HEAD, or, when minecart installed the kit
+    # in a game's lib/ (no .git), the commit the shard.lock beside that
+    # lib/ pins. Nil when neither names one. Receipts record it as
+    # kit_commit, with the game's pin beside it as kit_commit_pinned.
+    def self.built_kit_commit(kit_root = KIT_ROOT)
       return git_head(kit_root) if File.exist?(File.join(kit_root, ".git"))
       locked_kit_commit(File.join(File.dirname(File.dirname(File.expand_path(kit_root))), "shard.lock"))
+    end
+
+    # What a receipt names: kit_commit, the kit the tool runs from and builds
+    # with (built_kit_commit), and kit_commit_pinned, the game's shard.lock
+    # pin (nil when it pins none, as the kit's own sample game does).
+    def self.kit_commits_for_receipt(game_root, kit_root = KIT_ROOT)
+      { "kit_commit" => built_kit_commit(kit_root), "kit_commit_pinned" => locked_kit_commit(File.join(game_root, "shard.lock")) }
     end
 
     def self.git_head(directory)

@@ -106,7 +106,7 @@ describe "playtest" do
     path = File.join(@dir, "build", "playtest", "sample.json")
     AmberGameKit::Tooling::PlayGameOnReferencePhone.new(
       steps_class: SampleSpecSteps, url: "http://127.0.0.1:1/game/", minutes: 0.5, runner: "local",
-      game: "sample_game", kit_commit: "c" * 40, run_path: path, phone_factory: ->(_label, _options) { phone }, output: StringIO.new
+      game: "sample_game", kit_commit: "c" * 40, kit_commit_pinned: "d" * 40, run_path: path, phone_factory: ->(_label, _options) { phone }, output: StringIO.new
     ).perform
     JSON.parse(File.read(path))
   end
@@ -114,10 +114,11 @@ describe "playtest" do
   it "writes the run file in the contract shape" do
     phone = FakeProbePhone.new
     run_file = play_sample(phone)
-    assert_equal %w[declared_action_kinds game kit_commit list_of_checks minutes probe resume_ms resume_ms_by_cause runner
+    assert_equal %w[declared_action_kinds game kit_commit kit_commit_pinned list_of_checks minutes probe resume_ms resume_ms_by_cause runner
                     transferred_bytes_before_first_playable utc], run_file.keys.sort
     assert_equal "sample_game", run_file["game"]
-    assert_equal "c" * 40, run_file["kit_commit"]
+    assert_equal "c" * 40, run_file["kit_commit"], "the kit the tool ran from"
+    assert_equal "d" * 40, run_file["kit_commit_pinned"], "the game's pin, beside it"
     assert_equal "local", run_file["runner"]
     assert_equal AmberGameKit::Tooling::LIST_OF_PROBE_KEYS.sort, run_file["probe"].keys.sort
     assert_equal 1_234_567, run_file["transferred_bytes_before_first_playable"]
