@@ -45,7 +45,7 @@ describe "verify_toolchain" do
     @lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     @machine = FakeToolchainMachine.new
     crystal_bin = keg("agent-crystal", @lock["crystal_alpha"]["pkg_version"], "crystal-alpha", @lock["crystal_alpha"]["version_line"])
-    minecart_bin = keg("minecart", "2025.11.25.10_8", "minecart", @lock["minecart"]["version_line"])
+    minecart_bin = keg("minecart", @lock["minecart"]["pkg_version"], "minecart", @lock["minecart"]["version_line"])
     write_script(minecart_bin, "shards-alpha", "Shards 0.0")
     binaryen_bin = keg("binaryen", "126", "wasm-opt", "wasm-opt version 126")
     @link_bin = File.join(@dir, "bin")
@@ -56,7 +56,7 @@ describe "verify_toolchain" do
     @machine.env_path = @link_bin
     @machine.formula_by_name = {
       "crimson-knight/agent-crystal/agent-crystal" => formula("1.22.3-incremental-11", @lock["crystal_alpha"]["bottle_sha256"]["arm64_tahoe"]),
-      "amberframework/amber_cli/minecart" => formula("2025.11.25.10", @lock["minecart"]["bottle_sha256"]["arm64_tahoe"]),
+      "amberframework/amber_cli/minecart" => formula(@lock["minecart"]["version"], @lock["minecart"]["bottle_sha256"]["arm64_tahoe"]),
     }
     @machine.receipt_tap_by_keg = { "agent-crystal" => "crimson-knight/agent-crystal", "minecart" => "amberframework/amber_cli" }
     @lock["list_of_homebrew_dependencies"].each do |pin|

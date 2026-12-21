@@ -4,6 +4,10 @@ Earlier releases are described in their [release notes](https://github.com/amber
 
 ## Unreleased
 
+### Changed
+
+- Pins `minecart` 2025.11.25.12 (tag `v2025.11.25.12`, commit `be41c11`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `226e9fa` in `toolchain.lock.json`, `README.md` and `docs/guide.md`. A machine on 2025.11.25.10 runs `brew upgrade minecart`.
+
 ### Fixed
 
 - The sample game's TLS listener cap (`tls_listener.max_open_connections`) was equal to the shared `server.max_connections`, 2,000. A full TLS crowd then took every slot, so Caddy's 443 route and `/<game>/health` on the plain listener got no answer, and the TLS listener's own "listener full" refusal never fired. The sample game now sets it to 1,800, and the relay refuses to start with a TLS listener cap above `server.max_connections - 2` or below 1 (`SettingsRefused`) (#41).
