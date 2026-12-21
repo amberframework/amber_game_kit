@@ -6,7 +6,7 @@ Earlier releases are described in their [release notes](https://github.com/amber
 
 ### Changed
 
-- Pins `minecart` 2025.11.25.12 (tag `v2025.11.25.12`, commit `be41c11`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `226e9fa` in `toolchain.lock.json`, `README.md` and `docs/guide.md`. A machine on 2025.11.25.10 runs `brew upgrade minecart`.
+- Pins `minecart` 2025.11.25.12 (tag `v2025.11.25.12`, commit `be41c11`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `226e9fa` in `toolchain.lock.json`, `README.md` and `docs/guide.md`. A machine on 2025.11.25.10 moves the tap to the locked commit and upgrades from it: `git -C "$(brew --repo amberframework/amber_cli)" fetch --quiet origin 226e9fa3cfa096c23e2e64880e436f18a6f5b8bd && git -C "$(brew --repo amberframework/amber_cli)" checkout --quiet --detach 226e9fa3cfa096c23e2e64880e436f18a6f5b8bd && HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade amberframework/amber_cli/minecart` (guide step 2 does the same for a new machine).
 
 ### Fixed
 
