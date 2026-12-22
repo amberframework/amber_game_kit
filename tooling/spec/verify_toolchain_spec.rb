@@ -185,51 +185,86 @@ describe "verify_toolchain" do
     end
   end
 
-  # The whole command: the tap at the locked commit, then the pinned bottle in
-  # place of every installed version.
-  def minecart_command
-    commit = @lock["minecart"]["tap_commit"]
-    repository = '"$(brew --repo amberframework/amber_cli)"'
-    "export HOMEBREW_NO_AUTO_UPDATE=1 && brew tap amberframework/amber_cli && git -C #{repository} fetch --quiet origin #{commit} && " \
-      "git -C #{repository} checkout --quiet --detach #{commit}"
+  # The whole command for one pinned tool: the tap at the locked commit, then
+  # the pinned bottle in place of every installed version.
+  def tap_checkout(lock_name)
+    pin = @lock[lock_name]
+    tap = pin["formula"].split("/")[0, 2].join("/")
+    repository = %("$(brew --repo #{tap})")
+    "export HOMEBREW_NO_AUTO_UPDATE=1 && brew tap #{tap} && git -C #{repository} fetch --quiet origin #{pin["tap_commit"]} && " \
+      "git -C #{repository} checkout --quiet --detach #{pin["tap_commit"]} && git -C #{repository} diff --quiet HEAD"
   end
 
-  def minecart_replacement
-    " && brew fetch amberframework/amber_cli/minecart && brew uninstall --ignore-dependencies --force minecart && brew install amberframework/amber_cli/minecart\n"
+  def keg_replacement(formula)
+    " && brew trust --formula crimson-knight/agent-crystal/agent-crystal amberframework/amber_cli/minecart" \
+      " && brew fetch #{formula} && brew uninstall --ignore-dependencies --force #{formula.split("/").last} && brew install #{formula}\n"
   end
 
-  # The versions one release before and one release after the pin.
   it "names the pinned minecart and the command that installs it on a Mac one release behind or ahead" do
-    pinned = @lock["minecart"]["version"]
-    [pinned.sub(/\d+\z/) { |last| (last.to_i - 1).to_s }, pinned.sub(/\d+\z/) { |last| (last.to_i + 1).to_s }].each do |other|
+    version = @lock["minecart"]["version"]
+    pinned_keg = @lock["minecart"]["pkg_version"]
+    [version.sub(/\d+\z/) { |last| (last.to_i - 1).to_s }, version.sub(/\d+\z/) { |last| (last.to_i + 1).to_s }].each do |other|
       replace_minecart_keg(other, "Minecart #{other} (2026-12-31)")
       message = refusal
-      assert_match(%r{minecart resolves to .*/Cellar/minecart/#{Regexp.escape(other)}/bin/minecart, not the amberframework/amber_cli/minecart #{Regexp.escape(pinned)} keg}, message)
-      assert_includes message, "this kit pins minecart #{pinned}. To put this Mac on it, run: #{minecart_command}#{minecart_replacement}"
+      assert_match(%r{minecart resolves to .*/Cellar/minecart/#{Regexp.escape(other)}/bin/minecart, not the amberframework/amber_cli/minecart #{Regexp.escape(pinned_keg)} keg}, message)
+      assert_includes message, "this kit pins minecart #{pinned_keg}. To put this Mac on it, run: #{tap_checkout("minecart")}#{keg_replacement("amberframework/amber_cli/minecart")}"
       assert_includes message, "move to a kit commit whose toolchain.lock.json pins the new version"
       refute_includes message, "this kit pins crystal-alpha"
     end
   end
 
+  it "names the pinned crystal-alpha and the command that replaces the agent-crystal keg" do
+    other = keg("agent-crystal", "1.22.3-incremental-12", "crystal-alpha", "Crystal 1.22.3 (2026-12-31)")
+    File.delete(File.join(@link_bin, "crystal-alpha"))
+    File.symlink(File.join(other, "crystal-alpha"), File.join(@link_bin, "crystal-alpha"))
+    message = refusal
+    assert_includes message, "this kit pins crystal-alpha #{@lock["crystal_alpha"]["pkg_version"]}. To put this Mac on it, run: " \
+                             "#{tap_checkout("crystal_alpha")}#{keg_replacement("crimson-knight/agent-crystal/agent-crystal")}"
+    refute_includes message, "this kit pins minecart"
+  end
+
   it "gives only the tap checkout when the pinned minecart is installed and its tap moved" do
     @machine.tap_head_by_name["amberframework/amber_cli"] = "f" * 40
     message = refusal
-    assert_includes message, "To put this Mac on it, run: #{minecart_command}\n"
+    assert_includes message, "To put this Mac on it, run: #{tap_checkout("minecart")}\n"
     refute_includes message, "brew uninstall"
+  end
+
+  it "gives the command when the tap moved to a formula with another version and bottle, as a Mac upgraded past the pin has" do
+    @machine.tap_head_by_name["amberframework/amber_cli"] = "f" * 40
+    @machine.formula_by_name["amberframework/amber_cli/minecart"] = formula("2025.11.25.99", "0" * 64)
+    replace_minecart_keg("2025.11.25.99", "Minecart 2025.11.25.99 (2026-12-31)")
+    assert_includes refusal, "run: #{tap_checkout("minecart")}#{keg_replacement("amberframework/amber_cli/minecart")}"
   end
 
   it "names the pin and the command when minecart is missing" do
     File.delete(File.join(@link_bin, "minecart"))
     message = refusal
     assert_match(/minecart is not on PATH/, message)
-    assert_includes message, "run: #{minecart_command}#{minecart_replacement}"
+    assert_includes message, "run: #{tap_checkout("minecart")}#{keg_replacement("amberframework/amber_cli/minecart")}"
   end
 
-  it "gives no command when the tap at the locked commit holds another bottle sha256, which no install repairs" do
-    @machine.formula_by_name["amberframework/amber_cli/minecart"] = formula(@lock["minecart"]["version"], "0" * 64)
+  it "gives the command when minecart is missing and Homebrew does not load its formula, as before the tap is trusted" do
+    File.delete(File.join(@link_bin, "minecart"))
+    @machine.formula_by_name.delete("amberframework/amber_cli/minecart")
     message = refusal
-    assert_match(/minecart bottle sha256 for arm64_tahoe is "0{64}"/, message)
-    refute_includes message, "To put this Mac on it"
+    assert_includes message, "Homebrew has no formula amberframework/amber_cli/minecart"
+    assert_includes message, "run: #{tap_checkout("minecart")}#{keg_replacement("amberframework/amber_cli/minecart")}"
+  end
+
+  # With the tap at the locked commit, a formula that differs from the lock
+  # would install a bottle the lock does not name.
+  it "gives no command when the tap at the locked commit holds another bottle sha256, whatever keg is installed" do
+    @machine.formula_by_name["amberframework/amber_cli/minecart"] = formula(@lock["minecart"]["version"], "0" * 64)
+    list_of_messages = [refusal]
+    replace_minecart_keg("2025.11.25.99", "Minecart 2025.11.25.99 (2026-12-31)")
+    list_of_messages << refusal
+    File.delete(File.join(@link_bin, "minecart"))
+    list_of_messages << refusal
+    list_of_messages.each do |message|
+      assert_match(/minecart bottle sha256 for arm64_tahoe is "0{64}"/, message)
+      refute_includes message, "To put this Mac on it"
+    end
   end
 
   it "fails closed on a crystal-alpha version line that differs" do
