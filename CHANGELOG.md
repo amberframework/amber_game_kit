@@ -6,7 +6,8 @@ Earlier releases are described in their [release notes](https://github.com/amber
 
 ### Changed
 
-- Pins `minecart` 2025.11.25.12 (tag `v2025.11.25.12`, commit `be41c11`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `226e9fa` in `toolchain.lock.json`, `README.md` and `docs/guide.md`. A machine on 2025.11.25.10 moves the tap to the locked commit and upgrades from it: `git -C "$(brew --repo amberframework/amber_cli)" fetch --quiet origin 226e9fa3cfa096c23e2e64880e436f18a6f5b8bd && git -C "$(brew --repo amberframework/amber_cli)" checkout --quiet --detach 226e9fa3cfa096c23e2e64880e436f18a6f5b8bd && HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade amberframework/amber_cli/minecart` (guide step 2 does the same for a new machine).
+- Pins `minecart` 2025.11.25.13 (tag `v2025.11.25.13`, commit `38ba09b`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `05de824` in `toolchain.lock.json`, `README.md` and `docs/guide.md`. crystal-alpha stays at 1.22.3-incremental-11 with the same bottles; its `crimson-knight/agent-crystal` tap commit moves to `d62262b`.
+- `verify_toolchain.rb` still accepts only the exact pinned crystal-alpha and minecart. When one differs, or its tap is at another commit, the refusal now names the pinned version and prints the command that puts the Mac on it, from an older or a newer version.
 
 ### Fixed
 

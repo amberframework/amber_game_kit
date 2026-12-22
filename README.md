@@ -149,12 +149,12 @@ A game keeps its own rules, maps, art, sound, relay messages and settings (`web/
 
 ## Pinned toolchain
 
-Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`, which stops on any mismatch with `toolchain.lock.json`.
+Every build, playtest, soak and CI job first runs `tooling/verify_toolchain.rb`, which stops on any mismatch with `toolchain.lock.json`. When crystal-alpha or minecart differs, or its tap is at another commit, the message names the pinned version and prints the command that puts the Mac back on it.
 
 | Tool | Pin | Checked by |
 |---|---|---|
-| crystal-alpha | 1.22.3-incremental-11 from `crimson-knight/agent-crystal` at `bdd8c29` | bottle sha256, tap commit, `--version` |
-| [Minecart](https://github.com/crimson-knight/shards) (shards-alpha) | 2025.11.25.12 from `amberframework/amber_cli` at `226e9fa` | bottle sha256, tap commit, `--version` |
+| crystal-alpha | 1.22.3-incremental-11 from `crimson-knight/agent-crystal` at `d62262b` | bottle sha256, tap commit, `--version` |
+| [Minecart](https://github.com/crimson-knight/shards) (shards-alpha) | 2025.11.25.13 from `amberframework/amber_cli` at `05de824` | bottle sha256, tap commit, `--version` |
 | WASI SDK | 33.0+m, macOS arm64 | tarball sha256 |
 | wasm32 libraries | crystal-1.22.3-incremental-11 | tarball sha256 |
 | binaryen (wasm-opt) | 126 | tarball sha256 and `--version` |

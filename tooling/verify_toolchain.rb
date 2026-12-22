@@ -31,6 +31,8 @@
 #   in the toolchain directory, the fetch receipt names each locked archive
 #   sha256, and each tree still hashes to the tree sha256 the receipt
 #   recorded when it was unpacked.
+# - a refused crystal-alpha or minecart comes with the pinned version and the
+#   command that puts this Mac on it (return_to_pin).
 # - Chrome for Testing prints the locked version line.
 # - Ruby is the pinned interpreter: macOS /usr/bin/ruby here and on the CI
 #   runner (ruby.ci_path), at a version the lock names.
@@ -203,7 +205,32 @@ module AmberGameKit
       def check_formula(command_name, pin)
         formula_name = pin.fetch("formula").split("/").last
         path = @machine.resolve(command_name, @machine.env_path)
-        return problem("#{command_name} is not on PATH") unless path
+        count_before_keg = @list_of_problems.size
+        if path
+          check_installed_keg(command_name, pin, path, formula_name)
+        else
+          problem("#{command_name} is not on PATH")
+        end
+        is_keg_wrong = @list_of_problems.size > count_before_keg
+        expected_tap = pin["formula"].split("/")[0, 2].join("/")
+        head = @machine.tap_head(expected_tap)
+        is_tap_moved = head != pin.fetch("tap_commit")
+        problem("the #{expected_tap} tap is at #{head.inspect}, lock says #{pin["tap_commit"]}") if is_tap_moved
+        count_before_formula = @list_of_problems.size
+        formula = @machine.brew_formula(pin["formula"])
+        check_tap_formula(command_name, pin, formula)
+        is_formula_wrong = !formula.nil? && @list_of_problems.size > count_before_formula
+        # A tap already at the locked commit whose formula differs from the
+        # lock would install a bottle the lock does not name: no command then.
+        # A formula Homebrew does not load yet (untrusted) is no such case.
+        is_repairable = is_tap_moved || !is_formula_wrong
+        problem(return_to_pin(command_name, pin, is_keg_replaced: is_keg_wrong)) if (is_keg_wrong || is_tap_moved) && is_repairable
+        pass("#{command_name} #{pin["version"]} (#{path})") if @list_of_problems.none? { |text| text.include?(command_name) || text.include?(pin["formula"]) }
+      end
+
+      # The command on PATH runs from the pinned keg, poured from the pinned
+      # tap's bottle, and prints the pinned version line.
+      def check_installed_keg(command_name, pin, path, formula_name)
         cellar_dir = path[%r{\A(.*/Cellar/#{Regexp.escape(formula_name)}/[^/]+)/}, 1]
         locked_keg = pin["pkg_version"] || pin.fetch("version")
         installed_keg = cellar_dir && File.basename(cellar_dir)
@@ -217,11 +244,13 @@ module AmberGameKit
         if receipt && receipt.dig("source", "tap") != expected_tap
           problem("#{command_name} was installed from #{receipt.dig("source", "tap").inspect}, not #{expected_tap}")
         end
-        if (tap_commit = pin["tap_commit"])
-          head = @machine.tap_head(expected_tap)
-          problem("the #{expected_tap} tap is at #{head.inspect}, lock says #{tap_commit}") unless head == tap_commit
-        end
-        formula = @machine.brew_formula(pin["formula"])
+        output, is_ok = @machine.run([path, "--version"])
+        first_line = output.to_s.lines.first.to_s.strip
+        problem("#{command_name} --version printed #{first_line.inspect}, lock says #{pin["version_line"].inspect}") unless is_ok && first_line == pin["version_line"]
+      end
+
+      # The tap's formula names the locked version and this platform's locked bottle.
+      def check_tap_formula(command_name, pin, formula)
         host_tag = @machine.bottle_platform
         list_of_formula_tags = formula ? (formula.dig("bottle", "stable", "files") || {}).keys : []
         platform = Tooling.bottle_tag_for(list_of_formula_tags, host_tag) || host_tag
@@ -237,10 +266,29 @@ module AmberGameKit
           tap_version = formula.dig("versions", "stable")
           problem("#{pin["formula"]} tap version is #{tap_version}, lock says #{pin["version"]}") unless tap_version == pin["version"]
         end
-        output, is_ok = @machine.run([path, "--version"])
-        first_line = output.to_s.lines.first.to_s.strip
-        problem("#{command_name} --version printed #{first_line.inspect}, lock says #{pin["version_line"].inspect}") unless is_ok && first_line == pin["version_line"]
-        pass("#{command_name} #{pin["version"]} (#{path})") if @list_of_problems.none? { |text| text.include?(command_name) || text.include?(pin["formula"]) }
+      end
+
+      # The line that tells a person what to do: the pinned version, and one
+      # command that puts this Mac on it. The command checks the tap out at the
+      # locked commit and stops if the tap has local edits. When the keg itself
+      # is wrong it also trusts the two pinned formulas (Homebrew loads no other
+      # tap's formula untrusted, and minecart depends on crystal-alpha's),
+      # downloads the pinned bottle and then replaces every installed version,
+      # so it works from an older and from a newer version alike.
+      def return_to_pin(command_name, pin, is_keg_replaced:)
+        formula = pin.fetch("formula")
+        tap = formula.split("/")[0, 2].join("/")
+        repository = %("$(brew --repo #{tap})")
+        list_of_steps = ["export HOMEBREW_NO_AUTO_UPDATE=1", "brew tap #{tap}",
+                         "git -C #{repository} fetch --quiet origin #{pin.fetch("tap_commit")}",
+                         "git -C #{repository} checkout --quiet --detach #{pin.fetch("tap_commit")}",
+                         "git -C #{repository} diff --quiet HEAD"]
+        if is_keg_replaced
+          list_of_trusted = %w[crystal_alpha minecart].map { |name| @lock.fetch(name).fetch("formula") }
+          list_of_steps += ["brew trust --formula #{list_of_trusted.join(" ")}", "brew fetch #{formula}", "brew uninstall --ignore-dependencies --force #{formula.split("/").last}", "brew install #{formula}"]
+        end
+        "this kit pins #{command_name} #{pin["pkg_version"] || pin.fetch("version")}. To put this Mac on it, run: #{list_of_steps.join(" && ")}\n" \
+          "    If this Mac was upgraded on purpose, move to a kit commit whose toolchain.lock.json pins the new version instead."
       end
 
       def check_crystal_alpha
