@@ -43,6 +43,8 @@ jobs:
           git show 66439bb553b112dc3591a4ee0c9fb3f6691685de:toolchain.lock.json > "$RUNNER_TEMP/old.json"
           set +e
           cp "$RUNNER_TEMP/old.json" toolchain.lock.json
+          brew tap crimson-knight/agent-crystal
+          brew install crimson-knight/agent-crystal/agent-crystal && echo "DOCS INSTALL WORKS UNTRUSTED" || echo "DOCS INSTALL REFUSED UNTRUSTED"
           restore crystal-alpha 1.22.3-incremental-11
           restore minecart 2025.11.25.12
           cp "$RUNNER_TEMP/new.json" toolchain.lock.json
