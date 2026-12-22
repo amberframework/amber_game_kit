@@ -4,7 +4,7 @@
   "toolchain_home": "~/.amber_game_kit/toolchain",
   "crystal_alpha": {
     "formula": "crimson-knight/agent-crystal/agent-crystal",
-    "tap_commit": "bdd8c299845d12081905f70615ce25641568e656",
+    "tap_commit": "d62262bb882eefc3d2dbc6a7e7020db77ea3052b",
     "version": "1.22.3-incremental-11",
     "pkg_version": "1.22.3-incremental-11",
     "version_line": "Crystal 1.22.3 (2026-11-13)",
@@ -24,14 +24,14 @@
   },
   "minecart": {
     "formula": "amberframework/amber_cli/minecart",
-    "tap_commit": "226e9fa3cfa096c23e2e64880e436f18a6f5b8bd",
-    "version": "2025.11.25.12",
-    "pkg_version": "2025.11.25.12",
-    "version_line": "Minecart 2025.11.25.12 (2026-12-21)",
+    "tap_commit": "05de82417a2da4e852c8459acfd431e1704b0de3",
+    "version": "2025.11.25.13",
+    "pkg_version": "2025.11.25.13",
+    "version_line": "Minecart 2025.11.25.13 (2026-12-22)",
     "bottle_sha256": {
-      "arm64_tahoe": "eea006bdba73ea824b55ad48ec38bde06a7b69c5f7e4751f756a0c5068fc2503",
-      "arm64_linux": "75697179c9e8dfd48ddd18ec64c6ce30634558cb41031c02a3636829df637d11",
-      "x86_64_linux": "3babe65a6e8669611d0fe44b67eba6c8b5ee87b51b891eb1a9103aa316166fdb"
+      "arm64_tahoe": "25271af23684d45c014567787de5f4bdfc7e2ff30b67572722c93a2a2d95a325",
+      "arm64_linux": "cc77440c6f1735a5f1daf62af69467bef4888b3c39f11573cffd859bca203c33",
+      "x86_64_linux": "8e06368c93be1ec75cb73a1fa2271836ed1cb7f89c9cf185a4b8dae38b753a86"
     },
     "refused_formula": "crimson-knight/tap/shards-alpha"
   },
