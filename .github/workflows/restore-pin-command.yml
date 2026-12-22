@@ -1,0 +1,54 @@
+name: Restore-pin command (throwaway)
+on:
+  push:
+    branches: ["test/restore-pin-command"]
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Refresh formula data
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: ""
+        run: brew update --quiet
+      - name: Pinned dependencies, then Minecart one release behind and one ahead of a lock
+        run: |
+          set -uo pipefail
+          cat > "$RUNNER_TEMP/restore.sh" <<'SH'
+          set -uo pipefail
+          verify() { /usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game > "$RUNNER_TEMP/out" 2>&1; cat "$RUNNER_TEMP/out"; }
+          restore() {
+            echo "== restore $1 to $2"
+            verify
+            command="$(sed -n "s/^.*this kit pins $1 .*To put this Mac on it, run: //p" "$RUNNER_TEMP/out")"
+            [ -n "$command" ] || { echo "FAIL no command printed"; exit 1; }
+            echo "RUN $command"
+            bash -c "$command" || { echo "FAIL command"; exit 1; }
+            verify
+            grep -E "^PASS  $1 $2 " "$RUNNER_TEMP/out" || { echo "FAIL $1 is not at $2"; exit 1; }
+          }
+          SH
+          . "$RUNNER_TEMP/restore.sh"
+          set -e
+          /usr/bin/ruby tooling/install_homebrew_dependencies.rb
+          cp toolchain.lock.json "$RUNNER_TEMP/new.json"
+          git fetch --quiet --depth 1 origin 66439bb553b112dc3591a4ee0c9fb3f6691685de
+          git show 66439bb553b112dc3591a4ee0c9fb3f6691685de:toolchain.lock.json > "$RUNNER_TEMP/old.json"
+          set +e
+          cp "$RUNNER_TEMP/old.json" toolchain.lock.json
+          restore crystal-alpha 1.22.3-incremental-11
+          restore minecart 2025.11.25.12
+          cp "$RUNNER_TEMP/new.json" toolchain.lock.json
+          restore minecart 2025.11.25.13
+          cp "$RUNNER_TEMP/old.json" toolchain.lock.json
+          restore minecart 2025.11.25.12
+          cp "$RUNNER_TEMP/new.json" toolchain.lock.json
+          restore crystal-alpha 1.22.3-incremental-11
+          echo "ALL RESTORED"
