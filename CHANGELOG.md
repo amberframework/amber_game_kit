@@ -12,6 +12,7 @@ Earlier releases are described in their [release notes](https://github.com/amber
 ### Fixed
 
 - The sample game's TLS listener cap (`tls_listener.max_open_connections`) was equal to the shared `server.max_connections`, 2,000. A full TLS crowd then took every slot, so Caddy's 443 route and `/<game>/health` on the plain listener got no answer, and the TLS listener's own "listener full" refusal never fired. The sample game now sets it to 1,800, and the relay refuses to start with a TLS listener cap above `server.max_connections - 2` or below 1 (`SettingsRefused`) (#41).
+- The install steps in `README.md`, `docs/guide.md` and the CI toolchain action trust the crystal-alpha and minecart formulas (`brew trust --formula`) before they install them. Homebrew refuses a formula from a tap the Mac has not trusted, so the steps failed on a new Mac (#66).
 
 ### Upgrading from 0.1.4
 

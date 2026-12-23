@@ -33,6 +33,7 @@ The development branch pins the following tools in [`toolchain.lock.json`](../to
   /usr/bin/ruby tooling/install_homebrew_dependencies.rb
   pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
   pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
+  brew trust --formula "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
   brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
   /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
 )
