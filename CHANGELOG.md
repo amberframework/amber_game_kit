@@ -11,6 +11,8 @@ Earlier releases are described in their [release notes](https://github.com/amber
 
 ### Fixed
 
+- The sample game's soak failed a healthy game now and then ("the walker moved 2.1 world px"): its move check always walked toward the middle of the room, and a walker standing beside the short inner wall walked straight into it. The check now lets a tapped walk finish, then walks from where the walker stands with the arrow that has the most open floor ahead, and counts only movement that way. The 4 px limit is unchanged. Each move check records the start, the end, the arrow, the open distance, the wall ahead and the frames drawn.
+- `tap_soak.rb` takes a screenshot the moment a check fails or stops on an error, when the page still answers (`freeze/minute-NNN-move.png`, `-panel_tap.png`, `-rules_tap.png`). The `minute-NNN.png` it already kept is from the end of the round, after more play.
 - The sample game's TLS listener cap (`tls_listener.max_open_connections`) was equal to the shared `server.max_connections`, 2,000. A full TLS crowd then took every slot, so Caddy's 443 route and `/<game>/health` on the plain listener got no answer, and the TLS listener's own "listener full" refusal never fired. The sample game now sets it to 1,800, and the relay refuses to start with a TLS listener cap above `server.max_connections - 2` or below 1 (`SettingsRefused`) (#41).
 - The install steps in `README.md`, `docs/guide.md` and the CI toolchain action trust the crystal-alpha and minecart formulas (`brew trust --formula`) before they install them. Homebrew refuses a formula from a tap the Mac has not trusted, so the steps failed on a new Mac (#66).
 

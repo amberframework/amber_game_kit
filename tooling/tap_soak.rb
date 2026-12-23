@@ -28,7 +28,10 @@
 # page exception, eval error, play error or missed 15 s Chrome deadline, and
 # its wall time is 55 to 90 s. A failed minute saves a screenshot (when the
 # page still answers), the console log, the last 200 inputs and its line
-# under EVIDENCE/freeze/, and the soak keeps going.
+# under EVIDENCE/freeze/, and the soak keeps going. A check that fails or
+# stops on an error also saves a screenshot at that moment, when the page
+# still answers (minute-NNN-move.png, -panel_tap.png, -rules_tap.png);
+# minute-NNN.png is from the round's end.
 #
 # The run passes only when every minute passed, no message names a WebAssembly
 # trap, the page loaded the wasm on disk, the bot's progress count rose in
@@ -350,7 +353,7 @@ module AmberGameKit
             @wind_down_at = play_until - WIND_DOWN_SECONDS
             play_until_time(bot, play_until)
             minute += 1
-            checks = run_checks(bot)
+            checks = run_checks(bot, minute)
             round_ends_at = minute_started_at + ROUND_SECONDS
             play_until_time(bot, round_ends_at)
             record = record_round(minute, minute_started_at, checks)
@@ -428,20 +431,27 @@ module AmberGameKit
 
       # The minute's checks: leave any busy state, then move, panel tap and
       # rules tap, then read memory and progress.
-      def run_checks(bot)
+      def run_checks(bot, minute)
         move = panel_tap = rules_tap = memory_bytes = progress = nil
         if @phone.answers?
           begin
             bot.leave_busy_state(LEAVE_BUSY_SECONDS)
-            move = bot.check_move
-            panel_tap = bot.check_panel_tap
-            rules_tap = bot.check_rules_tap
+            move = keep_failed_check_screenshot(minute, "move", bot.check_move)
+            panel_tap = keep_failed_check_screenshot(minute, "panel_tap", bot.check_panel_tap)
+            rules_tap = keep_failed_check_screenshot(minute, "rules_tap", bot.check_rules_tap)
             memory_bytes = bot.wasm_memory_bytes
             progress = bot.progress_count
           rescue StandardError => error
             @list_of_play_errors << "check: #{error.class}: #{error.message[0, 300]}"
             reason = "check stopped: #{error.message[0, 200]}"
-            move ||= failed_check(reason)
+            # The check that stopped keeps the screenshot; the ones after it never ran.
+            if move.nil?
+              move = keep_failed_check_screenshot(minute, "move", failed_check(reason))
+            elsif panel_tap.nil?
+              panel_tap = keep_failed_check_screenshot(minute, "panel_tap", failed_check(reason))
+            elsif rules_tap.nil?
+              rules_tap = keep_failed_check_screenshot(minute, "rules_tap", failed_check(reason))
+            end
             panel_tap ||= failed_check(reason)
             rules_tap ||= failed_check(reason)
           end
@@ -450,6 +460,16 @@ module AmberGameKit
           move = panel_tap = rules_tap = failed_check(reason)
         end
         { move: move, panel_tap: panel_tap, rules_tap: rules_tap, memory_bytes: memory_bytes, progress: progress }
+      end
+
+      # A failed check's screenshot, taken before play goes on; answers the check.
+      def keep_failed_check_screenshot(minute, name, check)
+        return check if check["ok"]
+        file_name = format("minute-%03d-%s.png", minute, name)
+        @phone.screenshot(File.join(@evidence_dir, "freeze", file_name))
+        check.merge("screenshot" => File.join("freeze", file_name))
+      rescue StandardError => error
+        check.merge("screenshot_error" => error.message[0, 200])
       end
 
       # The minute's line, once its round of wall time is over: the checks,
