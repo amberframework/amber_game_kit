@@ -74,8 +74,9 @@ describe "tap_soak rounds" do
   class FakeSoakPhone
     attr_reader :list_of_console_problems, :list_of_exceptions, :list_of_eval_errors, :list_of_missed_deadlines, :list_of_log_lines
 
-    def initialize(wasm_sha256)
+    def initialize(wasm_sha256, take_screenshot)
       @wasm_sha256 = wasm_sha256
+      @take_screenshot = take_screenshot
       @list_of_console_problems = []
       @list_of_exceptions = []
       @list_of_eval_errors = []
@@ -87,7 +88,9 @@ describe "tap_soak rounds" do
 
     def navigate(_url); end
 
-    def screenshot(_path); end
+    def screenshot(path)
+      @take_screenshot.call(path)
+    end
 
     def close; end
 
@@ -145,17 +148,23 @@ describe "tap_soak rounds" do
     end
   end
 
-  def soak_with_checks_of(check_seconds, minutes: 3)
+  # list_of_screenshots gets each screenshot's path and the seconds since the
+  # start; nil makes every screenshot fail.
+  def soak_with_checks_of(check_seconds, minutes: 3, bot_class: FakeSoakBot, list_of_screenshots: [])
     clock = FakeSoakClock.new
-    FakeSoakBot.clock = clock
-    FakeSoakBot.check_seconds = check_seconds
+    bot_class.clock = clock
+    bot_class.check_seconds = check_seconds
     Dir.mktmpdir do |dir|
       wasm_path = write_file(File.join(dir, "web", "wasm", "sample.wasm"), "wasm")
       wasm_sha256 = Digest::SHA256.file(wasm_path).hexdigest
       started_at = clock.now
+      take_screenshot = lambda do |path|
+        raise "no screenshot" unless list_of_screenshots
+        list_of_screenshots << [path, (clock.now - started_at).round]
+      end
       soak = AmberGameKit::Tooling::SoakGameByTapping.new(
-        bot_class: FakeSoakBot, url: "http://127.0.0.1/", evidence_dir: File.join(dir, "evidence"), minutes: minutes,
-        game_root: dir, wasm_path: wasm_path, phone_factory: -> { FakeSoakPhone.new(wasm_sha256) }, clock: -> { clock.now }
+        bot_class: bot_class, url: "http://127.0.0.1/", evidence_dir: File.join(dir, "evidence"), minutes: minutes,
+        game_root: dir, wasm_path: wasm_path, phone_factory: -> { FakeSoakPhone.new(wasm_sha256, take_screenshot) }, clock: -> { clock.now }
       )
       out, = capture_io { soak.perform }
       list_of_records = out.lines.map { |line| JSON.parse(line) rescue nil }.compact.select { |line| line.key?("minute") }
@@ -176,6 +185,27 @@ describe "tap_soak rounds" do
     assert_equal 92.0, list_of_records.first["seconds"]
     refute list_of_records.first["minute_length_ok"]
     refute soak.judge.passed?
+  end
+
+  # Its walker is stuck; the phone notes what was on screen at each screenshot.
+  class StuckWalkerSoakBot < FakeSoakBot
+    def check_move
+      { "ok" => false, "reason" => "stuck" }
+    end
+  end
+
+  it "takes a failed check's screenshot at once, before the rest of the round's play" do
+    list_of_screenshots = []
+    _soak, list_of_records, = soak_with_checks_of(2, minutes: 1, bot_class: StuckWalkerSoakBot, list_of_screenshots: list_of_screenshots)
+    assert_equal "freeze/minute-001-move.png", list_of_records.first["move"]["screenshot"]
+    refute list_of_records.first["passed"]
+    taken_after = list_of_screenshots.select { |path, _| path.include?("/freeze/") }.map { |path, at| [File.basename(path), at] }
+    assert_equal [["minute-001-move.png", 54], ["minute-001.png", 60]], taken_after
+  end
+
+  it "keeps a failed check whose screenshot fails, and says so" do
+    _soak, list_of_records, = soak_with_checks_of(2, minutes: 1, bot_class: StuckWalkerSoakBot, list_of_screenshots: nil)
+    assert_equal({ "ok" => false, "reason" => "stuck", "screenshot_error" => "no screenshot" }, list_of_records.first["move"])
   end
 
   it "takes 55 to 90 s as the passing span of a round" do
