@@ -76,8 +76,10 @@ class SampleGameSoakBot < AmberGameKit::Tooling::SoakBot
     frames_before = phone.eval("window.soakFrameCount")
     phone.hold_key(arrow, arrow, MOVE_HOLD_SECONDS)
     to = phone.eval("sampleGame.feet")
-    details = details.merge("to" => to, "frames" => phone.eval("window.soakFrameCount") - frames_before)
-    return failed("the page lost its walker during a #{MOVE_HOLD_SECONDS} s #{arrow}", details) unless to
+    frames_after = phone.eval("window.soakFrameCount")
+    details = details.merge("to" => to, "frames" => frames_after && frames_after - frames_before)
+    # A page that reloaded has no frame count, and no walker until it is ready.
+    return failed("the page lost its walker or reloaded during a #{MOVE_HOLD_SECONDS} s #{arrow}", details) unless to && frames_after
     step_x, step_y = SampleGameRoomFloor::STEP_BY_ARROW.fetch(arrow)
     moved = (to["x"] - from["x"]) * step_x + (to["y"] - from["y"]) * step_y
     details = details.merge("moved_world_px" => moved.round(1))

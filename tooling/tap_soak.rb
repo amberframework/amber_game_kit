@@ -28,9 +28,10 @@
 # page exception, eval error, play error or missed 15 s Chrome deadline, and
 # its wall time is 55 to 90 s. A failed minute saves a screenshot (when the
 # page still answers), the console log, the last 200 inputs and its line
-# under EVIDENCE/freeze/, and the soak keeps going. Each failed check also
-# saves a screenshot of its own at that moment (minute-NNN-move.png,
-# -panel_tap.png, -rules_tap.png); minute-NNN.png is from the round's end.
+# under EVIDENCE/freeze/, and the soak keeps going. A check that fails or
+# stops on an error also saves a screenshot at that moment, when the page
+# still answers (minute-NNN-move.png, -panel_tap.png, -rules_tap.png);
+# minute-NNN.png is from the round's end.
 #
 # The run passes only when every minute passed, no message names a WebAssembly
 # trap, the page loaded the wasm on disk, the bot's progress count rose in
@@ -443,7 +444,14 @@ module AmberGameKit
           rescue StandardError => error
             @list_of_play_errors << "check: #{error.class}: #{error.message[0, 300]}"
             reason = "check stopped: #{error.message[0, 200]}"
-            move ||= failed_check(reason)
+            # The check that stopped keeps the screenshot; the ones after it never ran.
+            if move.nil?
+              move = keep_failed_check_screenshot(minute, "move", failed_check(reason))
+            elsif panel_tap.nil?
+              panel_tap = keep_failed_check_screenshot(minute, "panel_tap", failed_check(reason))
+            elsif rules_tap.nil?
+              rules_tap = keep_failed_check_screenshot(minute, "rules_tap", failed_check(reason))
+            end
             panel_tap ||= failed_check(reason)
             rules_tap ||= failed_check(reason)
           end

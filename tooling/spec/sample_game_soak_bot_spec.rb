@@ -51,13 +51,15 @@ end
 
 describe "the sample game soak's move check" do
   # A page whose walker follows the room's walls, one frame at a time. fault:
-  # :deaf hears no key, :no_frames draws nothing, :wedged takes each step back.
+  # :deaf hears no key, :no_frames draws nothing, :wedged takes each step back,
+  # :reloads loads the page anew during the hold.
   class FakeWalkerPhone
     FRAMES_PER_HOLD = 24
     STRIDE = 64 / 60.0
     attr_reader :list_of_arrows
 
-    def initialize(x, y, fault: nil, list_of_route_steps: [], walks_px: nil)
+    def initialize(x, y, fault: nil, list_of_route_steps: [], walks_px: nil, feet_after_reload: nil)
+      @feet_after_reload = feet_after_reload
       @feet = x && { "x" => x, "y" => y }
       @fault = fault
       @list_of_route_steps = list_of_route_steps
@@ -86,6 +88,7 @@ describe "the sample game soak's move check" do
       raise "held #{seconds} s" unless seconds == 0.4
       @list_of_arrows << arrow
       return if @fault == :no_frames
+      return (@feet, @frames = @feet_after_reload, nil) if @fault == :reloads
       @frames += FRAMES_PER_HOLD
       return if @fault
       step_x, step_y = SampleGameRoomFloor::STEP_BY_ARROW.fetch(arrow)
@@ -155,9 +158,24 @@ describe "the sample game soak's move check" do
     assert check(FakeWalkerPhone.new(40.0, 100.0, list_of_route_steps: route.dup))["ok"]
   end
 
-  it "fails a walker that never comes to rest, a page without one, and one inside a wall" do
-    restless = check(FakeWalkerPhone.new(40.0, 100.0, list_of_route_steps: [[1.0, 0.0], [-1.0, 0.0]] * 40))
-    assert_match(/still walking 10 s/, restless["reason"])
+  it "waits up to 10 s for a tapped walk: 49 reads of walking and one at rest pass, 50 of walking fail" do
+    assert_equal 10, SampleGameSoakBot::REST_SECONDS
+    steps = ->(count) { Array.new(count) { |index| [index.even? ? 1.0 : -1.0, 0.0] } }
+    assert check(FakeWalkerPhone.new(40.0, 100.0, list_of_route_steps: steps.call(49)))["ok"]
+    restless = FakeWalkerPhone.new(40.0, 100.0, list_of_route_steps: steps.call(50))
+    assert_equal "the walker was still walking 10 s after the last input", check(restless)["reason"]
+    assert_empty restless.list_of_arrows
+  end
+
+  it "fails a page that reloads during the hold, with its walker back or not" do
+    [{ "x" => 40.0, "y" => 42.0 }, nil].each do |feet_after|
+      move = check(FakeWalkerPhone.new(40.0, 100.0, fault: :reloads, feet_after_reload: feet_after))
+      assert_equal "the page lost its walker or reloaded during a 0.4 s ArrowRight", move["reason"]
+      assert_equal [feet_after, nil], move.values_at("to", "frames")
+    end
+  end
+
+  it "fails a page without a walker, and a walker inside a wall" do
     assert_equal "the page has no walker", check(FakeWalkerPhone.new(nil, nil))["reason"]
     walled_in = FakeWalkerPhone.new(96.0, 56.0)
     assert_match(/no arrow has 32 open world px/, check(walled_in)["reason"])

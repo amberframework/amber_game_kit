@@ -1,7 +1,8 @@
 # The sample game's room as the soak bot walks it: where a walker's feet fit
 # and how far each arrow key can carry them before a wall. LIST_OF_ROWS is the
 # room of src/sample_game/room.cr, and the feet box is the kit's default
-# (src/amber_game_kit/movement/feet_box.cr); room_floor_spec.rb compares both.
+# (src/amber_game_kit/movement/feet_box.cr); the kit's
+# tooling/spec/sample_game_soak_bot_spec.rb compares both.
 class SampleGameRoomFloor
   LIST_OF_ROWS = [
     "############",

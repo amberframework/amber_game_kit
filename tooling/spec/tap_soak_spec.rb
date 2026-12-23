@@ -203,6 +203,23 @@ describe "tap_soak rounds" do
     assert_equal [["minute-001-move.png", 54], ["minute-001.png", 60]], taken_after
   end
 
+  # Its panel check stops on an error.
+  class StoppedPanelSoakBot < FakeSoakBot
+    def check_panel_tap
+      raise "no panel"
+    end
+  end
+
+  it "takes the screenshot of a check that stops on an error, and only of that check" do
+    list_of_screenshots = []
+    _soak, list_of_records, = soak_with_checks_of(2, minutes: 1, bot_class: StoppedPanelSoakBot, list_of_screenshots: list_of_screenshots)
+    record = list_of_records.first
+    assert_equal({ "ok" => true }, record["move"])
+    assert_equal({ "ok" => false, "reason" => "check stopped: no panel", "screenshot" => "freeze/minute-001-panel_tap.png" }, record["panel_tap"])
+    assert_equal({ "ok" => false, "reason" => "check stopped: no panel" }, record["rules_tap"])
+    assert_equal %w[minute-001-panel_tap.png minute-001.png], list_of_screenshots.map { |path, _| File.basename(path) if path.include?("/freeze/") }.compact
+  end
+
   it "keeps a failed check whose screenshot fails, and says so" do
     _soak, list_of_records, = soak_with_checks_of(2, minutes: 1, bot_class: StuckWalkerSoakBot, list_of_screenshots: nil)
     assert_equal({ "ok" => false, "reason" => "stuck", "screenshot_error" => "no screenshot" }, list_of_records.first["move"])
