@@ -27,9 +27,11 @@ describe "the README and the guide" do
     end
   end
 
-  it "install every Homebrew pin verify_toolchain.rb checks, in the order CI does" do
-    [@readme, @guide].each do |text|
-      list_of_steps = ["install_homebrew_dependencies.rb", "pin_tap crimson-knight/agent-crystal", "pin_tap amberframework/amber_cli",
+  it "install every Homebrew pin verify_toolchain.rb checks, trusting its two formulas first, in the order CI does" do
+    action = File.read(File.join(kit_root, ".github/actions/kit-toolchain/action.yml"))
+    [@readme, @guide, action].each do |text|
+      list_of_steps = ["ruby tooling/install_homebrew_dependencies.rb", "pin_tap crimson-knight/agent-crystal", "pin_tap amberframework/amber_cli",
+                       "brew trust --formula \"$(read_lock crystal_alpha formula)\" \"$(read_lock minecart formula)\"\n",
                        "brew install \"$(read_lock crystal_alpha formula)\"", "fetch_wasm_toolchain.rb --chrome"]
       positions = list_of_steps.map { |step| text.index(step) }
       assert positions.none?(&:nil?), "missing #{list_of_steps.zip(positions).select { |_step, at| at.nil? }.map(&:first).inspect}"
