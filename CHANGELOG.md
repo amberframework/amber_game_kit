@@ -107,7 +107,7 @@ We recommend that every game update.
      gc_max_heap_mib: 192
 
    tls_listener:
-     max_open_connections: 2000
+     max_open_connections: 1800
    ```
 
    Why: without them Amber beta.21 serves HTTP/2, leaves connections uncapped and closes idle connections after 150 s. On a $4 droplet the kit measured about 349 KiB per player over HTTP/2 against 131 KiB over HTTP/1.1; every HTTP/2 ramp reached the droplet's 512 MiB near 800 players. An idle timeout below Cloudflare's 900 s makes it answer 520. The comments in this release's `sample_game/relay/config/environments/production.yml` explain each number; size `max_connections`, `gc_max_heap_mib` and `max_open_connections` to your server.
