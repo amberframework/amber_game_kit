@@ -1,24 +1,24 @@
 {
   "lock_version": 1,
-  "toolchain_version": "wasi-33.0m-crystal-1.22.3-incremental-11",
+  "toolchain_version": "wasi-33.0m-crystal-1.22.3-incremental-12",
   "toolchain_home": "~/.amber_game_kit/toolchain",
   "crystal_alpha": {
     "formula": "crimson-knight/agent-crystal/agent-crystal",
-    "tap_commit": "d62262bb882eefc3d2dbc6a7e7020db77ea3052b",
-    "version": "1.22.3-incremental-11",
-    "pkg_version": "1.22.3-incremental-11",
+    "tap_commit": "0ee95ef41587aa76b9912eb625b87dd20ade8ced",
+    "version": "1.22.3-incremental-12",
+    "pkg_version": "1.22.3-incremental-12",
     "version_line": "Crystal 1.22.3 (2026-11-13)",
     "bottle_sha256": {
-      "arm64_tahoe": "30c244bcc204af3e43068be3c6cfc595cc72a64733de3045362ba5c145b36ad7",
-      "arm64_linux": "94ee2293ac352f0857c91df56074933941ba36dc10e4ddda4dd0451c6e049534",
-      "x86_64_linux": "9dd9c049ff5fc2016bf9c6d7c37a3ac673117fba5a0753e931402856232bc6bf"
+      "arm64_tahoe": "dd6a6be0ff672f04c55270dfe781ba30620c98673e1a54c8323c8b40c6ac8d05",
+      "arm64_linux": "17a38705d39bf42541502d023aa5f959a39d54cc279c25db8e60b8e1d6870e5c",
+      "x86_64_linux": "1c08df72c7650f1cceea9d059ebe14550b960cb9349c0c10aaa74dfd74f3de0d"
     },
     "poured_keg_sha256": {
       "arm64_tahoe": {
         "homebrew_prefix": "/opt/homebrew",
-        "compiler_binary": "554ec2fccb8619e10e48edc69896e76d95fc19aeddefce28b7f68f954eddcfbe",
-        "wrapper": "99356145119d96b6b23a376771b0d4faa2c3e8c72f42b8a5d8139bfb632b74b7",
-        "stdlib_tree": "c339a5152f26057ba7d231f1ecadd8eb3df71116a666caf1d24565f0fea91b78"
+        "compiler_binary": "de4b7577d9200288f52503ba2a0f3371d1d6d18c10067893ccd8cbd4d0078b0b",
+        "wrapper": "bc96ecd361b04f7d0ff515816b26c9bea4119c71e76ef4e4c950c294fa524c54",
+        "stdlib_tree": "8c2ee2d7f6b164c901656019fbe37063f889009425bc8cb1d3373f15c8f9f82c"
       }
     }
   },
