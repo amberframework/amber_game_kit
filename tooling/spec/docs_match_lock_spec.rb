@@ -27,6 +27,14 @@ describe "the README and the guide" do
     end
   end
 
+  it "name the crystal-alpha and minecart versions the lock pins" do
+    { "crimson-knight/agent-crystal" => @lock["crystal_alpha"]["version"],
+      "amberframework/amber_cli" => @lock["minecart"]["version"] }.each do |tap, locked|
+      assert_equal [locked], @readme.scan(/ (\S+) from `#{Regexp.escape(tap)}` at /).flatten, "README.md, #{tap}"
+      assert_equal [locked], @guide.scan(/`#{Regexp.escape(tap)}` at (?:tap commit )?`\h+` \(([^)]+)\)/).flatten, "docs/guide.md, #{tap}"
+    end
+  end
+
   it "install every Homebrew pin verify_toolchain.rb checks, trusting its two formulas first, in the order CI does" do
     action = File.read(File.join(kit_root, ".github/actions/kit-toolchain/action.yml"))
     [@readme, @guide, action].each do |text|

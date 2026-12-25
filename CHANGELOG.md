@@ -20,8 +20,10 @@ Earlier releases are described in their [release notes](https://github.com/amber
 
 ### Upgrading from 0.1.4
 
-1. If `relay/config/environments/production.yml` sets `tls_listener.max_open_connections` equal to `server.max_connections` (the pair 0.1.3 and 0.1.4 told games to copy), lower the TLS cap below the shared cap with room for the plain listener: the sample game uses 1,800 under 2,000. The relay refuses to start when the TLS cap is above `server.max_connections - 2`.
-2. Move crystal-alpha to 1.22.3-incremental-12. `verify_toolchain.rb` refuses the older compiler and prints the command that puts the Mac on the pinned one. Then run `fetch_wasm_toolchain.rb --chrome` to fill the new toolchain folder, and rebuild.
+1. Move the kit commit in `shard.yml` and `relay/shard.yml` to this release's commit, run `minecart install` in the game's root and in `relay/`, and commit both lockfiles. The next steps use the tools of the new commit, under `lib/amber_game_kit/tooling/`.
+2. If `relay/config/environments/production.yml` sets `tls_listener.max_open_connections` equal to `server.max_connections` (the pair 0.1.3 and 0.1.4 told games to copy), lower the TLS cap below the shared cap with room for the plain listener: the sample game uses 1,800 under 2,000. The relay refuses to start when the TLS cap is above `server.max_connections - 2`.
+3. Move crystal-alpha to 1.22.3-incremental-12 and minecart to 2025.11.25.13: in the game's root, `/usr/bin/ruby lib/amber_game_kit/tooling/verify_toolchain.rb --game-root .` refuses the older versions and prints the commands that put the Mac on the pinned ones. Then `/usr/bin/ruby lib/amber_game_kit/tooling/fetch_wasm_toolchain.rb --chrome` fills the new toolchain folder.
+4. Rebuild the page and the relay, run the playtest, and deploy both.
 
 ## 0.1.4 (2026-12-11)
 
