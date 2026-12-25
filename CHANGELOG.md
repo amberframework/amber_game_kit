@@ -6,7 +6,9 @@ Earlier releases are described in their [release notes](https://github.com/amber
 
 ### Changed
 
-- Pins `minecart` 2025.11.25.13 (tag `v2025.11.25.13`, commit `38ba09b`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `05de824` in `toolchain.lock.json`, `README.md` and `docs/guide.md`. crystal-alpha stays at 1.22.3-incremental-11 with the same bottles; its `crimson-knight/agent-crystal` tap commit moves to `d62262b`.
+- Pins crystal-alpha 1.22.3-incremental-12 (compiler commit `add764b`) from `crimson-knight/agent-crystal` at tap commit `0ee95ef`, with its new bottles and macOS compiler checksums, in `toolchain.lock.json`, `README.md` and `docs/guide.md`. This release of the compiler repairs a fault that could give a value the class of another value in a collection, and updates the standard library's Beryl to 0.2.14; its [release notes](https://github.com/crimson-knight/crystal/releases/tag/v1.22.3-incremental-12) say who is affected.
+- The toolchain folder is now `wasi-33.0m-crystal-1.22.3-incremental-12`, so the next `fetch_wasm_toolchain.rb` run fills it. The WASI SDK, wasm32 libraries and binaryen archives are the same files as before. The wasm32 libraries keep `incremental-11` in their name: the new compiler declares the same wasm32 C bindings and links nothing new from them.
+- Pins `minecart` 2025.11.25.13 (tag `v2025.11.25.13`, commit `38ba09b`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `05de824` in `toolchain.lock.json`, `README.md` and `docs/guide.md`.
 - `verify_toolchain.rb` still accepts only the exact pinned crystal-alpha and minecart. When one differs, or its tap is at another commit, the refusal now names the pinned version and prints the command that puts the Mac on it, from an older or a newer version.
 
 ### Fixed
@@ -19,6 +21,7 @@ Earlier releases are described in their [release notes](https://github.com/amber
 ### Upgrading from 0.1.4
 
 1. If `relay/config/environments/production.yml` sets `tls_listener.max_open_connections` equal to `server.max_connections` (the pair 0.1.3 and 0.1.4 told games to copy), lower the TLS cap below the shared cap with room for the plain listener: the sample game uses 1,800 under 2,000. The relay refuses to start when the TLS cap is above `server.max_connections - 2`.
+2. Move crystal-alpha to 1.22.3-incremental-12. `verify_toolchain.rb` refuses the older compiler and prints the command that puts the Mac on the pinned one. Then run `fetch_wasm_toolchain.rb --chrome` to fill the new toolchain folder, and rebuild.
 
 ## 0.1.4 (2026-12-11)
 

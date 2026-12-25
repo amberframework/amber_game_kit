@@ -55,7 +55,7 @@ describe "verify_toolchain" do
     end
     @machine.env_path = @link_bin
     @machine.formula_by_name = {
-      "crimson-knight/agent-crystal/agent-crystal" => formula("1.22.3-incremental-11", @lock["crystal_alpha"]["bottle_sha256"]["arm64_tahoe"]),
+      "crimson-knight/agent-crystal/agent-crystal" => formula("1.22.3-incremental-12", @lock["crystal_alpha"]["bottle_sha256"]["arm64_tahoe"]),
       "amberframework/amber_cli/minecart" => formula(@lock["minecart"]["version"], @lock["minecart"]["bottle_sha256"]["arm64_tahoe"]),
     }
     @machine.receipt_tap_by_keg = { "agent-crystal" => "crimson-knight/agent-crystal", "minecart" => "amberframework/amber_cli" }
@@ -130,15 +130,15 @@ describe "verify_toolchain" do
 
   it "fails closed on a newer macOS when the older-tag bottle sha256 differs from the lock" do
     @machine.bottle_platform = "arm64_golden_gate"
-    @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-11", "0" * 64)
+    @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-12", "0" * 64)
     assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}"/, refusal)
   end
 
   it "fails closed on a crystal-alpha keg at another revision" do
-    other = keg("agent-crystal", "1.22.3-incremental-11_1", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
+    other = keg("agent-crystal", "1.22.3-incremental-12_1", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
     File.delete(File.join(@link_bin, "crystal-alpha"))
     File.symlink(File.join(other, "crystal-alpha"), File.join(@link_bin, "crystal-alpha"))
-    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-11 keg/, refusal)
+    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-12 keg/, refusal)
   end
 
   it "fails closed on a Homebrew dependency at another version, missing, or built from source" do
@@ -166,13 +166,13 @@ describe "verify_toolchain" do
   end
 
   it "fails closed on a crystal-alpha bottle sha256 that differs from the lock" do
-    @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-11", "0" * 64)
-    assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}", lock says 30c244bc/, refusal)
+    @machine.formula_by_name["crimson-knight/agent-crystal/agent-crystal"] = formula("1.22.3-incremental-12", "0" * 64)
+    assert_match(/agent-crystal bottle sha256 for arm64_tahoe is "0{64}", lock says dd6a6be0/, refusal)
   end
 
   it "fails closed on a tap checked out at another commit" do
     @machine.tap_head_by_name["crimson-knight/agent-crystal"] = "f" * 40
-    assert_match(%r{the crimson-knight/agent-crystal tap is at "f{40}", lock says d62262bb}, refusal)
+    assert_match(%r{the crimson-knight/agent-crystal tap is at "f{40}", lock says 0ee95ef4}, refusal)
 
   end
 
@@ -214,7 +214,7 @@ describe "verify_toolchain" do
   end
 
   it "names the pinned crystal-alpha and the command that replaces the agent-crystal keg" do
-    other = keg("agent-crystal", "1.22.3-incremental-12", "crystal-alpha", "Crystal 1.22.3 (2026-12-31)")
+    other = keg("agent-crystal", "1.22.3-incremental-13", "crystal-alpha", "Crystal 1.22.3 (2026-12-31)")
     File.delete(File.join(@link_bin, "crystal-alpha"))
     File.symlink(File.join(other, "crystal-alpha"), File.join(@link_bin, "crystal-alpha"))
     message = refusal
@@ -276,7 +276,7 @@ describe "verify_toolchain" do
     other = keg("agent-crystal", "1.22.3-incremental-6", "crystal-alpha", @lock["crystal_alpha"]["version_line"])
     File.delete(File.join(@link_bin, "crystal-alpha"))
     File.symlink(File.join(other, "crystal-alpha"), File.join(@link_bin, "crystal-alpha"))
-    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-11 keg/, refusal)
+    assert_match(/not the crimson-knight\/agent-crystal\/agent-crystal 1.22.3-incremental-12 keg/, refusal)
   end
 
   it "refuses
