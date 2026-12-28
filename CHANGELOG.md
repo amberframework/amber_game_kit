@@ -2,7 +2,9 @@
 
 Earlier releases are described in their [release notes](https://github.com/amberframework/amber_game_kit/releases).
 
-## Unreleased
+## 0.1.5 (2026-12-28)
+
+Patch release on Amber 2.0.0-beta.21 (`19ee2772`).
 
 ### Changed
 
@@ -10,6 +12,17 @@ Earlier releases are described in their [release notes](https://github.com/amber
 - The toolchain folder is now `wasi-33.0m-crystal-1.22.3-incremental-12`, so the next `fetch_wasm_toolchain.rb` run fills it. The WASI SDK, wasm32 libraries and binaryen archives are the same files as before. The wasm32 libraries keep `incremental-11` in their name: the new compiler declares the same wasm32 C bindings and links nothing new from them.
 - Pins `minecart` 2025.11.25.13 (tag `v2025.11.25.13`, commit `38ba09b`, built with crystal-alpha 1.22.3-incremental-11) to `amberframework/amber_cli` tap commit `05de824` in `toolchain.lock.json`, `README.md` and `docs/guide.md`.
 - `verify_toolchain.rb` still accepts only the exact pinned crystal-alpha and minecart. When one differs, or its tap is at another commit, the refusal now names the pinned version and prints the command that puts the Mac on it, from an older or a newer version.
+- The Mac build checks the installed crystal-alpha itself: `build_mac_app.rb` refuses a compiler binary, `crystal-alpha` wrapper or standard library that differs from the sha256 values in `toolchain.lock.json` (#57).
+- `web/kit/KIT_VERSION` and the playtest run file name the kit commit the tool ran from, and beside it, as `kit_commit_pinned`, the commit the game's `shard.lock` pins (#57).
+- `deploy.rb` refuses a Caddy site file that uses the game's matcher outside the `BEGIN/END amber-game-kit` block, or that names the game's path only inside a nested block such as `not { path }`. A deploy would have left the first without its matcher (#46).
+- The sample relay's health line ends with the address the relay saw for the request, so a check after a deploy proves that Caddy passes the visitor's address on (#58).
+
+### Added
+
+- The relay tells a host in every `welcome` how long its room needs before it takes the next full round of party copies (`party_copy_refill_ms`), and `PartyCopyPacer#roomAllowanceReported` paces the page from it. A host that reloads or changes devices sends no copy the relay drops (#60).
+- `PartyCopyPacer` has `stopSending()`, `resumeSending()` and `isSendingStopped()`. The sample game uses them, so a page whose world the room refused sends no copies of that world (#50).
+- `WorldOrder#isKeptNewerThan` compares the world a promoted host kept with the relay's (#53).
+- The save writer reports each write (`onWritten`) and each write the device refused (`onWriteRefused`). The sample game shows `Saved on this device`, `This device could not keep the save` or `Opened from a save file` (#54).
 
 ### Fixed
 
@@ -18,6 +31,10 @@ Earlier releases are described in their [release notes](https://github.com/amber
 - The sample game's TLS listener cap (`tls_listener.max_open_connections`) was equal to the shared `server.max_connections`, 2,000. A full TLS crowd then took every slot, so Caddy's 443 route and `/<game>/health` on the plain listener got no answer, and the TLS listener's own "listener full" refusal never fired. The sample game now sets it to 1,800, and the relay refuses to start with a TLS listener cap above `server.max_connections - 2` or below 1 (`SettingsRefused`) (#41).
 - The install steps in `README.md`, `docs/guide.md` and the CI toolchain action trust the crystal-alpha and minecart formulas (`brew trust --formula`) before they install them. Homebrew refuses a formula from a tap the Mac has not trusted, so the steps failed on a new Mac (#66).
 - The toolchain install works after Homebrew's catalog moves past a locked version. `install_homebrew_dependencies.rb` reads the six formulas at a locked Homebrew core commit, checks every bottle before it changes an installed version, and pours each file on its own. The install steps and the command `verify_toolchain.rb` prints use `brew install --ignore-dependencies` for crystal-alpha and minecart, so Homebrew keeps the locked versions. `verify_toolchain.rb` judges each dependency by its installed keg; the versions in crystal-alpha's Homebrew receipt come from the catalog (#71).
+- A phone or TV that comes back to its room just after its connection closed is no longer counted twice against the active-game cap, where a host got `full`. A screen that asks to watch a room and is turned away keeps the seat or watch it had (#51).
+- The sample game opened at `/sample_game`, without the slash at the end, now goes to `/sample_game/`. It showed an unstyled page that did not start (#56).
+- A device save that never had a room no longer records an empty former room code, and one that an earlier kit recorded is removed (#49).
+- `relay_load/run_capacity.rb` reads a game's `production.yml` that holds timestamps (#55).
 
 ### Upgrading from 0.1.4
 

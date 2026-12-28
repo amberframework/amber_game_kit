@@ -4,7 +4,7 @@
 require "json"
 
 module AmberGameKit
-  VERSION = "0.1.4"
+  VERSION = "0.1.5"
 end
 
 require "./amber_game_kit/error"
