@@ -8,16 +8,9 @@
 # --only installs just that one locked dependency (its own locked
 # dependencies must already be in place).
 #
-# For each dependency, in lock order (each one's own dependencies come first):
-# 1. picks the bottle tag Homebrew pours on this Mac (its own, else the newest
-#    older macOS tag) and refuses when Homebrew's formula is no longer the
-#    locked pkg_version with the locked bottle sha256 for that tag, since
-#    Homebrew would then pour other bytes;
-# 2. downloads that bottle from ghcr.io by its sha256 and checks the sha256,
-#    deleting it and stopping on a mismatch;
-# 3. puts it where Homebrew looks for that bottle (`brew --cache`), so
-#    Homebrew pours exactly those bytes, and installs (or reinstalls) it; a
-#    copy at another version is uninstalled first.
+# Read the formulas at the locked Homebrew core commit as data. Verify every
+# selected bottle and version before replacing any keg. Passing the local
+# bottle path to Homebrew keeps a later catalog update out of the selection.
 #
 # On a developer's Mac that step runs `brew uninstall --ignore-dependencies
 # --force` on any other installed version of these formulas (zstd, xz and lz4
@@ -46,14 +39,17 @@ module AmberGameKit
         ToolchainOnThisMachine.new.bottle_platform
       end
 
-      def formula(name)
-        ToolchainOnThisMachine.new.brew_formula(name)
+      def formula_source(commit, name)
+        url = "https://raw.githubusercontent.com/Homebrew/homebrew-core/#{commit}/Formula/#{name[0]}/#{name}.rb"
+        source, status = Open3.capture2("curl", "-fsSL", "--proto", "=https", "--retry", "5", "-A", PUBLIC_USER_AGENT, url)
+        raise Refusal, "download failed: #{url}" unless status.success?
+        source
       end
 
-      # Where Homebrew looks for name's bottle for tag before downloading it.
-      def bottle_cache_path(name, tag)
-        output = brew!("--cache", "--bottle-tag=#{tag}", name)
-        output.strip
+      def contains_formula?(path, name, version)
+        entry = "#{name}/#{version}/.brew/#{name}.rb"
+        listing, status = Open3.capture2e("/usr/bin/tar", "-tf", path, entry)
+        status.success? && listing.lines.map(&:chomp) == [entry]
       end
 
       # The installed versions (keg names) of name; empty when none.
@@ -62,12 +58,12 @@ module AmberGameKit
         status.success? ? output.split.drop(1) : []
       end
 
-      def install(name)
-        brew!("install", name)
+      def install(path)
+        brew!("install", path)
       end
 
-      def reinstall(name)
-        brew!("reinstall", name)
+      def reinstall(path)
+        brew!("reinstall", path)
       end
 
       def uninstall(name)
@@ -107,47 +103,61 @@ module AmberGameKit
           list_of_pins = list_of_pins.select { |pin| pin["formula"] == @only_formula }
           raise Refusal, "toolchain.lock.json has no Homebrew dependency #{@only_formula}" if list_of_pins.empty?
         end
-        list_of_pins.each { |pin| install_one(pin, host_tag) }
+        commit = @lock["homebrew_core_commit"]
+        raise Refusal, "invalid Homebrew core commit" unless /\A[a-f0-9]{40}\z/.match?(commit.to_s)
+        list_of_bottles = list_of_pins.map { |pin| select_bottle(pin, commit, host_tag) }
+        list_of_bottles.each { |bottle| download_and_check(bottle) }
+        list_of_bottles.each { |bottle| install_one(bottle) }
         self
       end
 
       private
 
-      def install_one(pin, host_tag)
+      Bottle = Struct.new(:name, :version, :tag, :sha256, :url, :path)
+
+      def select_bottle(pin, commit, host_tag)
         name = pin.fetch("formula")
         pkg_version = pin.fetch("pkg_version")
-        tag = Tooling.bottle_tag_for(pin.fetch("bottle_sha256").keys, host_tag)
-        raise Refusal, "toolchain.lock.json has no #{name} bottle for #{host_tag}" unless tag
-        sha256 = pin.fetch("bottle_sha256").fetch(tag)
-        check_homebrew_serves_the_lock(name, pkg_version, tag, sha256, host_tag)
-        bottle = File.join(@work_dir, "#{name}--#{pkg_version}.#{tag}.bottle.tar.gz")
-        @homebrew.download_bottle("https://ghcr.io/v2/#{pin.fetch("ghcr_repository")}/blobs/sha256:#{sha256}", bottle)
-        actual = File.exist?(bottle) ? Digest::SHA256.file(bottle).hexdigest : nil
-        unless actual == sha256
-          FileUtils.rm_f(bottle)
-          raise Refusal, "#{name} bottle sha256 is #{actual.inspect}, lock says #{sha256}; deleted it"
+        source = @homebrew.formula_source(commit, name)
+        unless Digest::SHA256.hexdigest(source) == pin["formula_sha256"]
+          raise Refusal, "#{name} formula sha256 differs from the lock"
         end
-        cache_path = @homebrew.bottle_cache_path(name, tag)
-        FileUtils.mkdir_p(File.dirname(cache_path))
-        FileUtils.mv(bottle, cache_path)
-        list_of_installed = @homebrew.list_of_installed_versions(name)
-        @homebrew.uninstall(name) unless list_of_installed.empty? || list_of_installed == [pkg_version]
-        list_of_installed == [pkg_version] ? @homebrew.reinstall(name) : @homebrew.install(name)
-        @output.puts("installed #{name} #{pkg_version} from the #{tag} bottle #{sha256[0, 12]}...")
+        # Only the verified bottle block supplies platform hashes. Ignore
+        # source tarballs, patches and the manifest hash in the same file.
+        block = source[/^  bottle do\n(.*?)^  end$/m, 1].to_s
+        files = block.scan(/^    sha256 (?:cellar: :\w+,\s+)?(arm64_\w+): +"([a-f0-9]{64})"$/).to_h
+        tag = Tooling.bottle_tag_for(files.keys, host_tag)
+        raise Refusal, "toolchain.lock.json has no #{name} bottle for #{host_tag}" unless tag
+        sha256 = files.fetch(tag)
+        unless pin.dig("bottle_sha256", tag) == sha256
+          raise Refusal, "#{name} #{tag} bottle sha256 differs from the pinned formula"
+        end
+        url = "https://ghcr.io/v2/#{pin.fetch("ghcr_repository")}/blobs/sha256:#{sha256}"
+        path = File.join(@work_dir, "#{name}--#{pkg_version}.#{tag}.bottle.tar.gz")
+        Bottle.new(name, pkg_version, tag, sha256, url, path)
       end
 
-      def check_homebrew_serves_the_lock(name, pkg_version, tag, sha256, host_tag)
-        formula = @homebrew.formula(name)
-        raise Refusal, "Homebrew has no formula #{name}" unless formula
-        version = formula.dig("versions", "stable").to_s
-        revision = formula["revision"].to_i
-        served = revision.zero? ? version : "#{version}_#{revision}"
-        list_of_tags = (formula.dig("bottle", "stable", "files") || {}).keys
-        served_tag = Tooling.bottle_tag_for(list_of_tags, host_tag)
-        served_sha = served_tag && formula.dig("bottle", "stable", "files", served_tag, "sha256")
-        return if served == pkg_version && served_tag == tag && served_sha == sha256
-        raise Refusal, "Homebrew now serves #{name} #{served} (#{served_tag} bottle #{served_sha.inspect}); " \
-                       "toolchain.lock.json pins #{pkg_version} (#{tag} bottle #{sha256}). Move the lock to it after review."
+      def download_and_check(bottle)
+        @homebrew.download_bottle(bottle.url, bottle.path)
+        actual = Digest::SHA256.file(bottle.path).hexdigest if File.file?(bottle.path)
+        unless actual == bottle.sha256
+          FileUtils.rm_f(bottle.path)
+          raise Refusal, "#{bottle.name} bottle sha256 is #{actual.inspect}, lock says #{bottle.sha256}; deleted it"
+        end
+        unless @homebrew.contains_formula?(bottle.path, bottle.name, bottle.version)
+          raise Refusal, "#{bottle.name} bottle lacks the #{bottle.version} formula"
+        end
+      end
+
+      def install_one(bottle)
+        installed = @homebrew.list_of_installed_versions(bottle.name)
+        if installed == [bottle.version]
+          @homebrew.reinstall(bottle.path)
+        else
+          @homebrew.uninstall(bottle.name) unless installed.empty?
+          @homebrew.install(bottle.path)
+        end
+        @output.puts("installed #{bottle.name} #{bottle.version} from the #{bottle.tag} bottle #{bottle.sha256[0, 12]}...")
       end
     end
 

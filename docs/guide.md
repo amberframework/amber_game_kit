@@ -43,6 +43,8 @@ Homebrew may print `Warning: minecart: No available formula with the name "shard
 
 `install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked bottle. lld@21 is needed only to cross-build the relay for a Linux server (`build_linux_relay.rb`, `deploy.rb`).
 
+The installer checks the six Homebrew formulas at the locked core commit, then checks every selected archive and its embedded formula before replacing a keg. If a check fails, keep the lock and compare the reported file to the pinned revision.
+
 ## 3. Start from the sample game, depending on the kit by commit
 
 ```sh

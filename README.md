@@ -38,6 +38,8 @@ Three free games run on this kit today. Open one on your phone, press <kbd>Invit
 
 ## Quick start
 
+The kit reads the six formulas at the Homebrew core commit in `toolchain.lock.json`. It checks each formula and bottle against its SHA-256 and looks for the exact version's embedded formula before replacing any installed dependency. A later Homebrew release can change the catalog while the kit keeps using its verified bottles.
+
 Play the sample game on your own computer. You need an Apple silicon Mac with Homebrew; the first block installs the [pinned toolchain](#pinned-toolchain) in the order the kit's CI uses (the locked Homebrew dependencies from their locked bottles, then crystal-alpha and minecart from their taps at the locked commits, then the WebAssembly toolchain and Chrome for Testing), and checks it.
 
 > [!WARNING]

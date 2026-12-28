@@ -35,9 +35,11 @@
     },
     "refused_formula": "crimson-knight/tap/shards-alpha"
   },
+  "homebrew_core_commit": "1a27884a0859dea54cf883b615c6f1211fa1e135",
   "list_of_homebrew_dependencies": [
     {
       "formula": "lz4",
+      "formula_sha256": "47970a36180a6608fd9a41eb4c04f93a8dc949be9ae88809d0db7a9cdbaad5d5",
       "pkg_version": "1.11.1",
       "ghcr_repository": "homebrew/core/lz4",
       "bottle_sha256": {
@@ -48,6 +50,7 @@
     },
     {
       "formula": "xz",
+      "formula_sha256": "76ba4537e17a0cbbe1384b9dda877e59c60cbfaf0a50fc1951bccac9097040ae",
       "pkg_version": "5.8.5",
       "ghcr_repository": "homebrew/core/xz",
       "bottle_sha256": {
@@ -58,6 +61,7 @@
     },
     {
       "formula": "zstd",
+      "formula_sha256": "428ad5db144f1ab51b39eca7e2d79180957644af5ddbfd8f882b2b8e47367c60",
       "pkg_version": "1.6.0",
       "ghcr_repository": "homebrew/core/zstd",
       "bottle_sha256": {
@@ -68,6 +72,7 @@
     },
     {
       "formula": "pkgconf",
+      "formula_sha256": "df299552d29cc257d26487e39c98788fd9a51b000c6215c49e650605aa27223a",
       "pkg_version": "3.0.11",
       "ghcr_repository": "homebrew/core/pkgconf",
       "bottle_sha256": {
@@ -78,6 +83,7 @@
     },
     {
       "formula": "llvm@21",
+      "formula_sha256": "2a99d089b657a3e1af279f741fe07d20b4d3eb4027a0705ac8ec9f857a0286db",
       "pkg_version": "21.1.8_1",
       "ghcr_repository": "homebrew/core/llvm/21",
       "bottle_sha256": {
@@ -88,6 +94,7 @@
     },
     {
       "formula": "lld@21",
+      "formula_sha256": "21f820491508247bc443e4d00caa5a26806447bdbd5ce53bad1199034d93ac11",
       "pkg_version": "21.1.8_1",
       "ghcr_repository": "homebrew/core/lld/21",
       "bottle_sha256": {

@@ -1,46 +1,57 @@
 require_relative "spec_helper"
 require_relative "../install_homebrew_dependencies"
 
-# Homebrew and ghcr.io in memory: a formula per name, a bottle's bytes per
-# URL, and a record of every install, reinstall and uninstall.
+# Keep the fixed revision and the live catalog independent.
 class FakeHomebrew
-  attr_accessor :bottle_platform, :formula_by_name, :bytes_by_url, :installed_by_name, :cache_dir
-  attr_reader :list_of_actions
+  attr_accessor :bottle_platform, :bytes_by_url, :installed_by_name
+  attr_reader :list_of_actions, :list_of_downloads, :poured_files, :source_by_name, :kegs
 
-  def initialize(cache_dir)
-    @cache_dir = cache_dir
+  def initialize
     @bottle_platform = "arm64_tahoe"
-    @formula_by_name = {}
     @bytes_by_url = {}
     @installed_by_name = {}
     @list_of_actions = []
+    @list_of_downloads = []
+    @source_by_name = {}
+    @kegs = {}
+    @poured_files = {}
   end
 
-  def formula(name)
-    @formula_by_name[name]
+  def formula_source(commit, name)
+    @source_by_name.fetch([commit, name])
   end
 
-  def bottle_cache_path(name, tag)
-    File.join(@cache_dir, "downloads", "hash--#{name}.#{tag}.bottle.tar.gz")
+  def contains_formula?(path, name, version)
+    @kegs[File.binread(path)] == [name, version]
   end
 
   def list_of_installed_versions(name)
     @installed_by_name.fetch(name, [])
   end
 
-  def install(name)
-    @list_of_actions << [:install, name]
+  def install(path)
+    pour(:install, path)
   end
 
-  def reinstall(name)
-    @list_of_actions << [:reinstall, name]
+  def reinstall(path)
+    pour(:reinstall, path)
+  end
+
+  def pour(action, path)
+    bytes = File.binread(path)
+    name, version = @kegs.fetch(bytes)
+    @poured_files[File.basename(path)] = bytes
+    @list_of_actions << [action, name]
+    @installed_by_name[name] = [version]
   end
 
   def uninstall(name)
     @list_of_actions << [:uninstall, name]
+    @installed_by_name.delete(name)
   end
 
   def download_bottle(url, path)
+    @list_of_downloads << url
     File.binwrite(path, @bytes_by_url.fetch(url))
   end
 end
@@ -52,34 +63,36 @@ describe "install_homebrew_dependencies" do
     @dir = Dir.mktmpdir
     @work_dir = File.join(@dir, "work")
     FileUtils.mkdir_p(@work_dir)
-    @homebrew = FakeHomebrew.new(File.join(@dir, "cache"))
+    @homebrew = FakeHomebrew.new
+    @commit = "a" * 40
     @list_of_pins = [pin("lz4", "1.11.1", "lz4 bytes"), pin("llvm@21", "21.1.8_1", "llvm bytes")]
-    @lock = { "list_of_homebrew_dependencies" => @list_of_pins }
+    @lock = { "homebrew_core_commit" => @commit, "list_of_homebrew_dependencies" => @list_of_pins }
     @output = StringIO.new
   end
 
   after { FileUtils.rm_rf(@dir) }
 
-  # A locked dependency whose arm64_tahoe bottle holds bytes, served by the
-  # fake ghcr.io and named by the fake Homebrew formula.
+  # The source hash binds the bottle digest to the same formula revision.
   def pin(name, pkg_version, bytes)
     sha256 = Digest::SHA256.hexdigest(bytes)
     repository = "homebrew/core/#{name.sub("@", "/")}"
     @homebrew.bytes_by_url["https://ghcr.io/v2/#{repository}/blobs/sha256:#{sha256}"] = bytes
-    version, revision = pkg_version.split("_")
-    @homebrew.formula_by_name[name] = { "versions" => { "stable" => version }, "revision" => revision.to_i,
-                                        "bottle" => { "stable" => { "files" => { "arm64_tahoe" => { "sha256" => sha256 } } } } }
-    { "formula" => name, "pkg_version" => pkg_version, "ghcr_repository" => repository, "bottle_sha256" => { "arm64_tahoe" => sha256 } }
+    source = "  bottle do\n    sha256 cellar: :any, arm64_tahoe: \"#{sha256}\"\n  end\n"
+    @homebrew.source_by_name[[@commit, name]] = source
+    @homebrew.kegs[bytes] = [name, pkg_version]
+    { "formula" => name, "pkg_version" => pkg_version, "ghcr_repository" => repository,
+      "formula_sha256" => Digest::SHA256.hexdigest(source), "bottle_sha256" => { "arm64_tahoe" => sha256 } }
   end
 
   def install
     AmberGameKit::Tooling::InstallLockedHomebrewDependencies.new(lock: @lock, homebrew: @homebrew, work_dir: @work_dir, output: @output).perform
   end
 
-  it "puts each verified bottle where Homebrew looks for it and installs in lock order" do
+  it "installs the verified files in lock order when the live catalog has moved" do
+    @homebrew.source_by_name[["b" * 40, "lz4"]] = "  version \"1.12.0\"\n"
     install
     assert_equal [[:install, "lz4"], [:install, "llvm@21"]], @homebrew.list_of_actions
-    assert_equal "llvm bytes", File.binread(@homebrew.bottle_cache_path("llvm@21", "arm64_tahoe"))
+    assert_equal "llvm bytes", @homebrew.poured_files.fetch("llvm@21--21.1.8_1.arm64_tahoe.bottle.tar.gz")
     assert_match(/installed llvm@21 21\.1\.8_1 from the arm64_tahoe bottle/, @output.string)
   end
 
@@ -87,6 +100,7 @@ describe "install_homebrew_dependencies" do
     @homebrew.installed_by_name = { "lz4" => ["1.11.1"], "llvm@21" => ["21.1.7"] }
     install
     assert_equal [[:reinstall, "lz4"], [:uninstall, "llvm@21"], [:install, "llvm@21"]], @homebrew.list_of_actions
+    assert_equal({ "lz4" => ["1.11.1"], "llvm@21" => ["21.1.8_1"] }, @homebrew.installed_by_name)
   end
 
   it "deletes a bottle whose sha256 differs from the lock and installs nothing" do
@@ -98,22 +112,26 @@ describe "install_homebrew_dependencies" do
     assert_empty @homebrew.list_of_actions
   end
 
-  it "refuses when Homebrew now serves another version than the lock" do
-    @homebrew.formula_by_name["llvm@21"]["versions"]["stable"] = "21.1.9"
+  it "refuses a last bottle with the wrong version before replacing the first keg" do
+    @homebrew.installed_by_name["lz4"] = ["1.12.0"]
+    @homebrew.kegs["llvm bytes"] = ["llvm@21", "21.1.9_1"]
     message = assert_raises(AmberGameKit::Tooling::Refusal) { install }.message
-    assert_match(/Homebrew now serves llvm@21 21\.1\.9_1 .* pins 21\.1\.8_1/, message)
+    assert_equal "llvm@21 bottle lacks the 21.1.8_1 formula", message
+    assert_equal({ "lz4" => ["1.12.0"] }, @homebrew.installed_by_name)
+    assert_empty @homebrew.list_of_actions
   end
 
   it "pours the newest older macOS bottle on a Mac newer than the lock names" do
     @homebrew.bottle_platform = "arm64_golden_gate"
     install
-    assert_equal "lz4 bytes", File.binread(@homebrew.bottle_cache_path("lz4", "arm64_tahoe"))
+    assert_equal "lz4 bytes", @homebrew.poured_files.fetch("lz4--1.11.1.arm64_tahoe.bottle.tar.gz")
   end
 
   it "installs only the dependency --only names" do
     AmberGameKit::Tooling::InstallLockedHomebrewDependencies.new(lock: @lock, homebrew: @homebrew, work_dir: @work_dir, output: @output,
                                                                  only_formula: "llvm@21").perform
     assert_equal [[:install, "llvm@21"]], @homebrew.list_of_actions
+    assert_equal 1, @homebrew.list_of_downloads.size
   end
 
   it "refuses a Mac the lock has no bottle for" do
@@ -122,12 +140,105 @@ describe "install_homebrew_dependencies" do
     assert_match(/no lz4 bottle for x86_64_linux/, message)
   end
 
+  def refuse_before_download(message)
+    assert_equal message, assert_raises(AmberGameKit::Tooling::Refusal) { install }.message
+    assert_empty @homebrew.list_of_actions
+    assert_empty @homebrew.list_of_downloads
+  end
+
+  it "requires the full lowercase core commit" do
+    [nil, "a" * 39, "a" * 41, "x" * 40].each do |value|
+      @lock["homebrew_core_commit"] = value
+      refuse_before_download("invalid Homebrew core commit")
+    end
+  end
+
+  it "refuses a missing or changed formula hash and any changed formula bytes" do
+    last = @list_of_pins.last
+    original = last.fetch("formula_sha256")
+    [nil, "0" * 64, original[0, 63], original + "0"].each do |value|
+      last["formula_sha256"] = value
+      refuse_before_download("llvm@21 formula sha256 differs from the lock")
+    end
+    last["formula_sha256"] = original
+    @homebrew.source_by_name.fetch([@commit, "llvm@21"]) << " "
+    refuse_before_download("llvm@21 formula sha256 differs from the lock")
+  end
+
+  def use_all_six_pins
+    @homebrew.bytes_by_url.clear
+    @homebrew.kegs.clear
+    @list_of_pins.replace(AmberGameKit::Tooling.toolchain_lock(kit_root).fetch("list_of_homebrew_dependencies").map do |item|
+      pin(item.fetch("formula"), item.fetch("pkg_version"), item.fetch("formula"))
+    end)
+  end
+
+  it "checks every locked bottle before downloading the first one" do
+    use_all_six_pins
+    @list_of_pins.each do |item|
+      hashes = item.fetch("bottle_sha256")
+      original = hashes.fetch("arm64_tahoe")
+      [nil, "0" * 64, original[0, 63], original + "0"].each do |value|
+        hashes["arm64_tahoe"] = value
+        refuse_before_download("#{item.fetch("formula")} arm64_tahoe bottle sha256 differs from the pinned formula")
+      end
+      hashes["arm64_tahoe"] = original
+    end
+    install
+    assert_equal %w[lz4 xz zstd pkgconf llvm@21 lld@21], @homebrew.list_of_actions.map(&:last)
+  end
+
+  it "leaves all installed versions intact when any download changes" do
+    use_all_six_pins
+    @homebrew.installed_by_name["lz4"] = ["1.12.0"]
+    @homebrew.bytes_by_url.each_with_index do |(url, original), index|
+      @homebrew.bytes_by_url[url] = "damaged"
+      message = assert_raises(AmberGameKit::Tooling::Refusal) { install }.message
+      assert_equal "#{original} bottle sha256 is \"#{Digest::SHA256.hexdigest("damaged")}\", lock says #{Digest::SHA256.hexdigest(original)}; deleted it", message
+      assert_equal index + 1, @homebrew.list_of_downloads.length
+      assert_equal({ "lz4" => ["1.12.0"] }, @homebrew.installed_by_name)
+      assert_empty @homebrew.list_of_actions
+      @homebrew.bytes_by_url[url] = original
+      @homebrew.list_of_downloads.clear
+    end
+  end
+
+  it "refuses an absent tag or whole bottle map even when a different tag could be poured" do
+    @list_of_pins.last["bottle_sha256"] = { "arm64_sequoia" => "0" * 64 }
+    refuse_before_download("llvm@21 arm64_tahoe bottle sha256 differs from the pinned formula")
+    @list_of_pins.last.delete("bottle_sha256")
+    refuse_before_download("llvm@21 arm64_tahoe bottle sha256 differs from the pinned formula")
+  end
+
+  it "reads the versioned embedded formula from the archive before the first pour" do
+    brew = AmberGameKit::Tooling::HomebrewOnThisMachine.new
+    entry = "lz4/1.11.1/.brew/lz4.rb"
+    archive = File.join(@dir, "lz4--1.11.1.arm64_tahoe.bottle.tar.gz")
+    write_file(File.join(@dir, entry), "class Lz4 < Formula\nend\n")
+    assert system("/usr/bin/tar", "-czf", archive, "-C", @dir, entry)
+    assert brew.contains_formula?(archive, "lz4", "1.11.1")
+    refute brew.contains_formula?(archive, "lz4", "1.11.2")
+    refute brew.contains_formula?(archive, "xz", "1.11.1")
+    refute brew.contains_formula?(File.join(@dir, "missing"), "lz4", "1.11.1")
+  end
+
+  it "refuses a named dependency missing from the lock before downloading" do
+    message = assert_raises(AmberGameKit::Tooling::Refusal) do
+      AmberGameKit::Tooling::InstallLockedHomebrewDependencies.new(lock: @lock, homebrew: @homebrew, work_dir: @work_dir, output: @output,
+                                                                   only_formula: "lld@21").perform
+    end.message
+    assert_equal "toolchain.lock.json has no Homebrew dependency lld@21", message
+    assert_empty @homebrew.list_of_downloads
+    assert_empty @homebrew.list_of_actions
+  end
+
   it "locks every Homebrew dependency of crystal-alpha and minecart with a tahoe and a golden_gate bottle" do
     lock = JSON.parse(File.read(File.join(kit_root, "toolchain.lock.json")))
     list_of_names = lock["list_of_homebrew_dependencies"].map { |entry| entry["formula"] }
     assert_equal %w[lz4 xz zstd pkgconf llvm@21 lld@21], list_of_names
     lock["list_of_homebrew_dependencies"].each do |entry|
-      %w[arm64_tahoe arm64_golden_gate].each { |tag| assert_match(/\A\h{64}\z/, entry["bottle_sha256"][tag], "#{entry["formula"]} #{tag}") }
+      assert_match(/\A[a-f0-9]{64}\z/, entry["formula_sha256"])
+      %w[arm64_tahoe arm64_golden_gate arm64_sequoia].each { |tag| assert_match(/\A\h{64}\z/, entry["bottle_sha256"][tag], "#{entry["formula"]} #{tag}") }
     end
   end
 end
