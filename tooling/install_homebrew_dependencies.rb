@@ -13,7 +13,7 @@
 # bottle path to Homebrew keeps a later catalog update out of the selection.
 #
 # On a developer's Mac that step runs `brew uninstall --ignore-dependencies
-# --force` on any other installed version of these formulas (zstd, xz and lz4
+# --force` on every installed version of these formulas (zstd, xz and lz4
 # have many dependents), so every formula that uses them runs against the
 # locked versions afterward. The README quick start says so too.
 # verify_toolchain.rb then checks every installed keg against the lock.
@@ -60,10 +60,6 @@ module AmberGameKit
 
       def install(path)
         brew!("install", path)
-      end
-
-      def reinstall(path)
-        brew!("reinstall", path)
       end
 
       def uninstall(name)
@@ -149,14 +145,12 @@ module AmberGameKit
         end
       end
 
+      # `brew reinstall` reads the path of a bottle file as a tap name, and
+      # `brew install` keeps a version that is already there. Removing the keg
+      # first makes every pour an install of the verified file.
       def install_one(bottle)
-        installed = @homebrew.list_of_installed_versions(bottle.name)
-        if installed == [bottle.version]
-          @homebrew.reinstall(bottle.path)
-        else
-          @homebrew.uninstall(bottle.name) unless installed.empty?
-          @homebrew.install(bottle.path)
-        end
+        @homebrew.uninstall(bottle.name) unless @homebrew.list_of_installed_versions(bottle.name).empty?
+        @homebrew.install(bottle.path)
         @output.puts("installed #{bottle.name} #{bottle.version} from the #{bottle.tag} bottle #{bottle.sha256[0, 12]}...")
       end
     end

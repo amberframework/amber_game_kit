@@ -30,18 +30,10 @@ class FakeHomebrew
   end
 
   def install(path)
-    pour(:install, path)
-  end
-
-  def reinstall(path)
-    pour(:reinstall, path)
-  end
-
-  def pour(action, path)
     bytes = File.binread(path)
     name, version = @kegs.fetch(bytes)
     @poured_files[File.basename(path)] = bytes
-    @list_of_actions << [action, name]
+    @list_of_actions << [:install, name]
     @installed_by_name[name] = [version]
   end
 
@@ -96,11 +88,40 @@ describe "install_homebrew_dependencies" do
     assert_match(/installed llvm@21 21\.1\.8_1 from the arm64_tahoe bottle/, @output.string)
   end
 
-  it "reinstalls a dependency already at the locked version and uninstalls one at another version first" do
+  it "removes a dependency at the locked or another version before installing its verified file" do
     @homebrew.installed_by_name = { "lz4" => ["1.11.1"], "llvm@21" => ["21.1.7"] }
     install
-    assert_equal [[:reinstall, "lz4"], [:uninstall, "llvm@21"], [:install, "llvm@21"]], @homebrew.list_of_actions
+    assert_equal [[:uninstall, "lz4"], [:install, "lz4"], [:uninstall, "llvm@21"], [:install, "llvm@21"]], @homebrew.list_of_actions
     assert_equal({ "lz4" => ["1.11.1"], "llvm@21" => ["21.1.8_1"] }, @homebrew.installed_by_name)
+  end
+
+  # Homebrew 7.0.22 answers `brew reinstall /path/to/file.bottle.tar.gz` with
+  # "Invalid tap name", so the stand-in accepts a path only for install.
+  it "gives brew the words that take a bottle file, for a new and an installed dependency" do
+    log = File.join(@dir, "words")
+    write_file(File.join(@dir, "bin/brew"), <<-SHELL)
+#!/bin/sh
+[ "$1 $2" = "list --versions" ] && { [ "$3" = lz4 ] && echo "lz4 1.11.1"; exit; }
+echo "$*" >> "#{log}"
+case "$1 $2" in "reinstall /"*) echo "Invalid tap name" >&2; exit 1 ;; esac
+    SHELL
+    File.chmod(0o755, File.join(@dir, "bin/brew"))
+    machine = AmberGameKit::Tooling::HomebrewOnThisMachine.new
+    fake = @homebrew
+    %i[bottle_platform formula_source contains_formula? download_bottle].each do |question|
+      machine.define_singleton_method(question) { |*list_of_words| fake.public_send(question, *list_of_words) }
+    end
+    path = ENV["PATH"]
+    begin
+      ENV["PATH"] = "#{File.join(@dir, "bin")}:#{path}"
+      @homebrew = machine
+      install
+    ensure
+      ENV["PATH"] = path
+    end
+    assert_equal ["uninstall --ignore-dependencies --force lz4",
+                  "install #{@work_dir}/lz4--1.11.1.arm64_tahoe.bottle.tar.gz",
+                  "install #{@work_dir}/llvm@21--21.1.8_1.arm64_tahoe.bottle.tar.gz"], File.readlines(log).map(&:chomp)
   end
 
   it "deletes a bottle whose sha256 differs from the lock and installs nothing" do

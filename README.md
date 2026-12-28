@@ -43,7 +43,7 @@ The kit reads the six formulas at the Homebrew core commit in `toolchain.lock.js
 Play the sample game on your own computer. You need an Apple silicon Mac with Homebrew; the first block installs the [pinned toolchain](#pinned-toolchain) in the order the kit's CI uses (the locked Homebrew dependencies from their locked bottles, then crystal-alpha and minecart from their taps at the locked commits, then the WebAssembly toolchain and Chrome for Testing), and checks it.
 
 > [!WARNING]
-> `install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked one (`brew uninstall --ignore-dependencies --force`, then the locked bottle). Formulas on your Mac that depend on them then run against the locked versions, so check before you run it on a Mac you rely on.
+> `install_homebrew_dependencies.rb` replaces every installed version of llvm@21, lld@21, zstd, xz, lz4 and pkgconf with the locked one (`brew uninstall --ignore-dependencies --force`, then the locked bottle). Formulas on your Mac that depend on them then run against the locked versions, so check before you run it on a Mac you rely on.
 
 ```sh
 git clone https://github.com/amberframework/amber_game_kit.git
