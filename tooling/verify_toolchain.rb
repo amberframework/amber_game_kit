@@ -285,7 +285,7 @@ module AmberGameKit
                          "git -C #{repository} diff --quiet HEAD"]
         if is_keg_replaced
           list_of_trusted = %w[crystal_alpha minecart].map { |name| @lock.fetch(name).fetch("formula") }
-          list_of_steps += ["brew trust --formula #{list_of_trusted.join(" ")}", "brew fetch #{formula}", "brew uninstall --ignore-dependencies --force #{formula.split("/").last}", "brew install #{formula}"]
+          list_of_steps += ["brew trust --formula #{list_of_trusted.join(" ")}", "brew fetch #{formula}", "brew uninstall --ignore-dependencies --force #{formula.split("/").last}", "brew install --ignore-dependencies #{formula}"]
         end
         "this kit pins #{command_name} #{pin["pkg_version"] || pin.fetch("version")}. To put this Mac on it, run: #{list_of_steps.join(" && ")}\n" \
           "    If this Mac was upgraded on purpose, move to a kit commit whose toolchain.lock.json pins the new version instead."
@@ -310,14 +310,14 @@ module AmberGameKit
       # Each runtime dependency of crystal-alpha and minecart: the opt keg is
       # the locked pkg_version, poured from a bottle; the lock has a bottle
       # sha256 for the tag this Mac pours (install_homebrew_dependencies.rb
-      # checks the bytes against it); and crystal-alpha was installed against
-      # the same version.
+      # checks the bytes against it). crystal-alpha loads libLLVM through that
+      # opt path. Its receipt's runtime_dependencies are left out: Homebrew
+      # writes the catalog's version there, whatever version is installed.
       def check_homebrew_dependencies
         list_of_dependencies = @lock.fetch("list_of_homebrew_dependencies")
         linker_formula = @lock.fetch("linux_sysroot").fetch("linker").fetch("formula")
         list_of_dependencies = list_of_dependencies.reject { |pin| pin["formula"] == linker_formula } unless @is_linux_relay_checked
         host_tag = @machine.bottle_platform
-        crystal_receipt = crystal_alpha_receipt
         list_of_dependencies.each do |pin|
           name = pin.fetch("formula")
           before = @list_of_problems.size
@@ -330,20 +330,8 @@ module AmberGameKit
           receipt = @machine.install_receipt(keg)
           problem("#{name} at #{keg} was not poured from a bottle") unless receipt && receipt["poured_from_bottle"] == true
           problem("toolchain.lock.json has no #{name} bottle sha256 for #{host_tag}") unless Tooling.bottle_tag_for(pin.fetch("bottle_sha256").keys, host_tag)
-          if crystal_receipt
-            linked = (crystal_receipt["runtime_dependencies"] || []).find { |dependency| dependency["full_name"] == name }
-            if linked && linked["pkg_version"] != pin["pkg_version"]
-              problem("crystal-alpha was installed against #{name} #{linked["pkg_version"]}, lock says #{pin["pkg_version"]}")
-            end
-          end
           pass("#{name} #{pin["pkg_version"]} (#{keg})") if @list_of_problems.size == before
         end
-      end
-
-      def crystal_alpha_receipt
-        path = @machine.resolve("crystal-alpha", @machine.env_path)
-        cellar_dir = path && path[%r{\A(.*/Cellar/[^/]+/[^/]+)/}, 1]
-        cellar_dir && @machine.install_receipt(cellar_dir)
       end
 
       def check_wasm_opt

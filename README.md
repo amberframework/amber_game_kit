@@ -55,7 +55,7 @@ pin_tap() { brew tap "$1" && git -C "$(brew --repo "$1")" fetch --quiet origin "
 pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
 pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
 brew trust --formula "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
-brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
+brew install --ignore-dependencies "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
 /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
 /usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game
 ```

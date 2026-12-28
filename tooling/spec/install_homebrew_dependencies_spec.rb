@@ -96,14 +96,18 @@ describe "install_homebrew_dependencies" do
   end
 
   # Homebrew 7.0.22 answers `brew reinstall /path/to/file.bottle.tar.gz` with
-  # "Invalid tap name", so the stand-in accepts a path only for install.
+  # "Invalid tap name", and `brew install` of a file upgrades the locked
+  # dependencies to the catalog's versions. The stand-in fails on both.
   it "gives brew the words that take a bottle file, for a new and an installed dependency" do
     log = File.join(@dir, "words")
     write_file(File.join(@dir, "bin/brew"), <<-SHELL)
 #!/bin/sh
 [ "$1 $2" = "list --versions" ] && { [ "$3" = lz4 ] && echo "lz4 1.11.1"; exit; }
 echo "$*" >> "#{log}"
-case "$1 $2" in "reinstall /"*) echo "Invalid tap name" >&2; exit 1 ;; esac
+case "$*" in
+  "reinstall "*) echo "Invalid tap name" >&2; exit 1 ;;
+  "install /"*) echo "Would upgrade 1 dependency: lz4 1.11.1 -> 1.12.0" >&2; exit 1 ;;
+esac
     SHELL
     File.chmod(0o755, File.join(@dir, "bin/brew"))
     machine = AmberGameKit::Tooling::HomebrewOnThisMachine.new
@@ -120,8 +124,8 @@ case "$1 $2" in "reinstall /"*) echo "Invalid tap name" >&2; exit 1 ;; esac
       ENV["PATH"] = path
     end
     assert_equal ["uninstall --ignore-dependencies --force lz4",
-                  "install #{@work_dir}/lz4--1.11.1.arm64_tahoe.bottle.tar.gz",
-                  "install #{@work_dir}/llvm@21--21.1.8_1.arm64_tahoe.bottle.tar.gz"], File.readlines(log).map(&:chomp)
+                  "install --ignore-dependencies #{@work_dir}/lz4--1.11.1.arm64_tahoe.bottle.tar.gz",
+                  "install --ignore-dependencies #{@work_dir}/llvm@21--21.1.8_1.arm64_tahoe.bottle.tar.gz"], File.readlines(log).map(&:chomp)
   end
 
   it "deletes a bottle whose sha256 differs from the lock and installs nothing" do

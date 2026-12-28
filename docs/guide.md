@@ -34,7 +34,7 @@ The development branch pins the following tools in [`toolchain.lock.json`](../to
   pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
   pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
   brew trust --formula "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
-  brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
+  brew install --ignore-dependencies "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
   /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
 )
 ```
@@ -42,6 +42,8 @@ The development branch pins the following tools in [`toolchain.lock.json`](../to
 Homebrew may print `Warning: minecart: No available formula with the name "shards-alpha"` while it installs minecart. The warning is expected: it comes from the pinned minecart formula, and the install goes on.
 
 `install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked bottle. lld@21 is needed only to cross-build the relay for a Linux server (`build_linux_relay.rb`, `deploy.rb`).
+
+`--ignore-dependencies` keeps those locked versions in place: the first command already installed every dependency of the two tools, and a plain `brew install` would upgrade them to Homebrew's current ones. Homebrew prints a warning that the option is unsupported.
 
 The installer checks the six Homebrew formulas at the locked core commit, then checks every selected archive and its embedded formula before replacing a keg. If a check fails, keep the lock and compare the reported file to the pinned revision.
 

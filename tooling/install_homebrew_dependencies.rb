@@ -58,8 +58,11 @@ module AmberGameKit
         status.success? ? output.split.drop(1) : []
       end
 
+      # Homebrew reads a bottle's dependencies from its current catalog and
+      # upgrades an installed one that is behind it. The lock names every
+      # dependency and its order, so each file is poured on its own.
       def install(path)
-        brew!("install", path)
+        brew!("install", "--ignore-dependencies", path)
       end
 
       def uninstall(name)
