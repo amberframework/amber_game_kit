@@ -1,4 +1,6 @@
 require_relative "spec_helper"
+require "tmpdir"
+require "yaml"
 require_relative "../web_socket_transport_check"
 
 # The net log reading of web_socket_transport_check.rb, on small hand-made
@@ -88,5 +90,60 @@ describe AmberGameKit::Tooling::ReadWebSocketTransportsFromNetLog do
   it "reads a real Chrome 158 log's Upgrade answered 101 as the one http/1.1 WebSocket" do
     assert_equal [{ "transport" => "http/1.1", "authority" => "127.0.0.1:54365", "path" => "/sample_game/ws", "status" => 101 }],
                  read(real_net_log("chrome_158_http1_websocket.json"))
+  end
+end
+
+describe AmberGameKit::Tooling::CheckWebSocketTransportInChrome do
+  # The relay's own rule (TlsListenerSettings#check_plain_listener_keeps_a_slot!)
+  # refuses to start with a TLS cap above server.max_connections - 2.
+  it "leaves the sample game's relay a TLS cap it starts with" do
+    lifted = AmberGameKit::Tooling::CheckWebSocketTransportInChrome::LIFTED_CAP_ENVIRONMENT
+    production = YAML.safe_load(File.read(File.join(__dir__, "..", "..", "sample_game", "relay", "config", "environments", "production.yml")))
+    max_connections = Integer(lifted.fetch("AMBER_SERVER_MAX_CONNECTIONS", production.fetch("server").fetch("max_connections")))
+    max_open = Integer(lifted.fetch("AMBER_TLS_LISTENER_MAX_OPEN_CONNECTIONS", production.fetch("tls_listener").fetch("max_open_connections")))
+    assert max_connections.zero? || max_open <= max_connections - 2, "TLS cap #{max_open} with server.max_connections #{max_connections}"
+  end
+end
+
+describe AmberGameKit::Tooling::WaitForRelayToListen do
+  def wait_for(script, port:, timeout:)
+    Dir.mktmpdir do |folder|
+      log_path = File.join(folder, "relay.log")
+      relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", script], grace_seconds: 1, out: [log_path, "w"], err: [:child, :out])
+      begin
+        AmberGameKit::Tooling::WaitForRelayToListen.new(relay: relay, port: port, log_path: log_path, timeout: timeout).perform
+      ensure
+        relay.stop
+      end
+    end
+  end
+
+  def closed_port
+    server = TCPServer.new("127.0.0.1", 0)
+    server.addr[1]
+  ensure
+    server.close
+  end
+
+  it "returns once the port is listened on" do
+    server = TCPServer.new("127.0.0.1", 0)
+    wait_for("exec sleep 30", port: server.addr[1], timeout: 5)
+  ensure
+    server.close
+  end
+
+  it "names a relay that ended at once, with its exit status and the end of its log" do
+    started_at = Time.now
+    error = assert_raises(AmberGameKit::Tooling::Refusal) { wait_for("echo 'settings refused: too high'; exit 3", port: closed_port, timeout: 20) }
+    assert_match(/ended before it listened/, error.message)
+    assert_match(/exit 3/, error.message)
+    assert_match(/settings refused: too high/, error.message)
+    assert_operator Time.now - started_at, :<, 10
+  end
+
+  it "names a relay that still runs without listening when the time is up" do
+    error = assert_raises(AmberGameKit::Tooling::Refusal) { wait_for("echo starting; exec sleep 30", port: closed_port, timeout: 0.5) }
+    assert_match(/did not listen on \d+ within 0.5 s/, error.message)
+    assert_match(/starting/, error.message)
   end
 end

@@ -138,6 +138,45 @@ module AmberGameKit
       end
     end
 
+    # Waits until the relay a check started listens on a port. A relay that
+    # ended instead (it refuses settings it cannot serve with) is reported at
+    # once, with its exit status and the end of its log.
+    class WaitForRelayToListen
+      POLL_SECONDS = 0.2
+      LOG_LINES_SHOWN = 20
+
+      def initialize(relay:, port:, log_path:, timeout: 20)
+        @relay = relay
+        @port = port
+        @log_path = log_path
+        @timeout = timeout
+      end
+
+      def perform
+        deadline = Time.now + @timeout
+        until listening?
+          raise Refusal, "the relay ended before it listened on #{@port} (#{@relay.status})#{end_of_log}" unless @relay.running?
+          raise Refusal, "the relay did not listen on #{@port} within #{@timeout} s#{end_of_log}" if Time.now > deadline
+          sleep POLL_SECONDS
+        end
+        self
+      end
+
+      private
+
+      def listening?
+        TCPSocket.new(PlanLocalTlsRelay::LOOPBACK, @port).close
+        true
+      rescue SystemCallError
+        false
+      end
+
+      def end_of_log
+        list_of_lines = File.exist?(@log_path) ? File.readlines(@log_path, encoding: "UTF-8").last(LOG_LINES_SHOWN) : []
+        list_of_lines.empty? ? "; its log #{@log_path} is empty" : "; the end of #{@log_path}:\n#{list_of_lines.join}"
+      end
+    end
+
     # One run of the transport check (see the file comment): the relay, two
     # phones, their play, and each phone's WebSockets from its net log.
     class CheckWebSocketTransportInChrome
@@ -155,11 +194,12 @@ module AmberGameKit
       }.freeze
 
       # Every phone is 127.0.0.1, so the caps a public relay keeps per
-      # visitor and per network are lifted for the run.
+      # visitor and per network are lifted for the run. The caps on the relay
+      # as a whole stay the game's own: two phones fit in them, and the relay
+      # refuses to start with a TLS cap above server.max_connections - 2.
       LIFTED_CAP_ENVIRONMENT = {
         "AMBER_TLS_LISTENER_MAX_CONNECTIONS_PER_VISITOR" => "1000000",
         "AMBER_TLS_LISTENER_NEW_CONNECTIONS_PER_VISITOR_PER_MINUTE" => "1000000",
-        "AMBER_TLS_LISTENER_MAX_OPEN_CONNECTIONS" => "1000000",
         "AMBER_GAME_LIMITS_MAX_CONNECTIONS_PER_NETWORK" => "1000000",
         "AMBER_GAME_LIMITS_MAX_NEW_ROOMS_PER_NETWORK_PER_HOUR" => "1000000",
       }.freeze
@@ -257,8 +297,7 @@ module AmberGameKit
         relay_game_root = @run["page_listener"] == "plain" ? stage_game_root_allowing(page_url) : @game_root
         relay = start_relay(plan, relay_game_root)
         begin
-          wait_for_port(tls_port)
-          wait_for_port(plain_port)
+          [tls_port, plain_port].each { |port| WaitForRelayToListen.new(relay: relay, port: port, log_path: relay_log_path).perform }
           play = play_two_phones(page_url, tls_port)
         ensure
           @list_of_phones.each(&:close)
@@ -308,10 +347,9 @@ module AmberGameKit
           "AMBER_ENV" => "production", "AMBER_SERVER_SECRET_KEY_BASE" => "transport-check-#{SecureRandom.hex(16)}",
           "AMBER_LOGGING_SEVERITY" => "warn", "AMBER_WEBRTC_ENABLED" => "false"
         )
-        log_path = File.join(@out_dir, "relay-#{@run_name}.log")
         @output.puts("[#{@run_name}] relay on TLS #{plan.tls_port}, plain #{plan.plain_port}")
         OwnedProcessGroup.start(@config.fetch("serve_command"), environment: environment, grace_seconds: 5, chdir: relay_game_root,
-                                                                 out: [log_path, "w"], err: [:child, :out])
+                                                                 out: [relay_log_path, "w"], err: [:child, :out])
       end
 
       # TERM to the relay group, KILL after 5 s.
@@ -319,17 +357,8 @@ module AmberGameKit
         relay.stop
       end
 
-      def wait_for_port(port, timeout: 20)
-        deadline = Time.now + timeout
-        loop do
-          begin
-            TCPSocket.new(PlanLocalTlsRelay::LOOPBACK, port).close
-            return
-          rescue SystemCallError
-            raise Refusal, "the relay did not listen on #{port} within #{timeout} s (see relay-#{@run_name}.log)" if Time.now > deadline
-            sleep 0.2
-          end
-        end
+      def relay_log_path
+        File.join(@out_dir, "relay-#{@run_name}.log")
       end
 
       def open_phone(label, tls_port)
