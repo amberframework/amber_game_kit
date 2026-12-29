@@ -16,8 +16,8 @@
 #   bottle. On a Mac newer than the newest bottle a formula publishes,
 #   Homebrew pours the newest older-tag bottle; that tag's sha256 is checked.
 # - the Homebrew dependencies the two formulas run with (llvm@21, pkgconf and
-#   their own) are installed at the locked pkg_version from a bottle, and
-#   crystal-alpha's install receipt names those same versions.
+#   their own) are installed at the locked pkg_version from a bottle. The
+#   installed keg decides, whatever version crystal-alpha's receipt names.
 #   install_homebrew_dependencies.rb installs them from the locked bottles.
 # - wasm-opt: the first wasm-opt on the PATH build_wasm.rb uses (the
 #   toolchain's binaryen/bin first) is the toolchain's own when it has one,

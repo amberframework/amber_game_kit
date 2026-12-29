@@ -137,6 +137,19 @@ esac
     assert_empty @homebrew.list_of_actions
   end
 
+  it "refuses a download that left no file" do
+    @homebrew.define_singleton_method(:download_bottle) { |_url, _path| }
+    message = assert_raises(AmberGameKit::Tooling::Refusal) { install }.message
+    assert_equal "lz4 bottle sha256 is nil, lock says #{Digest::SHA256.hexdigest("lz4 bytes")}; deleted it", message
+    assert_empty @homebrew.list_of_actions
+  end
+
+  it "removes several installed versions with one uninstall" do
+    @homebrew.installed_by_name["lz4"] = ["1.10.0", "1.12.0"]
+    install
+    assert_equal [[:uninstall, "lz4"], [:install, "lz4"], [:install, "llvm@21"]], @homebrew.list_of_actions
+  end
+
   it "refuses a last bottle with the wrong version before replacing the first keg" do
     @homebrew.installed_by_name["lz4"] = ["1.12.0"]
     @homebrew.kegs["llvm bytes"] = ["llvm@21", "21.1.9_1"]
@@ -163,6 +176,45 @@ esac
     @homebrew.bottle_platform = "x86_64_linux"
     message = assert_raises(AmberGameKit::Tooling::Refusal) { install }.message
     assert_match(/no lz4 bottle for x86_64_linux/, message)
+  end
+
+  it "refuses a formula with no bottle block" do
+    source = "class Lz4 < Formula\nend\n"
+    @homebrew.source_by_name[[@commit, "lz4"]] = source
+    @list_of_pins.first["formula_sha256"] = Digest::SHA256.hexdigest(source)
+    refuse_before_download("toolchain.lock.json has no lz4 bottle for arm64_tahoe")
+  end
+
+  # Runs the block with a stand-in command first on PATH.
+  def with_command(name, script)
+    write_file(File.join(@dir, "bin", name), "#!/bin/sh\n#{script}\n")
+    File.chmod(0o755, File.join(@dir, "bin", name))
+    path = ENV["PATH"]
+    ENV["PATH"] = "#{File.join(@dir, "bin")}:#{path}"
+    yield AmberGameKit::Tooling::HomebrewOnThisMachine.new
+  ensure
+    ENV["PATH"] = path
+  end
+
+  it "reads a formula at the locked commit, and names the address of a download that failed" do
+    url = "https://raw.githubusercontent.com/Homebrew/homebrew-core/#{@commit}/Formula/l/lz4.rb"
+    with_command("curl", "for word; do :; done; printf %s \"$word\"") { |machine| assert_equal url, machine.formula_source(@commit, "lz4") }
+    with_command("curl", "exit 22") do |machine|
+      message = assert_raises(AmberGameKit::Tooling::Refusal) { machine.formula_source(@commit, "lz4") }.message
+      assert_equal "download failed: #{url}", message
+      message = assert_raises(AmberGameKit::Tooling::Refusal) { machine.download_bottle("https://ghcr.io/bottle", File.join(@dir, "bottle")) }.message
+      assert_equal "download failed: https://ghcr.io/bottle", message
+    end
+  end
+
+  it "lists no version, one or two, and names a brew command that failed with its output" do
+    with_command("brew", "exit 1") { |machine| assert_empty machine.list_of_installed_versions("lz4") }
+    with_command("brew", "echo 'lz4 1.11.1'") { |machine| assert_equal ["1.11.1"], machine.list_of_installed_versions("lz4") }
+    with_command("brew", "echo 'lz4 1.11.1 1.12.0'") { |machine| assert_equal ["1.11.1", "1.12.0"], machine.list_of_installed_versions("lz4") }
+    with_command("brew", "echo 'no room'; exit 1") do |machine|
+      message = assert_raises(AmberGameKit::Tooling::Refusal) { machine.install("/bottles/lz4.tar.gz") }.message
+      assert_equal "brew install --ignore-dependencies /bottles/lz4.tar.gz failed:\nno room\n", message
+    end
   end
 
   def refuse_before_download(message)

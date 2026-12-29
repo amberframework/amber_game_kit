@@ -41,7 +41,7 @@ The development branch pins the following tools in [`toolchain.lock.json`](../to
 
 Homebrew may print `Warning: minecart: No available formula with the name "shards-alpha"` while it installs minecart. The warning is expected: it comes from the pinned minecart formula, and the install goes on.
 
-`install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked bottle. lld@21 is needed only to cross-build the relay for a Linux server (`build_linux_relay.rb`, `deploy.rb`).
+`install_homebrew_dependencies.rb` replaces every installed version of llvm@21, lld@21, zstd, xz, lz4 and pkgconf with the locked bottle. lld@21 is needed only to cross-build the relay for a Linux server (`build_linux_relay.rb`, `deploy.rb`).
 
 `--ignore-dependencies` keeps those locked versions in place: the first command already installed every dependency of the two tools, and a plain `brew install` would upgrade them to Homebrew's current ones. Homebrew prints a warning that the option is unsupported.
 

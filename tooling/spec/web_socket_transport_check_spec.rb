@@ -106,12 +106,13 @@ describe AmberGameKit::Tooling::CheckWebSocketTransportInChrome do
 end
 
 describe AmberGameKit::Tooling::WaitForRelayToListen do
-  def wait_for(script, port:, timeout:)
+  # The relay writes relay.log; the wait reads log_name.
+  def wait_for(script, port:, timeout:, log_name: "relay.log")
     Dir.mktmpdir do |folder|
       log_path = File.join(folder, "relay.log")
       relay = AmberGameKit::Tooling::OwnedProcessGroup.start(["/bin/sh", "-c", script], grace_seconds: 1, out: [log_path, "w"], err: [:child, :out])
       begin
-        AmberGameKit::Tooling::WaitForRelayToListen.new(relay: relay, port: port, log_path: log_path, timeout: timeout).perform
+        AmberGameKit::Tooling::WaitForRelayToListen.new(relay: relay, port: port, log_path: File.join(folder, log_name), timeout: timeout).perform
       ensure
         relay.stop
       end
@@ -145,5 +146,40 @@ describe AmberGameKit::Tooling::WaitForRelayToListen do
     error = assert_raises(AmberGameKit::Tooling::Refusal) { wait_for("echo starting; exec sleep 30", port: closed_port, timeout: 0.5) }
     assert_match(/did not listen on \d+ within 0.5 s/, error.message)
     assert_match(/starting/, error.message)
+  end
+
+  it "returns when the relay starts listening while it waits" do
+    port = closed_port
+    late_relay = "sleep 0.5; exec #{RbConfig.ruby} --disable-gems -rsocket -e 'TCPServer.new(\"127.0.0.1\", #{port}); sleep 30'"
+    assert_kind_of AmberGameKit::Tooling::WaitForRelayToListen, wait_for(late_relay, port: port, timeout: 10)
+  end
+
+  # The message of a relay that ends at once after it ran script.
+  def message_of_ended_relay(script, **options)
+    assert_raises(AmberGameKit::Tooling::Refusal) { wait_for("#{script}; exit 3", port: closed_port, timeout: 20, **options) }.message
+  end
+
+  it "says the log is empty when the relay wrote nothing" do
+    assert_match(%r{ended before it listened on \d+ \(.*exit 3\); its log \S+/relay\.log is empty\z}, message_of_ended_relay(":"))
+  end
+
+  it "says the log is empty when there is no log file" do
+    assert_match(%r{ended before it listened on \d+ \(.*exit 3\); its log \S+/missing\.log is empty\z}, message_of_ended_relay("echo unread", log_name: "missing.log"))
+  end
+
+  def log_lines_shown(count)
+    message = message_of_ended_relay("i=1; while [ $i -le #{count} ]; do echo \"line $i\"; i=$((i + 1)); done")
+    assert_match(%r{\(.*exit 3\); the end of \S+/relay\.log:\n}, message)
+    message.lines.drop(1).map(&:chomp)
+  end
+
+  it "shows a log of 20 lines whole and drops the first of 21" do
+    assert_equal (1..20).map { |number| "line #{number}" }, log_lines_shown(20)
+    assert_equal (2..21).map { |number| "line #{number}" }, log_lines_shown(21)
+  end
+
+  it "shows a log with a byte that is not UTF-8" do
+    message = message_of_ended_relay("printf 'refused \\377\\n'")
+    assert_includes message.b, "relay.log:\nrefused \xFF\n".b
   end
 end
