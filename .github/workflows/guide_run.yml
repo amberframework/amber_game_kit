@@ -75,6 +75,7 @@ jobs:
             my_game/build/playtest
             my_game/build/serve.log
             my_game/build/transport/**/*.json
+            my_game/build/transport/**/*.log
             my_game/build/mac/BUILD_RECEIPT.json
             my_game/build/mac_playtest
             my_game/build/mac_playtest.log

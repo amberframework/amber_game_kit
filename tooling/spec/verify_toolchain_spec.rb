@@ -152,10 +152,14 @@ describe "verify_toolchain" do
     assert_match(/zstd at .* was not poured from a bottle/, message)
   end
 
-  it "fails closed when crystal-alpha was installed against another llvm@21" do
+  # Homebrew writes its catalog's version into the receipt, so the installed
+  # keg decides.
+  it "judges a dependency by its installed keg when the receipt of crystal-alpha names a later catalog version" do
     @machine.receipt_by_keg_path[crystal_keg_dir] = { "source" => { "tap" => "crimson-knight/agent-crystal" }, "poured_from_bottle" => true,
                                                       "runtime_dependencies" => [{ "full_name" => "llvm@21", "pkg_version" => "21.1.9" }] }
-    assert_match(/crystal-alpha was installed against llvm@21 21\.1\.9, lock says 21\.1\.8_1/, refusal)
+    verify
+    @machine.opt_keg_by_name["llvm@21"] = File.join(@dir, "Cellar", "llvm@21", "21.1.9")
+    assert_match(%r{llvm@21 is .*/21\.1\.9, lock says 21\.1\.8_1}, refusal)
   end
 
   it "refuses a build PATH whose wasm-ld is not the WASI SDK's" do
@@ -197,7 +201,7 @@ describe "verify_toolchain" do
 
   def keg_replacement(formula)
     " && brew trust --formula crimson-knight/agent-crystal/agent-crystal amberframework/amber_cli/minecart" \
-      " && brew fetch #{formula} && brew uninstall --ignore-dependencies --force #{formula.split("/").last} && brew install #{formula}\n"
+      " && brew fetch #{formula} && brew uninstall --ignore-dependencies --force #{formula.split("/").last} && brew install --ignore-dependencies #{formula}\n"
   end
 
   it "names the pinned minecart and the command that installs it on a Mac one release behind or ahead" do

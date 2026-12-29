@@ -9,11 +9,6 @@ description: >
 runs:
   using: composite
   steps:
-    - name: Refresh Homebrew's formula data (the image's copy can be days old)
-      shell: bash
-      env:
-        HOMEBREW_NO_ENV_HINTS: "1"
-      run: brew update --quiet
     - name: Install the locked Homebrew dependencies from their locked bottles
       shell: bash
       run: /usr/bin/ruby tooling/install_homebrew_dependencies.rb
@@ -38,7 +33,7 @@ runs:
         pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
         pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
         brew trust --formula "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
-        brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
+        brew install --ignore-dependencies "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
         crystal-alpha --version
         minecart --version
     - name: Fetch the pinned WASI toolchain and Chrome for Testing

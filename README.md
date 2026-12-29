@@ -38,10 +38,12 @@ Three free games run on this kit today. Open one on your phone, press <kbd>Invit
 
 ## Quick start
 
+The kit reads the six formulas at the Homebrew core commit in `toolchain.lock.json`. It checks each formula and bottle against its SHA-256 and looks for the exact version's embedded formula before replacing any installed dependency. A later Homebrew release can change the catalog while the kit keeps using its verified bottles.
+
 Play the sample game on your own computer. You need an Apple silicon Mac with Homebrew; the first block installs the [pinned toolchain](#pinned-toolchain) in the order the kit's CI uses (the locked Homebrew dependencies from their locked bottles, then crystal-alpha and minecart from their taps at the locked commits, then the WebAssembly toolchain and Chrome for Testing), and checks it.
 
 > [!WARNING]
-> `install_homebrew_dependencies.rb` replaces any other installed version of llvm@21, lld@21, zstd, xz, lz4 or pkgconf with the locked one (`brew uninstall --ignore-dependencies --force`, then the locked bottle). Formulas on your Mac that depend on them then run against the locked versions, so check before you run it on a Mac you rely on.
+> `install_homebrew_dependencies.rb` replaces every installed version of llvm@21, lld@21, zstd, xz, lz4 and pkgconf with the locked one (`brew uninstall --ignore-dependencies --force`, then the locked bottle). Formulas on your Mac that depend on them then run against the locked versions, so check before you run it on a Mac you rely on.
 
 ```sh
 git clone https://github.com/amberframework/amber_game_kit.git
@@ -53,7 +55,7 @@ pin_tap() { brew tap "$1" && git -C "$(brew --repo "$1")" fetch --quiet origin "
 pin_tap crimson-knight/agent-crystal "$(read_lock crystal_alpha tap_commit)"
 pin_tap amberframework/amber_cli "$(read_lock minecart tap_commit)"
 brew trust --formula "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
-brew install "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
+brew install --ignore-dependencies "$(read_lock crystal_alpha formula)" "$(read_lock minecart formula)"
 /usr/bin/ruby tooling/fetch_wasm_toolchain.rb --chrome
 /usr/bin/ruby tooling/verify_toolchain.rb --game-root sample_game
 ```
